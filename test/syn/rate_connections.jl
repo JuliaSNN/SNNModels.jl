@@ -150,4 +150,15 @@ end
     @test_throws ArgumentError RateSynapse(A, Rate(N = 3); μ = 1.0, p = 1.0)
     err = try RateSynapse(A32, B; μ = 1.0, p = 1.0) catch e; sprint(showerror, e) end
     @test occursin("Float32", err) && occursin("Float64", err)
+
+    # Float64 SigmoidRate network: aliasing, Float64 weights, simulation
+    S64a = SigmoidRate(N = 3, VFT = Vector{Float64})
+    S64b = SigmoidRate(N = 2, VFT = Vector{Float64})
+    cs = RateSynapse(S64a, S64b; μ = 1.0, p = 1.0)
+    @test cs.g === S64b.g
+    @test eltype(cs.W) === Float64
+    S64a.I .= 5
+    @test sim!([S64a, S64b], [cs]; dt = 0.1, duration = 10ms) isa SNNModels.Time
+    @test all(isfinite, S64b.x) && any(!iszero, S64b.x)
+    @test_throws ArgumentError RateSynapse(SigmoidRate(N = 3), S64b; μ = 1.0, p = 1.0)
 end

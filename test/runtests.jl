@@ -61,6 +61,7 @@ end
     _ts("spiketime",    "pop/spiketime.jl")
     _ts("morrislecar",  "pop/morrislecar.jl")
     _ts("wilsoncowan",  "pop/wilsoncowan.jl")
+    _ts("sigmoid_rate", "pop/sigmoid_rate.jl")
     _ts("hetrec",       "pop/hetrec.jl")
     _inc("if_neuron",    "pop/if_neuron.jl")
     _ts("integer_n",     "pop/integer_n.jl")

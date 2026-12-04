@@ -107,6 +107,7 @@ const _PP_MODELS = [
     # the FORCE connections are Float32 only
     "Rate" => ((FT; quiet = false) -> (p = Rate(N = _PP_N, VFT = Vector{FT}); p.I .= quiet ? 0 : _pp_rv(FT, _PP_N, 1); p), 0.1, nothing),
     "WilsonCowan" => ((FT; quiet = false) -> (p = WilsonCowan(N = _PP_N, VFT = Vector{FT}); p.I .= quiet ? 0 : _pp_rv(FT, _PP_N, 1); p), 0.1, nothing),
+    "SigmoidRate" => ((FT; quiet = false) -> (p = SigmoidRate(N = _PP_N, VFT = Vector{FT}); p.I .= quiet ? 0 : _pp_rv(FT, _PP_N, 8); p), 0.1, nothing),
     "Tripod" => ((FT; quiet = false) -> (p = Tripod(N = _PP_N, VFT = Vector{FT}); p.I .= quiet ? 0 : _pp_rv(FT, _PP_N, 800); p), 0.1, (:glu, :d1)),
     "BallAndStick" => ((FT; quiet = false) -> (p = BallAndStick(N = _PP_N, VFT = Vector{FT}); p.Is .= quiet ? 0 : _pp_rv(FT, _PP_N, 800); p), 0.1, (:glu, :d)),
     # non-default synapse models of the dendritic populations (conductance-based single exponential on soma and dendrites)
