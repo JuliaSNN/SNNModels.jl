@@ -162,3 +162,157 @@ end
     @test all(isfinite, S64b.x) && any(!iszero, S64b.x)
     @test_throws ArgumentError RateSynapse(SigmoidRate(N = 3), S64b; μ = 1.0, p = 1.0)
 end
+
+# ── RateSpikeSynapse: rate population → spiking target ────────────────────────
+
+using Graphs, MetaGraphs
+
+# a SigmoidRate population held at a fixed rate: x = I is a fixed point of the Euler step, so r stays constant
+function _fixed_rate_population(I0; FT = Float32)
+    R = SigmoidRate(N = length(I0), VFT = Vector{FT})
+    R.I .= I0
+    R.x .= I0
+    R.r .= SNNModels.sigmoid_rate.(R.x, Ref(R.param))
+    return R
+end
+
+# ── T12: the per-step increment dt W r ────────────────────────────────────────
+
+@testset "T12 RateSpikeSynapse increment" begin
+    Random.seed!(12)
+    R = _fixed_rate_population([1.0, 4.0, 7.0])
+    E = IF(N = 4)
+    M = 0.1 .+ rand(4, 3)
+
+    c = RateSpikeSynapse(R, E, :ge; conn = M)
+    @test c.g === E.receptors.glu
+    @test c.rJ === R.r
+    @test _dense_weights(c, 4) == Float32.(M)
+    E.receptors.glu .= 0
+    forward!(c, c.param, 0.1f0, SNNModels.Time())
+    @test isapprox(E.receptors.glu, 0.1f0 .* (Float32.(M) * R.r); rtol = 1e-6)
+
+    # inhibitory target
+    ci = RateSpikeSynapse(R, E, :gi; conn = M)
+    @test ci.g === E.receptors.gaba
+    E.receptors.gaba .= 0
+    forward!(ci, ci.param, 0.1f0, SNNModels.Time())
+    @test isapprox(E.receptors.gaba, 0.1f0 .* (Float32.(M) * R.r); rtol = 1e-6)
+
+    # no learning rule
+    @test SNNModels.plasticity!(c, c.param, 0.1f0, SNNModels.Time()) === nothing
+end
+
+# ── T13: mean conductance through the synapse model of the target ─────────────
+
+@testset "T13 RateSpikeSynapse mean conductance" begin
+    Random.seed!(13)
+    w, dt = 3.0, 0.1f0
+
+    # SingleExpSynapse: forward Euler steady state W r (τ - dt)
+    R = _fixed_rate_population([6.0])
+    r = Float64(R.r[1])
+    E = IF(N = 2, synapse = SingleExpSynapse(τe = 5ms, τi = 10ms))
+    ce = RateSpikeSynapse(R, E, :ge; conn = fill(w, 2, 1))
+    ci = RateSpikeSynapse(R, E, :gi; conn = fill(w, 2, 1))
+    sim!([R, E], [ce, ci]; dt = dt, duration = 300ms)
+    @test isapprox(E.synvars.ge, fill(w * r * (5 - 0.1), 2); rtol = 1e-4)
+    @test isapprox(E.synvars.gi, fill(w * r * (10 - 0.1), 2); rtol = 1e-4)
+
+    # default DoubleExpSynapse (τre = 1 ms, τde = 6 ms): steady state W r τre τde (the kernel is not normalised)
+    R = _fixed_rate_population([6.0])
+    E = IF(N = 2)
+    ce = RateSpikeSynapse(R, E, :ge; conn = fill(w, 2, 1))
+    sim!([R, E], [ce]; dt = dt, duration = 400ms)
+    @test isapprox(E.synvars.ge, fill(w * r * 1 * 6, 2); rtol = 1e-4)
+end
+
+# ── T14: dendritic target ─────────────────────────────────────────────────────
+
+@testset "T14 RateSpikeSynapse onto a dendrite" begin
+    Random.seed!(14)
+    R = SigmoidRate(N = 3)
+    T = Tripod(N = 2)
+    c = RateSpikeSynapse(R, T, :glu, :d1; conn = (p = 1.0, μ = 1.0))
+    @test c.g === T.receptors_d1.glu
+    @test length(c.W) == 6
+    @test sim!([R, T], [c]; dt = 0.1f0, duration = 5ms) isa SNNModels.Time
+end
+
+# ── T15: Identity target (dense update) ───────────────────────────────────────
+
+@testset "T15 RateSpikeSynapse onto Identity" begin
+    Random.seed!(15)
+    R = _fixed_rate_population([6.0, 6.0])
+    Id = Identity(N = 5)
+    stim = PoissonStimulus(Id, :g; param = PoissonFixed(rate = 1Hz))
+    @test SNNModels._list_driven(Id)              # the stimulus alone keeps the sparse update
+    c = RateSpikeSynapse(R, Id, :g; conn = fill(1.0, 5, 2))
+    @test !SNNModels._list_driven(Id)             # a second writer switches it to the dense update
+
+    # positive input every step: every neuron fires in every step after the first
+    T = SNNModels.Time()
+    fired = Bool[]
+    for _ in 1:20
+        sim!([R, Id], [c], SNNModels.AbstractStimulus[stim], 0.1f0, T)
+        push!(fired, all(Id.fire))
+    end
+    @test !fired[1]
+    @test all(fired[2:end])
+end
+
+# ── T16: constructor errors ───────────────────────────────────────────────────
+
+@testset "T16 RateSpikeSynapse errors" begin
+    Random.seed!(16)
+    E = IF(N = 2)
+    # presynaptic population without a firing rate in kHz
+    @test_throws ArgumentError RateSpikeSynapse(Rate(N = 2), E, :ge; conn = ones(2, 2))
+    @test_throws ArgumentError RateSpikeSynapse(WilsonCowan(N = 2), E, :ge; conn = ones(2, 2))
+    @test_throws ArgumentError RateSpikeSynapse(IF(N = 2), E, :ge; conn = ones(2, 2))
+    err = try RateSpikeSynapse(Rate(N = 2), E, :ge; conn = ones(2, 2)) catch e; sprint(showerror, e) end
+    @test occursin("needs a SigmoidRate presynaptic population", err)
+
+    # weight matrix of the wrong size
+    @test_throws DimensionMismatch RateSpikeSynapse(SigmoidRate(N = 3), E, :ge; conn = ones(3, 2))
+end
+
+# ── T17: precision ────────────────────────────────────────────────────────────
+
+@testset "T17 RateSpikeSynapse precision and graph" begin
+    Random.seed!(17)
+    R64 = SigmoidRate(N = 2, VFT = Vector{Float64})
+    E64 = IF(N = 3, VFT = Vector{Float64})
+    c = RateSpikeSynapse(R64, E64, :ge; conn = fill(1.0, 3, 2))
+    @test eltype(c.W) === Float64
+    @test c.g === E64.receptors.glu
+    @test float_type(c) === Float64
+    @test sim!([R64, E64], [c]; dt = 0.1, duration = 5ms) isa SNNModels.Time
+
+    # mixed precisions
+    @test_throws ArgumentError RateSpikeSynapse(SigmoidRate(N = 2), E64, :ge; conn = fill(1.0, 3, 2))
+    @test_throws ArgumentError RateSpikeSynapse(R64, IF(N = 3), :ge; conn = fill(1.0, 3, 2))
+
+    # the model graph has an edge of type :RateSpikeSynapse
+    R, E = SigmoidRate(N = 2), IF(N = 3)
+    rc = RateSpikeSynapse(R, E, :ge; conn = fill(1.0, 3, 2))
+    g = graph(compose(; R, E, rc, silent = true))
+    @test ne(g) == 1
+    e = first(edges(g))
+    @test :RateSpikeSynapse in get_prop(g, e, :type)
+end
+
+# ── T18 (connections): no allocation in forward! ──────────────────────────────
+
+@testset "T18 RateSpikeSynapse allocations" begin
+    Random.seed!(18)
+    _alloc_forward(c, param, dt, T) = @allocated forward!(c, param, dt, T)
+    for FT in (Float32, Float64)
+        R = _fixed_rate_population([2.0, 5.0, 8.0]; FT = FT)
+        E = IF(N = 10, VFT = Vector{FT})
+        c = RateSpikeSynapse(R, E, :ge; conn = (p = 0.5, μ = 1.0))
+        T = SNNModels.Time{FT}()
+        _alloc_forward(c, c.param, FT(0.1), T)
+        @test _alloc_forward(c, c.param, FT(0.1), T) == 0
+    end
+end

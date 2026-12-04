@@ -156,6 +156,7 @@ _ts("allocations", "sim/allocations.jl")
     _inc("hh_net",     "network/hh_net.jl")
     _inc("oja",        "network/oja.jl")
     _inc("rate_net",   "network/rate_net.jl")
+    _ts("multiscale",  "network/multiscale.jl")
     _inc("stdp_demo",  "network/stdp_demo.jl")
 end
 
