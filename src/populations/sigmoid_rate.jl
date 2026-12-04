@@ -123,11 +123,11 @@ SNN.@load_units
 param = SNN.SigmoidRateParameter(τ = 20ms, rmax = 100Hz, β = 0.5, θ = 10.0)
 E = SNN.SigmoidRate(N = 1, param = param, name = "E")
 I = SNN.SigmoidRate(N = 1, param = param, name = "I")
-EE = SNN.RateSynapse(E, E; conn = fill(200.0, 1, 1))
+EE = SNN.RateSynapse(E, E; conn = fill(150.0, 1, 1))
 EI = SNN.RateSynapse(E, I; conn = fill(200.0, 1, 1))
-IE = SNN.RateSynapse(I, E; conn = fill(-300.0, 1, 1))
-II = SNN.RateSynapse(I, I; conn = fill(-300.0, 1, 1))
-E.I .= 12.0
+IE = SNN.RateSynapse(I, E; conn = fill(-250.0, 1, 1))
+II = SNN.RateSynapse(I, I; conn = fill(-100.0, 1, 1))
+E.I .= 10.0   # steady state: r_E ≈ 59 Hz, r_I ≈ 32 Hz
 SNN.monitor!([E, I], [:r])
 SNN.sim!([E, I], [EE, EI, IE, II]; duration = 500ms)
 ```

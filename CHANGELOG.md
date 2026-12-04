@@ -1,5 +1,41 @@
 # SNNModels changelog
 
+## 2.4.0 (proposed, unreleased)
+
+Coupled rate and spiking networks: a rate population with a time constant and a firing-rate output, and connections in both directions.
+Additive; the Float32 results of existing models are identical.
+
+### Improved
+
+- **`SigmoidRate`** (with `SigmoidRateParameter`): rate units `τ dx/dt = -x + g + I`, `r = rmax / (1 + exp(-β (x - θ)))`, with `r` in kHz
+  (library units), forward Euler, Float32 and Float64, deterministic initial state `x = 0`. Defaults `τ = 10ms`, `rmax = 100Hz`, `β = 1`,
+  `θ = 4`. The logistic is computed as `(rmax/2)(1 + tanh(β (x - θ)/2))` so that the Float32 loop vectorises; exactly `rmax/2` at `θ`, exactly
+  0 far below it. A spike of weight `W` delivered by `SpikeRateSynapse` makes `x` jump by `W/τ`; an excitatory-inhibitory Wilson-Cowan model is
+  two `SigmoidRate` populations coupled by `RateSynapse` (voltage form, without the refractory factor). Invalid parameters (`τ`, `rmax`, `β`
+  not positive, or any not finite) raise an `ArgumentError` (`test/pop/sigmoid_rate.jl`, Float64 entry in `test/pop/precision_populations.jl`).
+- **`RateSpikeSynapse`** (exported): from a `SigmoidRate` population to any synaptic target of a spiking population (`IF` receptors, dendrites
+  of `Tripod`/`Multipod`/`BallAndStick`, `Identity`), `g_i += dt Σ_j W_ij r_j`: the expected input of Poisson trains of rates `r_j` with
+  per-spike weights `W_ij` (the weight of a `SpikingSynapse`). Deterministic: the target gets the mean of the Poisson input, not its
+  fluctuations. Mean conductance of an `IF` target: `W r τe` in continuous time, `W r (τe - dt)` with `SingleExpSynapse` and `W r τre τde`
+  with `DoubleExpSynapse` (forward Euler; tested in `test/syn/rate_connections.jl`). `conn` is a matrix or the `SpikingSynapse` connectivity
+  `NamedTuple`; another presynaptic population raises an `ArgumentError`. A two-way coupled network is tested in `test/network/multiscale.jl`.
+- `RateSynapse` and `SpikeRateSynapse` accept an explicit weight matrix `conn` (size `N_post x N_pre`; with `μ` or `p` an `ArgumentError`, of
+  another size a `DimensionMismatch`). The random weights (`μ`, `p`) are drawn with the same calls as before.
+- `SpikeRateSynapse` is exported (`SNNModels.SpikeRateSynapse` still works).
+- The `WilsonCowan` docstring points to `SigmoidRate` for the excitatory-inhibitory Wilson-Cowan model (`WilsonCowan` itself is unchanged).
+- The history notes in the docstrings of `RateSynapse` and `SpikeRateSynapse` (behaviour up to 1.8.4, a former Brian2 link) were removed; that
+  history is in this changelog.
+
+### Fixed
+
+- `RateSynapse` and `SpikeRateSynapse` onto a Float64 population wrote into a Float32 copy of its input `g`: the coupling was missing, without
+  an error. `SpikeRateSynapse` raised a `MethodError` with a Float64 step. Both now take the precision of their target (weights, parameter,
+  aliased `g` and rates) and refuse mixed precisions with an `ArgumentError` naming both types. Results change only for Float64 rate networks
+  (which had no coupling). Float32 rate models are bit-identical: weights of the random path against a copy of the old formula
+  (`test/syn/rate_connections.jl`, T10), the `Rate`/`WilsonCowan` loops against copies of the old loops (`test/pop/ml_rate_update_loop.jl`),
+  and SHA-1 digests of the state, weights and records of a `Rate`/`WilsonCowan`/`RateSynapse`/`SpikeRateSynapse` network after construction,
+  200 ms of `sim!` and 50 ms of `train!` are identical between 2.3.1 and this version.
+
 ## 2.3.1
 
 Faster synaptic normalization and event-driven vSTDP (epoch restart, per-synapse loops). Results identical.
