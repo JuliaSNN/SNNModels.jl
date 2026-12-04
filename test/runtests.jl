@@ -132,6 +132,7 @@ end
     _ts("plasticity_switch", "syn/plasticity_switch.jl")
     _ts("change_plasticity", "syn/change_plasticity.jl")
     _ts("rate_connections",  "syn/rate_connections.jl")
+    _ts("rate_precision_regression", "syn/rate_precision_regression.jl")
 end
 
 # ── Analysis ──────────────────────────────────────────────────────────────────

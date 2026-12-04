@@ -72,7 +72,7 @@ function SpikeRateSynapse(pre, post; μ = 0.0, p = 0.0, conn::Union{Nothing,Abst
     FT = _rate_connection_float_type("SpikeRateSynapse", g)
     _check_rate_precision("SpikeRateSynapse", FT, "postsynaptic rate `post.r`" => post.r)
 
-    # weights: explicit matrix or the random law (same RNG calls as before)
+    # weights: explicit matrix or the random law; the random path makes a single `sprandn` call, so seeded weights are reproducible
     w = _rate_connection_weights("SpikeRateSynapse", pre.N, post.N, μ, p, conn, FT)
     rowptr, colptr, I, J, index, W = dsparse(w)
     rI, fireJ = post.r, pre.fire
