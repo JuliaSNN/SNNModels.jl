@@ -115,6 +115,7 @@ end
     _ts("alpha_current",     "syn/alpha_current.jl")
     _ts("alpha_hetero",      "syn/alpha_hetero.jl")
     _ts("alpha_polarity",    "syn/alpha_polarity.jl")
+    _ts("alpha_ports",       "syn/alpha_ports.jl")
     _ts("stdp_event",        "syn/stdp_event.jl")
     _ts("spike_index",       "syn/spike_index.jl")
     _ts("delay_uniform",     "syn/delay_uniform.jl")

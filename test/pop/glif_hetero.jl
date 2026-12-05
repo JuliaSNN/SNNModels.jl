@@ -313,4 +313,41 @@ end
         cfg2 = @update cfg param.t_ref = 5f0
         @test cfg2.param.t_ref == 5f0 && cfg2.param.gl isa Indexed
     end
+
+    @testset "(viii) one cell class: 4371 neurons, 43 parameter sets, 7 distinct asc decay pairs, 10 scalar ports" begin
+        FT = Float32
+        N, nsets, nports = 4371, 43, 10
+        rng = Xoshiro(17)
+        u(lo, hi) = lo + (hi - lo) * rand(rng)
+        pairs = [[u(0.002, 0.01), u(0.05, 0.2)] for _ in 1:7]
+        sets = [GLIFParameter(5; FT, C = u(40, 90), gl = u(5, 12), El = u(-80, -70), Vt = u(-54, -48), Vr = u(-85, -75), t_ref = u(2, 5),
+                              asc_k = pairs[mod1(k, 7)], asc_amp = [u(-15, -5), u(-250, -150)]) for k in 1:nsets]
+        index = sample_rows(Xoshiro(18), nsets, N)
+        taus = FT.(1.5 .+ 7.5 .* rand(Xoshiro(19), nports))
+        synapse() = AlphaCurrentSynapse(VFT = Vector{FT}, τ = taus)
+        E = GLIF(N = N, VFT = Vector{FT}, param = GLIFParameter(sets, index), synapse = synapse())
+        @test E.coefs isa _GH.StoredCoefs && E.synvars.coefs isa _GH.AlphaConstCoefs
+        groups = [(rows = findall(==(k), index), pop = GLIF(N = count(==(k), index), VFT = Vector{FT}, param = sets[k], synapse = synapse()))
+                  for k in 1:nsets if k in index]
+        rheo(k) = sets[k].gl * (sets[k].Vt - sets[k].El)
+        cur = FT[rheo(index[i]) * (0.9 + 0.9 * rand(Xoshiro(100 + i))) for i in 1:N]
+        E.I .= cur
+        foreach(g -> g.pop.I .= cur[g.rows], groups)
+        spikes = zeros(Bool, N, 400); gspikes = zeros(Bool, N, 400)
+        for n in 1:400
+            w = FT.(25 .* (rand(Xoshiro(n), N, nports) .< 0.03) .* (iseven.(axes(zeros(N, nports), 1) .+ axes(zeros(N, nports), 2)') .* 2 .- 1))
+            for k in 1:nports
+                E.receptors[k] .= w[:, k]
+                foreach(g -> g.pop.receptors[k] .= w[g.rows, k], groups)
+            end
+            integrate!(E, E.param, FT(0.1))
+            spikes[:, n] .= E.fire
+            for g in groups
+                integrate!(g.pop, g.pop.param, FT(0.1))
+                gspikes[g.rows, n] .= g.pop.fire
+            end
+        end
+        @test sum(spikes) > 500 && spikes == gspikes
+        @test _same_as_groups(E, groups)
+    end
 end

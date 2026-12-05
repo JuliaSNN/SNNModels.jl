@@ -106,4 +106,29 @@ const _AH = SNNModels
         end
         @test E.v[1] != E.v[2] && E.v[1] != E.v[3] + 1000
     end
+
+    @testset "300 rows x 20 receptors (UInt16 map) equal the per-neuron form" begin
+        FT = Float32
+        rows, nr, n = 300, 20, 1000
+        taus = FT.(1.0 .+ 9.0 .* rand(Xoshiro(7), rows, nr))
+        index = sample_rows(Xoshiro(8), rows, n)
+        @test eltype(Indexed(taus, index).index) === UInt16
+        pop(τ) = GLIF(N = n, VFT = Vector{FT}, param = GLIFParameter(3), synapse = AlphaCurrentSynapse(VFT = Vector{FT}, τ = τ))
+        A, B = pop(Indexed(taus, index)), pop(Matrix(Indexed(taus, index)))
+        for E in (A, B)
+            E.I .= 200f0
+        end
+        for step in 1:200
+            w = FT.(10 .* (rand(Xoshiro(step), n, nr) .< 0.02))
+            for k in 1:nr
+                A.receptors[k] .= w[:, k]
+                B.receptors[k] .= w[:, k]
+            end
+            integrate!(A, A.param, 0.1f0)
+            integrate!(B, B.param, 0.1f0)
+        end
+        @test A.v == B.v && A.synvars.I == B.synvars.I && A.syn_curr == B.syn_curr
+        @test all(isfinite, A.synvars.I)
+        @test (@allocated integrate!(A, A.param, 0.1f0)) == 0
+    end
 end

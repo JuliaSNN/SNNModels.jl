@@ -24,6 +24,7 @@ function integrate!(
     # stored coefficients (heterogeneous parameters) are refreshed here, once, so that the chunks only read them
     _prepare_step!(p, param, dt)
     _prepare_synapse!(p.synapse, p.synvars, dt)
+    _prepare_split!(p, dt)
     if _chunkable(p, p.synapse)
         # the three stages are per-neuron and independent across neurons: one fork/join per population and step
         synapse, receptors, synvars = p.synapse, p.receptors, p.synvars
