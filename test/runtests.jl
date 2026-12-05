@@ -89,6 +89,7 @@ end
     _ts("glif_parameter", "pop/glif_parameter.jl")
     _ts("glif",           "pop/glif.jl")
     _ts("glif_hetero",    "pop/glif_hetero.jl")
+    _ts("glif_io",        "utils/glif_io_test.jl")
 end
 
 # ── Stimuli ───────────────────────────────────────────────────────────────────

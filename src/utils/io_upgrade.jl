@@ -1,0 +1,86 @@
+#=
+io_upgrade: load files written before the heterogeneous parameter forms (SNNModels <= 2.4.0).
+
+Those files hold `GLIFParameter{FT,Vector{FT}}`, `AlphaCurrentSynapse{Vector{FT},NT}`, `AlphaCurrentSynapseVars{MFT,VFT}` and
+`GLIF{IT,VFT,MFT,PT,SYNT,SYNV,RECT}`. The current types carry other type parameters (one per parameter field, the coefficient store of
+the step), so JLD2 cannot instantiate the stored ones and would return placeholders. `upgrade_typemap` is a JLD2 function typemap: for the
+four stored types it names the concrete current type (`JLD2.Upgrade`), and the `rconvert` methods below build it from the stored fields
+(every parameter scalar, so the coefficient stores are the constant ones). All other types go through `JLD2.default_typemap`.
+
+The files written now carry the entry `FORMAT_KEY` (value `FORMAT_VERSION`); `check_format_version` rejects a newer one with a readable message.
+=#
+
+# format of the files written by `SNNsave`: 1 = SNNModels <= 2.4.0 (no entry), 2 = heterogeneous parameter forms
+const FORMAT_VERSION = 2
+const FORMAT_KEY = "snnmodels_format"
+
+# concrete current types for the stored precision `FT` and receptor names `names`
+function _upgrade_targets(FT::Type, names::Tuple)
+    param = GLIFParameter(; FT)
+    synapse = AlphaCurrentSynapse(; VFT = Vector{FT}, τ = fill(FT(2), length(names)), names)
+    return (; param = typeof(param), synapse = typeof(synapse),
+        vars = typeof(synaptic_variables(synapse, 1, FT)), pop = typeof(GLIF(; N = 1, VFT = Vector{FT}, param, synapse)))
+end
+
+_stored_precision(::Type{Vector{FT}}) where {FT<:AbstractFloat} = FT
+
+"""
+    upgrade_typemap(f, path, params)
+
+JLD2 type map that rebuilds the GLIF population, its parameter and its `AlphaCurrentSynapse` stored by SNNModels <= 2.4.0 as the
+current types. Used by `SNNload`; pass it as `typemap = upgrade_typemap` to `JLD2.load` to read such a file by hand.
+"""
+function upgrade_typemap(f::JLD2.JLDFile, path::String, params::Vector)
+    t = try
+        _upgrade_target(path, params)
+    catch
+        nothing
+    end
+    return t === nothing ? JLD2.default_typemap(f, path, params) : JLD2.Upgrade(t)
+end
+
+# the current type for a stored type (`path`, `params`), or nothing if the stored type is not an old one
+function _upgrade_target(path::String, params::Vector)
+    if path == "SNNModels.GLIFParameter" && length(params) == 2 && params[2] isa Type
+        return _upgrade_targets(_stored_precision(params[2]), (:r1,)).param
+    elseif path == "SNNModels.AlphaCurrentSynapse" && length(params) == 2 && params[2] <: Tuple
+        return _upgrade_targets(_stored_precision(params[1]), ntuple(i -> Symbol(:r, i), fieldcount(params[2]))).synapse
+    elseif path == "SNNModels.AlphaCurrentSynapseVars" && length(params) == 2
+        return AlphaCurrentSynapseVars{params[1],params[2],AlphaConstCoefs}
+    elseif path == "SNNModels.GLIF" && length(params) == 7
+        VFT = params[2]
+        FT = _stored_precision(VFT)
+        names = fieldnames(params[7])
+        T = _upgrade_targets(FT, names).pop
+        T.parameters[1] === params[1] || return nothing
+        return T
+    end
+    return nothing
+end
+
+# --- rebuilding the current types from the stored fields (JLD2 calls `rconvert(T, fields)`) ---
+
+JLD2.rconvert(::Type{T}, nt::NamedTuple) where {FT,T<:GLIFParameter{FT}} = GLIFParameter(; FT, nt...)
+JLD2.rconvert(::Type{T}, nt::NamedTuple{(:τ, :names)}) where {T<:AlphaCurrentSynapse} =
+    AlphaCurrentSynapse(; VFT = Vector{eltype(nt.τ)}, τ = nt.τ, names = nt.names)
+JLD2.rconvert(::Type{T}, nt::NamedTuple{(:N, :x, :I, :I_mean)}) where {T<:AlphaCurrentSynapseVars} =
+    AlphaCurrentSynapseVars(; MFT = typeof(nt.x), VFT = typeof(nt.I_mean), nt..., coefs = AlphaConstCoefs())
+function JLD2.rconvert(::Type{T}, nt::NamedTuple) where {T<:GLIF}
+    haskey(nt, :param) && !haskey(nt, :coefs) || throw(MethodError(JLD2.rconvert, (T, nt)))
+    return GLIF(; VFT = typeof(nt.v), MFT = typeof(nt.asc), IT = typeof(nt.N), nt...,
+        coefs = _glif_coefficients(nt.param, Int(nt.N), eltype(nt.v)))
+end
+
+# --- format version ---
+
+"""
+    check_format_version(data; what = "file")
+
+Throws an `ArgumentError` if `data` (the entries of a file read by `SNNload`) was written by a newer format than this version reads.
+Files without the entry (SNNModels <= 2.4.0) are read through `upgrade_typemap`.
+"""
+function check_format_version(data; what::AbstractString = "file")
+    v = get(data, FORMAT_KEY, 1)
+    v isa Integer && v <= FORMAT_VERSION && return data
+    throw(ArgumentError("The $what has the format version $v; this version of SNNModels reads up to $FORMAT_VERSION. Update SNNModels."))
+end
