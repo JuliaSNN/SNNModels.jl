@@ -1,7 +1,8 @@
 # AlphaCurrentSynapse polarity: declaration (`polarity`, `exc`/`inh`), the sign check of a connection, and the recording of
 # `syn_curr_exc` / `syn_curr_inh`.
-using Test, Random, Logging
+using Test, Random
 using SNNModels
+using SNNModels.Logging
 @load_units
 
 @testset "AlphaCurrentSynapse polarity" begin

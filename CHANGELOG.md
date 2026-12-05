@@ -1,5 +1,34 @@
 # SNNModels changelog
 
+## Unreleased
+
+Heterogeneous parameters for `GLIF` and `AlphaCurrentSynapse`, with one kernel per type.
+
+### Improved
+
+- **Heterogeneous `GLIF` parameters.** Every numeric field of `GLIFParameter` takes one of three forms: a scalar (compiled like 2.4.0,
+  bit-identical results, the same step time within the noise), a vector with one entry per neuron, or `Indexed(table, index)` (one table
+  row per parameter set, a `UInt8`/`UInt16` row map shared by the fields). The after-spike-current fields are tables with one column per
+  current. New: `Cst`, `Indexed`, `compact_index`, `sample_rows`, `table_field`, `GLIFParameter(table_of_parameters, index)`,
+  `refresh_coefficients!`. The per-step coefficients are computed once per table row (or neuron) and per `dt`; no allocation per step.
+  Below 70 000 neurons an `Indexed` parameter is expanded per neuron for the coefficient stage, above it the stage reads the row table
+  through the map (faster at large N, less memory).
+- **`AlphaCurrentSynapse`: per-neuron or per-row time constants** (`τ` as a vector, a matrix `N x receptors` or an `Indexed` table), with
+  the exact-mean coefficients computed once per row and receptor.
+- **`AlphaCurrentSynapse`: ports** (`ports = (τ_fast, τ_slow, amp_slow)`): one weight per port drives a fast and a slow alpha function;
+  the input buffers are the matrix `receptors.ports` (`n_ports x N`).
+- **`AlphaCurrentSynapse`: receptor polarity** (`polarity = [:exc, :inh, ...]` or `exc = ..., inh = ...`). A `SpikingSynapse` warns on
+  weights of the opposite sign; `monitor!(E, [:syn_curr_exc, :syn_curr_inh])` records the two parts of `syn_curr`.
+- **Saved files.** Models written by 2.4.0 with GLIF populations load with the current types (`upgrade_typemap`, JLD2 function type map)
+  and continue bit for bit; `SNNsave` writes a format entry and `SNNload` refuses a newer format with a readable error.
+
+### Changed
+
+- `GLIFParameter` has one type parameter per field (`GLIFParameter{FT,...}`); the keyword `VFT` of its constructor is dropped
+  (`GLIFParameter(; FT = Float32)` sets the precision). Code that names the old type parameters needs the new ones; `@update` on a
+  Float64 `GLIFParameter` rebuilds with the default `FT`, as before.
+- `AlphaCurrentSynapse`, `AlphaCurrentSynapseVars` and `GLIF` have more type parameters and fields.
+
 ## 2.4.0
 
 New model `GLIF` (the generalized leaky integrate-and-fire neurons of Teeter et al. 2018, the point models of the Allen Cell Types
