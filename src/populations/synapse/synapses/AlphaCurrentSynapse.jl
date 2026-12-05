@@ -155,18 +155,18 @@ end
         I_mean[i] = z
     end
 
+    M = receptor_matrix(synapse, receptors)   # the input buffers: row k is receptor k
     @inbounds for k in eachindex(synapse.τ)
         E, c_I, c_x, s = _alpha_coeffs(FT, dt, synapse.τ[k])
         h = FT(dt)
-        input = receptors[k]
         @simd for i in rng
             # spikes of this step enter the rise variable at the start of the step
-            xk = x[i, k] + s * input[i]
+            xk = x[i, k] + s * M[k, i]
             Ik = I[i, k]
             I_mean[i] += c_I * Ik + c_x * xk
             I[i, k] = (Ik + h * xk) * E
             x[i, k] = xk * E
-            input[i] = z
+            M[k, i] = z
         end
     end
     return nothing
