@@ -187,21 +187,25 @@ end
     return FT(E), FT(c_I), FT(c_x), FT(ℯ / t)
 end
 
-_alpha_coefficients(::AbstractVector, N, ::Type) = AlphaConstCoefs()
-function _alpha_coefficients(τ::AbstractMatrix, N, ::Type{FT}) where {FT}
-    rows = τ isa Indexed ? size(τ.table, 1) : size(τ, 1)
+# `Indexed` time constants use the table kind (coefficients per table row, read through the map) from `_TABLE_KIND_MIN_N` neurons
+# on (see glif_coefficients.jl) and the neuron kind (coefficients expanded per neuron) below; `layout` is :auto, :table or :neuron
+_alpha_coefficients(::AbstractVector, N, ::Type; layout::Symbol = :auto) = AlphaConstCoefs()
+function _alpha_coefficients(τ::AbstractMatrix, N, ::Type{FT}; layout::Symbol = :auto) where {FT}
+    table_kind = τ isa Indexed && (layout === :table || (layout === :auto && N >= _TABLE_KIND_MIN_N))
+    rows = table_kind ? size(τ.table, 1) : size(τ, 1)
     n = size(τ, 2)
     coef = (E = zeros(FT, rows, n), c_I = zeros(FT, rows, n), c_x = zeros(FT, rows, n), s = zeros(FT, rows, n))
-    return AlphaStoredCoefs(coef, τ isa Indexed ? τ.index : nothing, NaN)
+    return AlphaStoredCoefs(coef, table_kind ? τ.index : nothing, NaN)
 end
 
-_alpha_table(τ::Indexed) = τ.table
-_alpha_table(τ::AbstractMatrix) = τ
+# the values the stage computes from: the table rows (table kind) or the time constants of the neurons
+_alpha_source(c::AlphaStoredCoefs{A,Nothing}, τ) where {A<:NamedTuple} = τ
+_alpha_source(c::AlphaStoredCoefs{A,<:AbstractVector}, τ) where {A<:NamedTuple} = τ.table
 
 # computes the stored coefficients for `dt`
 function _alpha_fill!(c::AlphaStoredCoefs, τ, dt, ::Type{FT}) where {FT}
-    table = _alpha_table(τ)
-    @inbounds for k in axes(table, 2), r in axes(table, 1)
+    table = _alpha_source(c, τ)
+    @inbounds for k in axes(c.coef.E, 2), r in axes(c.coef.E, 1)
         E, c_I, c_x, s = _alpha_coeffs(FT, dt, table[r, k])
         c.coef.E[r, k], c.coef.c_I[r, k], c.coef.c_x[r, k], c.coef.s[r, k] = E, c_I, c_x, s
     end

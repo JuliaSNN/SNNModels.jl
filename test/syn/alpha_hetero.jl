@@ -15,7 +15,11 @@ const _AH = SNNModels
         @test indexed.τ isa Indexed && matrix.τ isa Matrix && eltype(indexed.τ) === FT
         @test indexed.names == (:r1, :r2, :r3, :r4)
         svi, svm = _AH.synaptic_variables(indexed, N, FT), _AH.synaptic_variables(matrix, N, FT)
-        @test svi.coefs isa _AH.AlphaStoredCoefs && svi.coefs.index === indexed.τ.index
+        # N = 200: the coefficients of the Indexed τ are expanded per neuron; the table layout is tested next
+        @test svi.coefs isa _AH.AlphaStoredCoefs && svi.coefs.index === nothing
+        svt = _AH.AlphaCurrentSynapseVars(; N, MFT = Matrix{FT}, VFT = Vector{FT}, x = zeros(FT, N, nrec), I = zeros(FT, N, nrec),
+            I_mean = zeros(FT, N), coefs = _AH._alpha_coefficients(indexed.τ, N, FT; layout = :table))
+        @test svt.coefs.index === indexed.τ.index
         @test svm.coefs isa _AH.AlphaStoredCoefs && svm.coefs.index === nothing
         reci, recm = _AH.synaptic_receptors(indexed, N, FT), _AH.synaptic_receptors(matrix, N, FT)
         groups = [(rows = findall(==(k), index), syn = AlphaCurrentSynapse(VFT = Vector{FT}, τ = vec(taus[k, :]))) for k in 1:nsets if k in index]
@@ -32,12 +36,18 @@ const _AH = SNNModels
                 end
             end
             _AH.update_synapses!(P, indexed, reci, svi, dt)
+            rect = _AH.synaptic_receptors(indexed, N, FT)
+            for k in 1:nrec
+                rect[k] .= w[:, k]
+            end
+            _AH.update_synapses!(P, indexed, rect, svt, dt)
             _AH.update_synapses!(P, matrix, recm, svm, dt)
             for (g, sv, r) in zip(groups, gsv, grec)
                 _AH.update_synapses!(P, g.syn, r, sv, dt, 1:length(g.rows))
             end
         end
         @test all(svi.I .=== svm.I) && all(svi.x .=== svm.x) && all(svi.I_mean .=== svm.I_mean)
+        @test all(svt.I .=== svm.I) && all(svt.x .=== svm.x) && all(svt.I_mean .=== svm.I_mean)
         @test maximum(abs, svi.I) > 0
         for (g, sv) in zip(groups, gsv)
             @test all(svi.I[g.rows, :] .=== sv.I) && all(svi.x[g.rows, :] .=== sv.x) && all(svi.I_mean[g.rows] .=== sv.I_mean)

@@ -166,4 +166,13 @@ function table_field(values::AbstractVector, index::AbstractVector{<:Unsigned})
     return Indexed(table, index)
 end
 
+## Layout of derived quantities
+
+# Number of neurons from which models with `Indexed` parameters read the quantities derived from them (step coefficients) through
+# the row map of the table (the table kind). Below it the quantities are expanded to one value per neuron when they are computed
+# (the neuron kind): the kernel then reads contiguous vectors, which is faster than gathering from the row tables while the
+# vectors stay in cache; above it the gather reads one byte of map per neuron instead of the vectors. Measured crossover:
+# `papers/JuliaSNN_publication/validation/heterogeneity` of the JuliaSNN project.
+const _TABLE_KIND_MIN_N = 70_000
+
 export Cst, Indexed, compact_index, sample_rows, table_field

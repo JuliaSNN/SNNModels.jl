@@ -33,13 +33,21 @@ end
 # time constants of the receptors, one row per set
 _het_taus(nsets, FT; seed = 4) = FT.(1.5 .+ 7.5 .* rand(Xoshiro(seed), nsets, _NREC))
 
+# GLIF population with the layout of the stored coefficients chosen (`:table`: read through the row map, `:neuron`: expanded per neuron)
+function _indexed_population(param, synapse, N, FT, layout)
+    sv = _GH.synaptic_variables(synapse, N, FT)
+    synvars = _GH.AlphaCurrentSynapseVars(; N, MFT = Matrix{FT}, VFT = Vector{FT}, x = sv.x, I = sv.I, I_mean = sv.I_mean,
+        coefs = _GH._alpha_coefficients(synapse.τ, N, FT; layout))
+    return GLIF(N = N, VFT = Vector{FT}, param = param, synapse = synapse, synvars = synvars,
+                coefs = _GH._glif_coefficients(param, N, FT; layout))
+end
+
 # the three forms of the same population: scalar populations (one per set), per-neuron vectors, Indexed table
-function _het_forms(level, FT; N = _NNEURONS, seed = 3)
+function _het_forms(level, FT; N = _NNEURONS, seed = 3, layout = :auto)
     sets = _het_sets(level, _NSETS, FT; seed)
     taus = _het_taus(_NSETS, FT)
     index = sample_rows(Xoshiro(5), _NSETS, N)
-    indexed = GLIF(N = N, VFT = Vector{FT}, param = GLIFParameter(sets, index),
-                   synapse = AlphaCurrentSynapse(VFT = Vector{FT}, τ = Indexed(taus, index)))
+    indexed = _indexed_population(GLIFParameter(sets, index), AlphaCurrentSynapse(VFT = Vector{FT}, τ = Indexed(taus, index)), N, FT, layout)
     # per-neuron form: every field expanded
     expand(x) = x isa Indexed ? (ndims(x) == 1 ? collect(x) : Matrix(x)) : x
     p = indexed.param
@@ -111,16 +119,18 @@ end
         @test count(l -> occursin(" spikes ", l) && length(split(l)) > 3, ref) == 10
     end
 
-    @testset "(ii) Indexed table and per-neuron vectors equal the scalar populations, level $level" for level in 1:5
-        forms = _het_forms(level, Float32)
-        @test forms.indexed.coefs isa _GH.StoredCoefs && forms.indexed.coefs.index === forms.indexed.param.C.index
+    @testset "(ii) $layout layout of an Indexed table and per-neuron vectors equal the scalar populations, level $level" for level in 1:5, layout in (:table, :neuron)
+        forms = _het_forms(level, Float32; layout)
+        @test forms.indexed.coefs isa _GH.StoredCoefs
+        @test (forms.indexed.coefs.index === forms.indexed.param.C.index) == (layout === :table)
+        @test (forms.indexed.synvars.coefs.index === forms.indexed.synapse.τ.index) == (layout === :table)
         @test forms.vector.coefs isa _GH.StoredCoefs && forms.vector.coefs.index === nothing
         currents = _het_currents(forms.indexed, Float32)
         s_idx, s_grp = _het_run(forms, forms.indexed, currents, Float32)
         @test sum(s_idx) > 100 && s_idx == s_grp
         @test _same_as_groups(forms.indexed, forms.groups)
         # the vector form: same currents, same input
-        forms2 = _het_forms(level, Float32)
+        forms2 = _het_forms(level, Float32; layout)
         s_vec, _ = _het_run(forms2, forms2.vector, currents, Float32)
         @test s_vec == s_idx
         @test all(map((a, b) -> all(a .=== b), _state(forms2.vector), _state(forms.indexed)))
@@ -128,8 +138,9 @@ end
 
     @testset "(iii) no allocation per step" begin
         forms = _het_forms(5, Float32)
+        forms_table = _het_forms(5, Float32; layout = :table)
         homogeneous = GLIF(N = 1000, param = GLIFParameter(5), synapse = AlphaCurrentSynapse(τ = [5.5, 8.5, 2.8]))
-        for E in (homogeneous, forms.indexed, forms.vector)
+        for E in (homogeneous, forms.indexed, forms_table.indexed, forms.vector)
             E.I .= 280f0
             integrate!(E, E.param, 0.1f0)
             @test (@allocated integrate!(E, E.param, 0.1f0)) == 0
@@ -144,7 +155,7 @@ end
     end
 
     @testset "(iv) Float64" begin
-        forms = _het_forms(5, Float64)
+        forms = _het_forms(5, Float64; layout = :table)
         @test float_type(forms.indexed) === Float64 && eltype(forms.indexed.v) === Float64
         currents = _het_currents(forms.indexed, Float64)
         s_idx, s_grp = _het_run(forms, forms.indexed, currents, Float64; steps = 800)
@@ -188,7 +199,7 @@ end
         # a scalar parameter as a field value equal to the table row 1 for every neuron: same as the scalar population
         scalar_C = GLIFParameter(; FT, (k => getfield(sets[1], k) for k in fieldnames(typeof(full)))..., gl = Indexed(full.gl.table, index))
         E = GLIF(N = _NNEURONS, VFT = Vector{FT}, param = scalar_C, synapse = AlphaCurrentSynapse(VFT = Vector{FT}, τ = Float32[5, 5, 5]))
-        @test E.coefs isa _GH.StoredCoefs && E.coefs.index === full.gl.index
+        @test E.coefs isa _GH.StoredCoefs
         E.I .= 270f0
         for _ in 1:200
             integrate!(E, E.param, 0.1f0)
@@ -231,7 +242,7 @@ end
     end
 
     @testset "(vii) chunks and threads equal the serial step (Indexed)" begin
-        forms = _het_forms(5, Float32; N = 700)
+        forms = _het_forms(5, Float32; N = 700, layout = :table)
         function run(E; chunked = false)
             E.I .= _het_currents(E, Float32)
             for n in 1:600
@@ -253,12 +264,26 @@ end
             return E
         end
         a = run(forms.indexed)
-        b = run(_het_forms(5, Float32; N = 700).indexed; chunked = true)
+        b = run(_het_forms(5, Float32; N = 700, layout = :table).indexed; chunked = true)
         @test sum(a.tabs .> 0) > 0 && all(map((x, y) -> all(x .=== y), _state(a), _state(b)))
         c = _GH.with_neurons_per_thread(128) do
-            run(_het_forms(5, Float32; N = 700).indexed)
+            run(_het_forms(5, Float32; N = 700, layout = :table).indexed)
         end
         @test all(map((x, y) -> all(x .=== y), _state(a), _state(c)))
+    end
+
+    @testset "layout of the stored coefficients" begin
+        sets = _het_sets(3, 4, Float32)
+        index = sample_rows(Xoshiro(1), 4, _GH._TABLE_KIND_MIN_N)
+        param = GLIFParameter(sets, index)
+        # Indexed parameters: expanded per neuron below the threshold, read through the map above it
+        @test _GH._glif_coefficients(param, 1000, Float32).index === nothing
+        @test _GH._glif_coefficients(param, _GH._TABLE_KIND_MIN_N, Float32).index === param.C.index
+        @test size(_GH._glif_coefficients(param, _GH._TABLE_KIND_MIN_N, Float32).scalar.P33) == (4,)
+        @test _GH._glif_coefficients(GLIFParameter(3), 10, Float32) isa _GH.ConstCoefs
+        syn = AlphaCurrentSynapse(Float32[1 2; 3 4; 5 6; 7 8], index)
+        @test _GH._alpha_coefficients(syn.τ, 1000, Float32).index === nothing
+        @test _GH._alpha_coefficients(syn.τ, _GH._TABLE_KIND_MIN_N, Float32).index === syn.τ.index
     end
 
     @testset "refresh_coefficients! and parameter objects" begin

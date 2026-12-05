@@ -121,10 +121,11 @@ end
 # population-level number of after-spike currents of the parameters (zero without ASC)
 _glif_n_asc(param::GLIFParameter) = param.after_spike_currents ? _glif_ncurrents(param.asc_k) : 0
 
-# stage of a population of `N` neurons
-function _glif_coefficients(param::GLIFParameter, N::Integer, ::Type{FT}) where {FT}
+# stage of a population of `N` neurons; `layout` (:auto, :table, :neuron) is the storage of the coefficients of `Indexed` parameters
+function _glif_coefficients(param::GLIFParameter, N::Integer, ::Type{FT}; layout::Symbol = :auto) where {FT}
     kind = _glif_kind(param)
     kind === :const && return ConstCoefs()
+    kind === :table && (layout === :neuron || (layout === :auto && N < _TABLE_KIND_MIN_N)) && (kind = :neuron)
     tables = (param.C, param.gl, param.El, param.Vt, param.Vr, param.t_ref, param.a_s, param.b_s, param.f_v, param.δv, param.a_v,
         param.b_v, param.asc_init, param.asc_k, param.asc_amp, param.asc_r)
     index = kind === :table ? first(filter(x -> x isa Indexed, tables)).index : nothing
