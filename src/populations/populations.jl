@@ -135,6 +135,8 @@ include("generalized_if/if.jl")
 include("generalized_if/adex.jl")
 include("generalized_if/membrane.jl")
 include("generalized_if/if_extended.jl")
+include("generalized_if/glif/glif_parameter.jl")
+include("generalized_if/glif/allen_conversion.jl")
 
 ## Heterogeneous recurrent
 include("hetrec.jl")

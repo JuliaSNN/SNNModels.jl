@@ -85,6 +85,7 @@ end
     _ts("multipod_tripod_equivalence", "pop/multipod_tripod_equivalence.jl")
     _ts("multipod_io",   "pop/multipod_io.jl")
     _ts("multipod_multireceptor", "pop/multipod_multireceptor.jl")
+    _ts("glif_parameter", "pop/glif_parameter.jl")
 end
 
 # ── Stimuli ───────────────────────────────────────────────────────────────────
