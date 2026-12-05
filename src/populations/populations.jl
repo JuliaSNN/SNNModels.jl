@@ -28,7 +28,7 @@ integrate!(p::AbstractPopulation, param::AbstractPopulationParameter, dt::Abstra
         "populations with Float64 state: $(_FLOAT64_POPULATIONS))"))
 
 # populations that have a Float64 model (`VFT = Vector{Float64}`); the error messages list them
-const _FLOAT64_POPULATIONS = "Identity, IF, AdEx, ExtendedIF, HH, IZ, MorrisLecar, Rate, WilsonCowan, Tripod, BallAndStick, Multipod, " *
+const _FLOAT64_POPULATIONS = "Identity, IF, AdEx, GLIF, ExtendedIF, HH, IZ, MorrisLecar, Rate, WilsonCowan, Tripod, BallAndStick, Multipod, " *
                              "Poisson, VariablePoisson, InhomogeneousPoisson"
 
 # Copy of a parametric parameter struct with its floating-point fields and type parameters converted to `T` (the methods of
@@ -137,6 +137,7 @@ include("generalized_if/membrane.jl")
 include("generalized_if/if_extended.jl")
 include("generalized_if/glif/glif_parameter.jl")
 include("generalized_if/glif/allen_conversion.jl")
+include("generalized_if/glif/glif.jl")
 
 ## Heterogeneous recurrent
 include("hetrec.jl")
@@ -164,7 +165,7 @@ include("multicompartment/multipod_paper.jl")
 
 ## Spike lists owned by the integrate-and-fire family (see `spike_index`)
 # A population type not listed here falls back to a new list per connection (correct, slower).
-const _OWNED_LIST_POPULATIONS = Union{IF,AdEx,ExtendedIF,HetRec,Tripod,BallAndStick,Multipod,HH,IZ,MorrisLecar}
+const _OWNED_LIST_POPULATIONS = Union{IF,AdEx,GLIF,ExtendedIF,HetRec,Tripod,BallAndStick,Multipod,HH,IZ,MorrisLecar}
 
 spike_index(p::_OWNED_LIST_POPULATIONS) = getfield(p, :spikes)
 
@@ -189,6 +190,7 @@ end
 
 Construct the population type that corresponds to the parameter object `param`.
 Methods exist for `IFParameter` (returns `IF`; requires `synapse`, `spike` and `N`),
+`GLIFParameter` (returns `GLIF`; requires `N`, `synapse = AlphaCurrentSynapse()`),
 `AdExParameter` (returns `AdEx`; requires `synapse` and `N`, `spike = PostSpike()`),
 `PoissonParameter` subtypes (returns `Poisson`), `InhomogeneousPoissonParam`
 (returns `InhomogeneousPoisson`), `IdentityParam` (returns `Identity`) and `HetRecParameter`
