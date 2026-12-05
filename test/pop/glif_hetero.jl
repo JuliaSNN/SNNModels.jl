@@ -71,7 +71,7 @@ _view(x) = x isa Real ? Cst(x) : x
 # the input spikes of step n, identical for every population: weights of +-25 pA on the receptors
 _het_input(n, N, FT) = FT.(25 .* (rand(Xoshiro(n), N, _NREC) .< 0.04) .* (iseven.(axes(zeros(N, _NREC), 1) .+ axes(zeros(N, _NREC), 2)') .* 2 .- 1))
 
-_state(E) = (E.v, E.θs, E.θv, E.θ, E.asc, E.asc_sum, E.syn_curr, E.tabs, E.synvars.x, E.synvars.I)
+_het_state(E) = (E.v, E.θs, E.θv, E.θ, E.asc, E.asc_sum, E.syn_curr, E.tabs, E.synvars.x, E.synvars.I)
 
 # run the full population and the groups with the same drive; returns the spike matrices (full, groups reassembled)
 function _het_run(forms, E, currents, FT; steps = 1500, dt = 0.1)
@@ -101,9 +101,9 @@ end
 
 # the state of the full population equals the states of the groups, array by array, bit for bit
 function _same_as_groups(E, groups)
-    all(enumerate(_state(E))) do (a, x)
+    all(enumerate(_het_state(E))) do (a, x)
         all(groups) do g
-            y = _state(g.pop)[a]
+            y = _het_state(g.pop)[a]
             x isa AbstractMatrix ? all(x[g.rows, :] .=== y) : all(x[g.rows] .=== y)
         end
     end
@@ -133,7 +133,7 @@ end
         forms2 = _het_forms(level, Float32; layout)
         s_vec, _ = _het_run(forms2, forms2.vector, currents, Float32)
         @test s_vec == s_idx
-        @test all(map((a, b) -> all(a .=== b), _state(forms2.vector), _state(forms.indexed)))
+        @test all(map((a, b) -> all(a .=== b), _het_state(forms2.vector), _het_state(forms.indexed)))
     end
 
     @testset "(iii) no allocation per step" begin
@@ -187,13 +187,13 @@ end
             E = GLIF(N = _NNEURONS, VFT = Vector{FT}, param = param, synapse = syn)
             @test E.coefs isa _GH.StoredCoefs && E.coefs.index === nothing
             s, _ = _het_run(forms, E, currents, FT; steps = 600)
-            results[name] = (s, _state(E))
+            results[name] = (s, _het_state(E))
         end
         ref_run = GLIF(N = _NNEURONS, VFT = Vector{FT}, param = full, synapse = syn)
         s_ref, _ = _het_run(forms, ref_run, currents, FT; steps = 600)
         for (name, (s, st)) in results
             @test s == s_ref
-            @test all(map((a, b) -> all(a .=== b), st, _state(ref_run)))
+            @test all(map((a, b) -> all(a .=== b), st, _het_state(ref_run)))
         end
 
         # a scalar parameter as a field value equal to the table row 1 for every neuron: same as the scalar population
@@ -265,11 +265,11 @@ end
         end
         a = run(forms.indexed)
         b = run(_het_forms(5, Float32; N = 700, layout = :table).indexed; chunked = true)
-        @test sum(a.tabs .> 0) > 0 && all(map((x, y) -> all(x .=== y), _state(a), _state(b)))
+        @test sum(a.tabs .> 0) > 0 && all(map((x, y) -> all(x .=== y), _het_state(a), _het_state(b)))
         c = _GH.with_neurons_per_thread(128) do
             run(_het_forms(5, Float32; N = 700, layout = :table).indexed)
         end
-        @test all(map((x, y) -> all(x .=== y), _state(a), _state(c)))
+        @test all(map((x, y) -> all(x .=== y), _het_state(a), _het_state(c)))
     end
 
     @testset "layout of the stored coefficients" begin

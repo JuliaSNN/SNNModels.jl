@@ -30,8 +30,8 @@ function glif_scenario(level::Int, ::Type{FT}; N = 40, steps = 2000, dt = 0.1) w
 end
 
 # raw bits of a float array, as hexadecimal words
-_bits(x::AbstractArray{Float32}) = join(string.(reinterpret(UInt32, vec(x)); base = 16), " ")
-_bits(x::AbstractArray{Float64}) = join(string.(reinterpret(UInt64, vec(x)); base = 16), " ")
+_hex_bits(x::AbstractArray{Float32}) = join(string.(reinterpret(UInt32, vec(x)); base = 16), " ")
+_hex_bits(x::AbstractArray{Float64}) = join(string.(reinterpret(UInt64, vec(x)); base = 16), " ")
 
 # one line per array: `level precision name bits`
 function glif_scenario_lines(levels = 1:5, types = (Float32, Float64))
@@ -40,7 +40,7 @@ function glif_scenario_lines(levels = 1:5, types = (Float32, Float64))
         spikes, state = glif_scenario(level, FT)
         push!(lines, "$level $FT spikes " * join(findall(vec(spikes)), " "))
         for (name, x) in zip(("v", "θs", "θv", "θ", "asc", "asc_sum", "syn_curr", "x", "I", "I_mean"), state)
-            push!(lines, "$level $FT $name " * _bits(x))
+            push!(lines, "$level $FT $name " * _hex_bits(x))
         end
     end
     return lines
