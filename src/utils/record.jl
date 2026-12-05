@@ -425,7 +425,7 @@ end
         # weights of rules that defer their update (vSTDPParameter) are read through the accessor
         return plasticity_value(obj, :W)
     else
-        return getfield(obj, key)
+        return _model_field(obj, key)
     end
 end
 
@@ -889,6 +889,12 @@ function monitor!(
                 # read through the accessor, as the recorder will: throws now rather than mid-run
                 sample = (sym === :W && obj isa AbstractSparseSynapse) ? plasticity_value(obj, :W) : getfield(obj, sym)
                 typ = typeof(sample)
+                key = sym
+            elseif _derived_record(obj, sym)
+                # a quantity computed by the model only while it is monitored (e.g. `syn_curr_exc` of an `AlphaCurrentSynapse`)
+                _enable_derived!(obj, sym)
+                typ = typeof(_model_field(obj, sym))
+                sample = _model_field(obj, sym)
                 key = sym
             else
                 verbose && @warn "Field $sym not found in $(nameof(typeof(obj)))"

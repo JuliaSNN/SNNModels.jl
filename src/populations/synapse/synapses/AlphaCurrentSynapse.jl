@@ -10,13 +10,23 @@ Outputs: `syn_curr = -I_mean`, where `I_mean` is the exact mean over the step of
 =#
 
 @doc raw"""
-    AlphaCurrentSynapse(; τ = [2ms], names = (:r1, ..., :rn), VFT = Vector{Float32})
+    AlphaCurrentSynapse(; τ = [2ms], names = (:r1, ..., :rn), polarity = nothing, VFT = Vector{Float32})
+    AlphaCurrentSynapse(; exc = (names = ..., τ = ...), inh = (names = ..., τ = ...), VFT = Vector{Float32})
 
 Current-based synapse with `n` receptors, each with alpha-function kinetics of time constant `τ[k]` (ms). `τ` is a vector (one
 entry per receptor, the same for all neurons), a matrix `N x n` (one row per neuron) or an [`Indexed`](@ref) table with one row per
 parameter set and one column per receptor (the neurons choose their row; see the table constructor below).
 Connections select a receptor by its name (`:r1`, `:r2`, ... by default, or the symbols given in `names`). Weights are
 signed currents in pA: a positive weight depolarises, a negative weight hyperpolarises, on any receptor.
+
+# Polarity
+Each receptor can be declared excitatory or inhibitory: `polarity` is a vector with `:exc` or `:inh` for every receptor (`nothing`:
+no declaration, nothing is checked). The second form lists the excitatory and the inhibitory receptors separately (`τ` of each group
+as in the first form; both groups of the same kind, vectors or tables sharing one row map); the receptors are ordered excitatory
+first. A `SpikingSynapse` onto a receptor with a declared polarity warns when it holds a weight of the opposite sign (the library
+warns, and does not stop, on negative weights in general). With a declared polarity for every receptor, the synaptic current can be
+monitored per group: `monitor!(E, [:syn_curr_exc, :syn_curr_inh])` records the contributions of the excitatory and of the
+inhibitory receptors to `syn_curr` (their sum is `syn_curr`, up to rounding); nothing is computed when they are not monitored.
 
 # Equations
 For receptor ``k`` with time constant ``\tau_k`` and input spikes of weight ``w`` at times ``t_s``:
@@ -42,6 +52,7 @@ the population. The receptor buffers are then zeroed.
 # Fields
 - `τ = [2ms]`: time constants of the receptors (ms): vector of length `n`, matrix `N x n` or `Indexed` table (see above).
 - `names::NT`: names of the receptor buffers, default `(:r1, ..., :rn)`.
+- `polarity::Vector{Int8}`: `1` excitatory, `-1` inhibitory, `0` not declared, one entry per receptor.
 
 The precision follows `VFT` (default `Vector{Float32}`; `AlphaCurrentSynapse(VFT = Vector{Float64}, ...)` for Float64).
 With per-neuron or `Indexed` time constants the coefficients (`E_k`, the mean coefficients and the spike scale) are computed once per
@@ -65,6 +76,15 @@ AlphaCurrentSynapse
 struct AlphaCurrentSynapse{VFT<:AbstractVector{<:AbstractFloat},Tτ<:AbstractArray{<:AbstractFloat},NT<:Tuple} <: AbstractSynapseParameter
     τ::Tτ
     names::NT
+    polarity::Vector{Int8}
+end
+
+# polarity of the receptors: `:exc` -> 1, `:inh` -> -1
+function _alpha_polarity(polarity, n::Integer)
+    polarity === nothing && return zeros(Int8, n)
+    length(polarity) == n || throw(ArgumentError("AlphaCurrentSynapse: $(length(polarity)) polarities for $n receptors"))
+    code(p) = p isa Integer ? Int8(sign(p)) : p === :exc ? Int8(1) : p === :inh ? Int8(-1) : throw(ArgumentError("AlphaCurrentSynapse: a polarity is :exc or :inh, got $(repr(p))"))
+    return Int8[code(p) for p in polarity]
 end
 
 # number of receptors of a time-constant field: its length (one entry per receptor) or its number of columns
@@ -81,7 +101,14 @@ _alpha_precision(::Type{FT}, τ::AbstractArray) where {FT} = eltype(τ) === FT ?
 # `(:r1, :r2, ..., :rn)`
 _alpha_default_names(n::Integer) = ntuple(k -> Symbol(:r, k), n)
 
-function AlphaCurrentSynapse(; VFT::Type{<:AbstractVector{<:AbstractFloat}} = Vector{Float32}, τ = [2.0], names = nothing)
+function AlphaCurrentSynapse(; VFT::Type{<:AbstractVector{<:AbstractFloat}} = Vector{Float32}, τ = nothing, names = nothing,
+                             polarity = nothing, exc = nothing, inh = nothing)
+    if exc !== nothing || inh !== nothing
+        (names === nothing && polarity === nothing && τ === nothing) ||
+            throw(ArgumentError("AlphaCurrentSynapse: `exc`/`inh` replace `τ`, `names` and `polarity`"))
+        τ, names, polarity = _alpha_groups(exc, inh)
+    end
+    τ === nothing && (τ = [2.0])
     τ isa Indexed && ndims(τ) == 1 && throw(ArgumentError("AlphaCurrentSynapse: an `Indexed` τ needs a table with one column per receptor"))
     τ isa Real && (τ = [τ])
     τf = _alpha_precision(eltype(VFT), τ)
@@ -91,8 +118,29 @@ function AlphaCurrentSynapse(; VFT::Type{<:AbstractVector{<:AbstractFloat}} = Ve
     names = names === nothing ? _alpha_default_names(n) : Tuple(names)
     length(names) == n || throw(ArgumentError("AlphaCurrentSynapse: $(length(names)) names for $n receptors"))
     allunique(names) || throw(ArgumentError("AlphaCurrentSynapse: receptor names must be distinct, got $names"))
-    return AlphaCurrentSynapse{VFT,typeof(τf),typeof(names)}(τf, names)
+    return AlphaCurrentSynapse{VFT,typeof(τf),typeof(names)}(τf, names, _alpha_polarity(polarity, n))
 end
+
+# `exc`/`inh` = (names, τ) of each group: the groups are joined, excitatory receptors first
+function _alpha_groups(exc, inh)
+    groups = [(g, pol) for (g, pol) in ((exc, :exc), (inh, :inh)) if g !== nothing]
+    τs = [_alpha_group_τ(g.τ) for (g, _) in groups]
+    τ = if all(t -> t isa Indexed, τs)
+        all(t -> t.index == first(τs).index, τs) || throw(ArgumentError("AlphaCurrentSynapse: `exc` and `inh` tables need the same row map"))
+        Indexed(reduce(hcat, [t.table for t in τs]), first(τs).index)
+    elseif all(t -> t isa AbstractVector, τs)
+        reduce(vcat, τs)
+    elseif all(t -> t isa AbstractMatrix && !(t isa Indexed), τs)
+        reduce(hcat, τs)
+    else
+        throw(ArgumentError("AlphaCurrentSynapse: `exc` and `inh` must give τ in the same form (vectors, matrices or tables of one row map)"))
+    end
+    names = reduce(vcat, [collect(Symbol.(g.names)) for (g, _) in groups])
+    polarity = reduce(vcat, [fill(pol, length(g.names)) for (g, pol) in groups])
+    return τ, Tuple(names), polarity
+end
+_alpha_group_τ(τ::Real) = [τ]
+_alpha_group_τ(τ) = τ
 
 @doc raw"""
     AlphaCurrentSynapse(table::AbstractMatrix, index; kwargs...)
@@ -143,6 +191,8 @@ State variables of `AlphaCurrentSynapse`.
 - `x::MFT`: rise variables (pA/ms), `N x n_receptors`.
 - `I::MFT`: receptor currents (pA), `N x n_receptors`.
 - `I_mean::VFT`: mean over the last step of the summed receptor currents (pA), one entry per neuron.
+- `I_exc`, `I_inh`: contributions of the excitatory and inhibitory receptors to `syn_curr` (pA), one entry per neuron; empty
+  unless monitored (`monitor!(E, [:syn_curr_exc, :syn_curr_inh])`).
 - `coefs`: step coefficients stored for per-neuron or `Indexed` time constants (`AlphaConstCoefs` when `τ` is a vector).
 """
 AlphaCurrentSynapseVars
@@ -153,6 +203,8 @@ AlphaCurrentSynapseVars
     I::MFT = zeros(eltype(MFT), N, 1)
     I_mean::VFT = zeros(eltype(VFT), N)
     coefs::CT = AlphaConstCoefs()
+    I_exc::VFT = zeros(eltype(VFT), 0)
+    I_inh::VFT = zeros(eltype(VFT), 0)
 end
 
 function synaptic_variables(synapse::AlphaCurrentSynapse, N::Int, ::Type{FT}) where {FT<:AbstractFloat}
@@ -268,9 +320,69 @@ end
     @inbounds @simd for i in rng
         I_mean[i] = zero(FT)
     end
+    # the split currents are computed before the receptors are advanced (recording only)
+    isempty(synvars.I_exc) || _alpha_split!(synapse, receptors, synvars, dt, rng)
     _alpha_receptors!(synvars.coefs, synapse, receptors, x, I, I_mean, dt, rng)
     return nothing
 end
+
+## Split of the synaptic current by polarity (recording)
+
+# contributions to `syn_curr` of the excitatory and inhibitory receptors, from the same expressions as the receptor loops
+function _alpha_split!(synapse, receptors, synvars, dt, rng)
+    x, I, Ie, Ii = synvars.x, synvars.I, synvars.I_exc, synvars.I_inh
+    FT = eltype(Ie)
+    ac = synvars.coefs isa AlphaStoredCoefs ? _alpha_view(synvars.coefs) : nothing
+    for i in rng
+        Ie[i] = zero(FT)
+        Ii[i] = zero(FT)
+    end
+    for k in axes(x, 2)
+        target = synapse.polarity[k] > 0 ? Ie : Ii
+        _, c_I0, c_x0, s0 = _alpha_coeffs(FT, dt, ac === nothing ? synapse.τ[k] : one(FT))
+        for i in rng
+            c_I, c_x, s = ac === nothing ? (c_I0, c_x0, s0) : (ac.c_I[i, k], ac.c_x[i, k], ac.s[i, k])
+            target[i] -= c_I * I[i, k] + c_x * (x[i, k] + s * receptors[k][i])
+        end
+    end
+    return nothing
+end
+
+## Polarity: connection check and recording hooks
+
+# the receptor of `post.synapse` that the connection onto `sym` writes to, and its polarity (0: not declared)
+_polarity_of(post, sym::Symbol) = 0
+function _polarity_of(post::AbstractGeneralizedIF, sym::Symbol)
+    post.synapse isa AlphaCurrentSynapse || return 0
+    k = findfirst(==(Symbol(get_synapse_symbol(post.synapse, sym))), post.synapse.names)
+    return k === nothing ? 0 : Int(post.synapse.polarity[k])
+end
+
+# warns when `W` holds weights against the declared polarity of the target receptor (called by `SpikingSynapse`)
+function _check_polarity(post, sym::Symbol, W)
+    pol = _polarity_of(post, sym)
+    pol == 0 && return nothing
+    bad = pol > 0 ? count(<(0), W) : count(>(0), W)
+    bad > 0 && @warn "$bad of $(length(W)) weights have the sign opposite to the $(pol > 0 ? "excitatory" : "inhibitory") receptor :$sym of $(post.name)"
+    return nothing
+end
+
+# the derived quantities `syn_curr_exc`, `syn_curr_inh` of a population with an `AlphaCurrentSynapse`
+_derived_record(obj, sym::Symbol) = false
+_derived_record(obj::AbstractGeneralizedIF, sym::Symbol) =
+    sym in (:syn_curr_exc, :syn_curr_inh) && obj.synvars isa AlphaCurrentSynapseVars
+
+function _enable_derived!(obj::AbstractGeneralizedIF, sym::Symbol)
+    all(!=(0), obj.synapse.polarity) || throw(ArgumentError(
+        "$sym needs the polarity of every receptor: AlphaCurrentSynapse(...; polarity = [:exc, :inh, ...])"))
+    N = Int(obj.synvars.N)
+    isempty(obj.synvars.I_exc) && (fill!(resize!(obj.synvars.I_exc, N), 0); fill!(resize!(obj.synvars.I_inh, N), 0))
+    return nothing
+end
+
+_model_field(obj, key::Symbol) = getfield(obj, key)
+_model_field(obj::AbstractGeneralizedIF, key::Symbol) =
+    key === :syn_curr_exc ? obj.synvars.I_exc : key === :syn_curr_inh ? obj.synvars.I_inh : getfield(obj, key)
 
 # τ per receptor: the coefficients of receptor k are scalars of the loop over the neurons
 function _alpha_receptors!(::AlphaConstCoefs, synapse, receptors, x, I, I_mean, dt, rng)
@@ -333,6 +445,6 @@ _chunk_synapse(::AlphaCurrentSynapse) = true
 
 # the same synapse in another precision
 convert_precision(x::AlphaCurrentSynapse, ::Type{T}) where {T<:AbstractFloat} = float_type(x) === T ? x :
-    AlphaCurrentSynapse(; VFT = Vector{T}, τ = x.τ, names = x.names)
+    AlphaCurrentSynapse(; VFT = Vector{T}, τ = x.τ, names = x.names, polarity = x.polarity)
 
 export AlphaCurrentSynapse, AlphaCurrentSynapseVars

@@ -225,6 +225,7 @@ function SpikingSynapse(
     (pre == post) && remove_autapses!(w)
     # sparse storage in Int32 (`W` aliases the values of `w`); the transposed arrays `J`, `index` only if a rule reads them
     colptr, I, W = _csc_int32(w)
+    _check_polarity(post, sym, W)
     rowptr = _rowptr_int32(I, size(w, 1))
     J, index = Int32[], Int32[]
 
