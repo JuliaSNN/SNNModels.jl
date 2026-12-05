@@ -398,8 +398,8 @@ function forward!(c::SpikingSynapse, param::SpikingSynapseReceptorParameter, dt:
         # several delays: queues of synapses due, one per chunk of the target
         nc = nchunks(Npost, _BPC[])
         _pending_layout!(param, I, nc, _bpc_eff(Npost, _BPC[]) * BATCH)
-        # arriving synapses per step on average = emitted per step: spikes x mean fan-out
-        ops = length(spikes) * (length(W) ÷ max(length(colptr) - 1, 1))
+        # synaptic operations per step: each synapse is queued, summed and delivered (three passes), arriving ones per step = emitted ones
+        ops = 3 * length(spikes) * (length(W) ÷ max(length(colptr) - 1, 1))
         parallel = nc > 1 && Threads.nthreads() > 1 && ops >= SYN_MIN_OPS[]
         tab = nc == 1 ? nothing : _group_chunk_table!(param.groups, colptr, I, Npost, _BPC[])
         _receptor_pending!(g, param.acc, W, I, param.receptor, n, colptr, param.dsteps, param.pending, spikes, pos, nslots, tab, parallel, Npost)
