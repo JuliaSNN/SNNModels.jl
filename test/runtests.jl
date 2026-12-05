@@ -85,6 +85,8 @@ end
     _ts("multipod_tripod_equivalence", "pop/multipod_tripod_equivalence.jl")
     _ts("multipod_io",   "pop/multipod_io.jl")
     _ts("multipod_multireceptor", "pop/multipod_multireceptor.jl")
+    _ts("glif_parameter", "pop/glif_parameter.jl")
+    _ts("glif",           "pop/glif.jl")
 end
 
 # ── Stimuli ───────────────────────────────────────────────────────────────────
@@ -107,6 +109,7 @@ end
     _ts("float32",           "syn/float32.jl")
     _ts("receptor_threads",  "syn/receptor_threads.jl")
     _ts("exact_receptor",    "syn/exact_receptor.jl")
+    _ts("alpha_current",     "syn/alpha_current.jl")
     _ts("stdp_event",        "syn/stdp_event.jl")
     _ts("spike_index",       "syn/spike_index.jl")
     _ts("delay_uniform",     "syn/delay_uniform.jl")
