@@ -32,7 +32,7 @@ convention ``C\,dV/dt = \ldots - I_{syn}``, so a positive `syn_curr` hyperpolari
 
 # Available models
 `DeltaSynapse`, `CurrentSynapse`, `SingleExpSynapse`, `DoubleExpSynapse`,
-`DoubleExpCurrentSynapse`, `ReceptorSynapse`, `MultiReceptorSynapse`, `Confavreux2025Synapse`.
+`DoubleExpCurrentSynapse`, `ReceptorSynapse`, `MultiReceptorSynapse`, `Confavreux2025Synapse`, `AlphaCurrentSynapse`.
 """
 abstract type AbstractSynapseParameter <: AbstractComponent end
 
@@ -51,6 +51,7 @@ per compartment, created by `synaptic_variables(synapse, N)`).
 - `ReceptorSynapseVars` (for `ReceptorSynapse` and `MultiReceptorSynapse`, via the abstract
   `AbstractReceptorVariable`): matrices `g`, `h` of size `N x n_receptors`
 - `Confavreux2025SynapseVars` (for `Confavreux2025Synapse`): `gAMPA`, `gNMDA`, `gGABA`
+- `AlphaCurrentSynapseVars` (for `AlphaCurrentSynapse`): matrices `x`, `I` of size `N x n_receptors`, vector `I_mean`
 
 The state variables have the precision of the population (`Float32` by default, `Float64` for a population built with
 `VFT = Vector{Float64}`).
@@ -64,6 +65,7 @@ include("synapses/SingleExpSynapse.jl")
 include("synapses/ReceptorSynapse.jl")
 include("synapses/DoubleExpCurrentSynapse.jl")
 include("synapses/Confraveux2025.jl")
+include("synapses/AlphaCurrentSynapse.jl")
 
 """
     get_synapse_symbol(synapse::AbstractSynapseParameter, sym::Symbol) -> Symbol
