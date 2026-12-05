@@ -203,7 +203,16 @@ function SpikingSynapse(
     LTPParam::LTPParameter = NoLTP(),
     STPParam::STPParameter = NoSTP(),
     name::String = "SpikingSynapse",
+    receptor::Union{Nothing,Integer,AbstractVector{<:Integer}} = nothing,
 )
+    # a receptor index per synapse: the multi-receptor synapse (multi_receptor_synapse.jl)
+    if !isnothing(receptor)
+        (LTPParam isa NoLTP && STPParam isa NoSTP) || throw(ArgumentError("a multi-receptor SpikingSynapse does not support plasticity"))
+        conn isa NamedTuple && !(receptor isa Integer) && throw(ArgumentError(
+            "a receptor vector is aligned with the stored entries of a sparse matrix: pass `conn` as a SparseMatrixCSC, or an integer `receptor`"))
+        conn isa NamedTuple && (conn = sparse_matrix(output_N(pre), input_N(post), conn, Float32))
+        return _receptor_synapse_from_matrix(pre, post, conn, receptor, delay_dist, name)
+    end
 
     # get the presynaptic and postsynaptic firing
     fireI, fireJ = post.fire, pre.fire
@@ -395,6 +404,7 @@ SNN.sim!(; model, duration = 100ms)
 ```
 """
 function with_plasticity(c::SpikingSynapse; LTP = nothing, STP = nothing)
+    _check_plasticity_allowed(c, LTP, STP)
     Npre, Npost = length(c.fireJ), length(c.fireI)
     FT = float_type(c)
     LTP = isnothing(LTP) ? nothing : convert_precision(LTP, FT)
