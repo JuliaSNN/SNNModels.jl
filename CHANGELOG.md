@@ -1,5 +1,28 @@
 # SNNModels changelog
 
+## Unreleased
+
+New model `GLIF` (the generalized leaky integrate-and-fire neurons of Teeter et al. 2018, the point models of the Allen Cell Types
+Database, levels 1 to 5) and the synapse `AlphaCurrentSynapse`. Additive: existing models are unchanged (results identical).
+
+### Improved
+
+- **`GLIF`** with **`GLIFParameter`**: LIF, LIF-R, LIF-ASC, LIF-R-ASC and LIF-R-ASC-A, selected by the three mechanism flags of NEST
+  `glif_psc` (`GLIFParameter(level)` sets them; other combinations are an error, as in NEST). The model is linear between spikes and is
+  integrated exactly for an input held at its step mean: exponential step of the membrane, exact means of the after-spike currents and of
+  the synaptic current over the step, exact spike and voltage threshold components (the voltage component follows the membrane whatever
+  drives it, the synaptic current included). Reset from the voltage that crossed the threshold; refractory period with the state frozen and
+  the decays over `t_ref` applied at the spike. Float32 and Float64, threaded chunks, no allocation. Spike times agree with NEST
+  `glif_psc` (dt 0.1 ms) and with the Allen SDK as both step sizes shrink (`validation/glif` of the JuliaSNN publication).
+  Cost per neuron and step (one thread, N = 10 000, Float32): 1.4 ns for level 1 and 2.0 ns for level 5 with one receptor, 6.2 ns for
+  level 5 with the four BMTK receptors; IF with `CurrentSynapse` 1.0 ns (`bench/glif_bench.jl`).
+- **`glif_parameter_from_allen`**, **`glif_parameter_from_nest`**, **`glif_synapse_from_nest`**: `GLIFParameter` from an Allen
+  `neuron_config` dictionary (SI units, `coeffs` applied, the BMTK mapping) or from a NEST / BMTK `glif_psc` dictionary, and the
+  receptors of its `tau_syn`. Dictionary input (no JSON dependency).
+- **`AlphaCurrentSynapse`**: any number of current-based alpha-function receptors (`:r1 .. :rn` or names), selected by the connection
+  (NEST `receptor_type` k is `:rk`), signed weights in pA, weight `w` peaks at `w` at `t = τ` (the NEST normalisation). Exact propagation
+  and exact step-mean current. Works with every generalized IF population.
+
 ## 2.3.1
 
 Faster synaptic normalization and event-driven vSTDP (epoch restart, per-synapse loops). Results identical.
