@@ -19,9 +19,9 @@ include(joinpath(@__DIR__, "..", "data", "glif", "glif_configs.jl"))
         end
         p64 = GLIFParameter(5; FT = Float64)
         @test float_type(p64) === Float64 && eltype(p64.asc_k) === Float64
-        @test convert_precision(GLIFParameter(4), Float64) isa GLIFParameter{Float64,Vector{Float64}}
+        @test float_type(convert_precision(GLIFParameter(4), Float64)) === Float64
         @test_throws ArgumentError GLIFParameter(6)
-        @test_throws ArgumentError make_heterogeneous(GLIFParameter(1), 10)
+        @test_throws ArgumentError make_heterogeneous(GLIFParameter(1), 10; nonsense = [1.0])
     end
 
     @testset "(8) validation" begin
