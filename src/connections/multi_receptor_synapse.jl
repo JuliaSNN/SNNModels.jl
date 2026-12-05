@@ -25,24 +25,27 @@ Parameter of a multi-receptor `SpikingSynapse` (not exported; built by the const
 - `nrec::Int`: number of receptors of the target (rows of the receptor matrix).
 - `receptor::Vector{UInt8 or UInt16}`: receptor index (1 to `nrec`) of every synapse, in the order of `W`.
 - `delaytime::Vector{FT}`: delay of every synapse (ms) in the order of `W`; empty without delays.
-- `dt::FT`: the step the delivery tables were built for (`NaN` before the first `forward!`).
-- `dvals::Vector{Int32}`: the distinct delays in steps, `max(0, ceil(delay / dt - 1e-4))`, ascending.
-- `gptr::Vector{Int32}`, `gperm::Vector{Int32}`: with more than one distinct delay, the synapses grouped by (presynaptic neuron `j`, delay index `k`):
-  group `(j - 1) * length(dvals) + k` holds the synapse indices `gperm[gptr[g]:gptr[g+1]-1]`, in the order of `W`. Empty with one distinct delay
-  (the groups are then the columns of `W`).
-- `spike_ring::Vector{Vector{Int32}}`, `pos::Int`: the spike lists of the last `max(dvals) + 1` steps; `pos` is the slot of the current step.
-- `acc::Matrix{FT}`: scratch matrix of the size of the receptor matrix, zero between steps (more than one distinct delay).
-- `groups::ChunkPtr`: cached sub-row pointers of the groups for the threaded delivery.
+- `dt::FT`: the step the delay tables were built for (`NaN` before the first `forward!`).
+- `dsteps::Vector{Int32}`: delay of every synapse in steps, `max(0, ceil(delay / dt - 1e-4))`.
+- `dconst::Int`: the common delay in steps, or `-1` when the synapses have several distinct delays.
+- `nslots::Int`: `max(dsteps) + 1`, the number of slots of the delay queues.
+- `spike_ring::Vector{Vector{Int32}}`: with one common delay, the spike lists of the last `nslots` steps.
+- `pending::Vector{Vector{Vector{Int32}}}`: with several delays, `pending[c][slot]` holds the synapses emitted and due at the step of ring slot `slot - 1`
+  whose target lies in chunk `c` of the target population, in emission order (one chunk without threading).
+- `pos::Int`: ring slot (0-based) of the current step.
+- `acc::Matrix{FT}`: scratch matrix of the size of the receptor matrix, zero between steps (several delays).
+- `groups::ChunkPtr`: cached sub-row pointers of the columns for the chunked kernels.
 """
 mutable struct SpikingSynapseReceptorParameter{RT<:Unsigned,FT<:AbstractFloat} <: AbstractSpikingSynapseParameter
     nrec::Int
     receptor::Vector{RT}
     delaytime::Vector{FT}
     dt::FT
-    dvals::Vector{Int32}
-    gptr::Vector{Int32}
-    gperm::Vector{Int32}
+    dsteps::Vector{Int32}
+    dconst::Int
+    nslots::Int
     spike_ring::SpikeRing
+    pending::Vector{Vector{Vector{Int32}}}
     pos::Int
     acc::Matrix{FT}
     groups::ChunkPtr
@@ -50,7 +53,7 @@ end
 
 function SpikingSynapseReceptorParameter(nrec::Integer, receptor::Vector{RT}, delaytime::Vector{FT}) where {RT<:Unsigned,FT<:AbstractFloat}
     return SpikingSynapseReceptorParameter{RT,FT}(
-        nrec, receptor, delaytime, FT(NaN), Int32[], Int32[], Int32[], Vector{Int32}[], 0, zeros(FT, 0, 0), ChunkPtr())
+        nrec, receptor, delaytime, FT(NaN), Int32[], -1, 1, Vector{Int32}[], Vector{Vector{Int32}}[], 0, zeros(FT, 0, 0), ChunkPtr())
 end
 
 # smallest unsigned type that holds the receptor indices
@@ -85,12 +88,14 @@ and autapses are kept. The synapses are reordered into the CSC order of `W` (by 
 one entry per stored entry; `delay_dist` draws one delay per synapse. Autapses are not removed.
 
 # Delivery
-Without delays the weights are added to the receptor matrix in the step in which the presynaptic neuron fires. With delays, the spike lists of the
-last `max delay + 1` steps are kept and the list emitted `d` steps ago is delivered through the synapses of delay `d`, so a step costs the number of
-arriving synapses plus one check per distinct delay (see `SpikingSynapseReceptorParameter`). The increments arriving in one step are summed per
-(receptor, neuron) in the order of the single-receptor per-synapse delay path (older emissions first, then spike order, then synapse order) and then
-added to the target: the result equals that of one single-receptor `SpikingSynapse` per receptor, bit for bit. With threading
-(`set_neurons_per_thread!`) the delivery is partitioned by postsynaptic range as for the other synapses and gives the same bits.
+Without delays the weights are added to the receptor matrix in the step in which the presynaptic neuron fires. With one common delay the
+spike list emitted `d` steps ago is delivered. With several delays, a spiking neuron queues the index of each of its synapses in the slot of its
+arrival step, and the queue of the current step is delivered: a step costs the number of emitted plus arriving synapses and no pass over the
+receptor matrix (see `SpikingSynapseReceptorParameter`). The increments arriving in one step are summed per (receptor, neuron) in the order of
+the single-receptor per-synapse delay path (older emissions first, then spike order, then synapse order) and then added to the target: the result
+equals that of one single-receptor `SpikingSynapse` per receptor, bit for bit. With threading (`set_neurons_per_thread!`) the delivery is
+partitioned by postsynaptic range as for the other synapses and gives the same bits. The queues grow with the number of synapses in flight: a step
+allocates only when more are in flight than in any earlier step.
 
 # Limits
 No plasticity: `LTPParam` and `STPParam` are not accepted, and `with_plasticity` with a rule is an `ArgumentError`. `update_sparse_matrix!` is not supported.
@@ -196,91 +201,73 @@ function _receptor_synapse_from_matrix(pre, post, conn, receptor, delay_dist, na
 end
 
 # ---------------------------------------------------------------------------------------------------------------------------------
-# Delivery tables
+# Delay tables
 
-# (Re)build the delay steps and the groups of the synapses by (presynaptic neuron, delay) for the step `dt`; a no-op while `dt` is unchanged.
-# The spike ring is emptied (spikes in flight are dropped, as in the other delay paths).
+# (Re)compute the delays in steps for the step `dt` and empty the delay queues (increments in flight are dropped, as in the other delay paths);
+# a no-op while `dt` is unchanged.
 function _receptor_tables!(c::SpikingSynapse, param::SpikingSynapseReceptorParameter, dt::AbstractFloat)
     FT = eltype(param.delaytime)
     param.dt == FT(dt) && return nothing
-    delaytime, colptr = param.delaytime, c.colptr
-    nsyn = length(delaytime)
-
-    # delay in steps of every synapse; the tolerance absorbs the rounding of the quotient (steps * dt) / dt
-    steps = Vector{Int32}(undef, nsyn)
+    nsyn = length(param.delaytime)
+    resize!(param.dsteps, nsyn)
+    # the tolerance absorbs the rounding error of the quotient (steps * dt) / dt
     for s in 1:nsyn
-        steps[s] = max(0, ceil(Int32, delaytime[s] / FT(dt) - FT(1e-4)))
+        param.dsteps[s] = max(0, ceil(Int32, param.delaytime[s] / FT(dt) - FT(1e-4)))
     end
-    dvals = sort!(unique(steps))
-    param.dvals = isempty(dvals) ? Int32[0] : dvals     # an object without synapses has nothing to deliver
-    ND = length(param.dvals)
-
-    if ND == 1
-        param.gptr = Int32[]
-        param.gperm = Int32[]
-    else
-        # counting sort of the synapses by (j, delay index); the CSC order is kept inside a group (stable)
-        kof = zeros(Int32, Int(last(dvals)) + 1)        # delay in steps -> delay index
-        for (k, d) in enumerate(dvals)
-            kof[d+1] = k
-        end
-        Npre = length(colptr) - 1
-        gptr = zeros(Int32, Npre * ND + 1)
-        for j in 1:Npre, s in colptr[j]:(colptr[j+1]-1)
-            gptr[(j-1)*ND+kof[steps[s]+1]+1] += 1
-        end
-        gptr[1] = 1
-        for g in 1:(Npre*ND)
-            gptr[g+1] += gptr[g]
-        end
-        fill_at = copy(gptr)
-        gperm = Vector{Int32}(undef, nsyn)
-        for j in 1:Npre, s in colptr[j]:(colptr[j+1]-1)
-            g = (j - 1) * ND + kof[steps[s]+1]
-            gperm[fill_at[g]] = s
-            fill_at[g] += 1
-        end
-        param.gptr, param.gperm = gptr, gperm
-        size(param.acc) == size(c.g) || (param.acc = zeros(FT, size(c.g)...))
-    end
-
-    # empty ring of `max delay + 1` spike lists
-    nslots = Int(last(param.dvals)) + 1
-    resize!(param.spike_ring, nslots)
-    for k in 1:nslots
+    lo, hi = nsyn == 0 ? (0, 0) : extrema(param.dsteps)
+    param.dconst = lo == hi ? Int(lo) : -1
+    param.nslots = Int(hi) + 1
+    # one common delay: ring of spike lists; else the queues of synapses due, created by `_pending_layout!`
+    resize!(param.spike_ring, param.dconst >= 0 ? param.nslots : 0)
+    for k in eachindex(param.spike_ring)
         param.spike_ring[k] = Int32[]
     end
+    param.pending = Vector{Vector{Int32}}[]
+    param.dconst < 0 && size(param.acc) != size(c.g) && (param.acc = zeros(FT, size(c.g)...))
     param.pos = 0
     invalidate_chunk_ptr!(param.groups)
     param.dt = FT(dt)
     return nothing
 end
 
-# Group pointers of the threaded delivery: the sub-row table of the groups for the chunks of the target, or `nothing` (serial) with one thread,
-# one chunk, or fewer than `SYN_MIN_OPS` synaptic operations. The synapses of a group have non-decreasing postsynaptic index.
-@inline function _receptor_table(cp::ChunkPtr, gptr, perm, I, Npost::Int, ops::Int)
-    (Threads.nthreads() == 1 || nchunks(Npost, _BPC[]) == 1) && return nothing
-    ops < SYN_MIN_OPS[] && return nothing
-    return _group_chunk_table!(cp, gptr, perm, I, Npost, _BPC[])
+# One queue per (chunk of the target, ring slot). A change of the chunking (`set_neurons_per_thread!`) moves the synapses in flight to the new chunks;
+# the order of the synapses of one target is kept (a target belongs to one chunk, whose queue keeps the emission order).
+function _pending_layout!(param::SpikingSynapseReceptorParameter, I, nc::Int, w::Int)
+    pend, nslots = param.pending, param.nslots
+    (length(pend) == nc && length(pend[1]) == nslots) && return nothing
+    new = [[Int32[] for _ in 1:nslots] for _ in 1:nc]
+    for old in pend, slot in eachindex(old), s in old[slot]
+        ch = nc == 1 ? 1 : (Int(I[s]) - 1) ÷ w + 1
+        push!(new[ch][slot], s)
+    end
+    param.pending = new
+    return nothing
 end
 
-# `ptr[c, g] : ptr[c+1, g] - 1` are the entries of group `g` (positions in `perm`, or in `I` when `perm === nothing`) whose target lies in chunk `c`
-function _group_chunk_table!(cp::ChunkPtr, gptr, perm, I, Npost::Int, bpc::Int)
+# Sub-row table of the columns of `W` for the chunks of the target, or `nothing` (one chunk, or serial run): see `_group_chunk_table!`.
+@inline function _receptor_table(cp::ChunkPtr, colptr, I, Npost::Int, ops::Int)
+    (Threads.nthreads() == 1 || nchunks(Npost, _BPC[]) == 1) && return nothing
+    ops < SYN_MIN_OPS[] && return nothing
+    return _group_chunk_table!(cp, colptr, I, Npost, _BPC[])
+end
+
+# `ptr[c, j] : ptr[c+1, j] - 1` are the entries of column `j` whose target lies in chunk `c` (the columns of `W` are sorted by target, with repeats)
+function _group_chunk_table!(cp::ChunkPtr, colptr, I, Npost::Int, bpc::Int)
     nc = nchunks(Npost, bpc)
     w = _bpc_eff(Npost, bpc) * BATCH
-    (cp.nnz == length(I) && cp.colptr === gptr && cp.I === I && cp.nc == nc && cp.w == w && cp.Npost == Npost) && return cp.ptr
-    ng = length(gptr) - 1
+    (cp.nnz == length(I) && cp.colptr === colptr && cp.I === I && cp.nc == nc && cp.w == w && cp.Npost == Npost) && return cp.ptr
+    ng = length(colptr) - 1
     tab = size(cp.ptr) == (nc + 1, ng) ? cp.ptr : Matrix{Int32}(undef, nc + 1, ng)
     @inbounds for g in 1:ng
-        lo, hi = Int(gptr[g]), Int(gptr[g+1]) - 1
+        lo, hi = Int(colptr[g]), Int(colptr[g+1]) - 1
         tab[1, g] = lo
         s = lo
         for c in 2:nc
-            bound = (c - 1) * w                 # first entry of the group whose target is beyond chunk c - 1
+            bound = (c - 1) * w                 # first entry of the column whose target is beyond chunk c - 1
             a, b = s, hi + 1
             while a < b
                 m = (a + b) >>> 1
-                if I[_sidx(perm, m)] > bound
+                if I[m] > bound
                     b = m
                 else
                     a = m + 1
@@ -291,95 +278,89 @@ function _group_chunk_table!(cp::ChunkPtr, gptr, perm, I, Npost::Int, bpc::Int)
         end
         tab[nc+1, g] = hi + 1
     end
-    cp.ptr = tab; cp.nc = nc; cp.w = w; cp.Npost = Npost; cp.colptr = gptr; cp.I = I; cp.nnz = length(I); cp.sorted = true
+    cp.ptr = tab; cp.nc = nc; cp.w = w; cp.Npost = Npost; cp.colptr = colptr; cp.I = I; cp.nnz = length(I); cp.sorted = true
     return tab
 end
 
 # ---------------------------------------------------------------------------------------------------------------------------------
 # Kernels
 
-@inline _sidx(::Nothing, q) = q
-@inline _sidx(perm::AbstractVector, q) = @inbounds Int(perm[q])
-# synapse entries of group `gi`: all of them (`tab === nothing`) or those of chunk `ch`
-@inline _grange(gptr, ::Nothing, ch, gi) = @inbounds Int(gptr[gi]):(Int(gptr[gi+1]) - 1)
-@inline _grange(gptr, tab::Matrix{Int32}, ch, gi) = @inbounds Int(tab[ch, gi]):(Int(tab[ch+1, gi]) - 1)
+# synapse entries of column `j`: all of them (`tab === nothing`) or those of chunk `ch`
+@inline _grange(colptr, ::Nothing, ch, j) = @inbounds Int(colptr[j]):(Int(colptr[j+1]) - 1)
+@inline _grange(colptr, tab::Matrix{Int32}, ch, j) = @inbounds Int(tab[ch, j]):(Int(tab[ch+1, j]) - 1)
 # position of synapse `s` in the receptor matrix: receptor `rec[s]` of neuron `I[s]` (receptors of one neuron adjacent)
 @inline _ridx(I, rec, n, s) = @inbounds (Int(I[s]) - 1) * n + Int(rec[s])
 
-# add the weights of the synapses of delay group `k` (of `ND`) of the presynaptic neurons in `list` to `dest`
-@inline function _scatter_list!(dest, W, I, rec, n, gptr, perm, ND, k, list, tab, ch)
+# add the weights of the synapses of the presynaptic neurons in `list` to `g`, in the order of the list and of the columns
+@inline function _scatter_list!(g, W, I, rec, n, colptr, list, tab, ch)
     @inbounds for j in list
-        gi = (Int(j) - 1) * ND + k
-        for q in _grange(gptr, tab, ch, gi)
-            s = _sidx(perm, q)
-            dest[_ridx(I, rec, n, s)] += W[s]
-        end
-    end
-    return nothing
-end
-
-# move the sums of `acc` into `g` for the entries touched by the synapses of the same groups and zero them
-@inline function _flush_list!(g, acc, I, rec, n, gptr, perm, ND, k, list, tab, ch)
-    @inbounds for j in list
-        gi = (Int(j) - 1) * ND + k
-        for q in _grange(gptr, tab, ch, gi)
-            idx = _ridx(I, rec, n, _sidx(perm, q))
-            g[idx] += acc[idx]
-            acc[idx] = zero(eltype(acc))
-        end
-    end
-    return nothing
-end
-
-@inline _ring_list(ring, pos, nslots, d) = @inbounds ring[(pos >= d ? pos - d : pos - d + nslots) + 1]
-
-# work of one chunk (or of the whole target, `tab === nothing`, `ch = 1`) for the arrivals of this step
-@inline function _receptor_arrivals!(g, acc, W, I, rec, n, gptr, perm, dvals, ring, pos, nslots, tab, ch)
-    ND = length(dvals)
-    if ND == 1
-        # one delay: increments added to the target one by one, as the single-receptor constant-delay path
-        _scatter_list!(g, W, I, rec, n, gptr, perm, 1, 1, _ring_list(ring, pos, nslots, Int(dvals[1])), tab, ch)
-    else
-        # older emissions first (descending delay), as the buffer of the per-synapse path; then the sums go to the target
-        @inbounds for k in ND:-1:1
-            _scatter_list!(acc, W, I, rec, n, gptr, perm, ND, k, _ring_list(ring, pos, nslots, Int(dvals[k])), tab, ch)
-        end
-        @inbounds for k in ND:-1:1
-            _flush_list!(g, acc, I, rec, n, gptr, perm, ND, k, _ring_list(ring, pos, nslots, Int(dvals[k])), tab, ch)
+        for s in _grange(colptr, tab, ch, Int(j))
+            g[_ridx(I, rec, n, s)] += W[s]
         end
     end
     return nothing
 end
 
 # The threaded branches are separate functions: a closure in the same body as the serial branch would make the serial one allocate.
-function _receptor_deliver!(g, acc, W, I, rec, n, gptr, perm, dvals, ring, pos, nslots, tab, Npost)
+function _receptor_scatter!(g, W, I, rec, n, colptr, tab, list, Npost)
     if tab === nothing
-        _receptor_arrivals!(g, acc, W, I, rec, n, gptr, perm, dvals, ring, pos, nslots, nothing, 1)
+        _scatter_list!(g, W, I, rec, n, colptr, list, nothing, 1)
     else
-        _receptor_deliver_chunks!(g, acc, W, I, rec, n, gptr, perm, dvals, ring, pos, nslots, tab, Npost)
+        _receptor_scatter_chunks!(g, W, I, rec, n, colptr, tab, list, Npost)
     end
     return nothing
 end
 
-@noinline function _receptor_deliver_chunks!(g, acc, W, I, rec, n, gptr, perm, dvals, ring, pos, nslots, tab, Npost)
+@noinline function _receptor_scatter_chunks!(g, W, I, rec, n, colptr, tab, list, Npost)
     foreach_chunk_c(Npost) do ch, rng
-        _receptor_arrivals!(g, acc, W, I, rec, n, gptr, perm, dvals, ring, pos, nslots, tab, ch)
+        _scatter_list!(g, W, I, rec, n, colptr, list, tab, ch)
     end
     return nothing
 end
 
-function _receptor_nodelay!(g, W, I, rec, n, colptr, tab, spikes, Npost)
-    if tab === nothing
-        _scatter_list!(g, W, I, rec, n, colptr, nothing, 1, 1, spikes, nothing, 1)
+# Several delays, chunk `ch`: queue the synapses of the spiking columns in the slot of their arrival, then deliver the queue of this step.
+# The sums of the arrivals are built in `acc` in queue order (older emissions first, then spike order, then synapse order: the order of the
+# buffer of the per-synapse single-receptor path), then added to `g` and cleared.
+@inline function _pending_chunk!(g, acc, W, I, rec, n, colptr, dsteps, queues, spikes, pos, nslots, tab, ch)
+    @inbounds begin
+        for j in spikes
+            for s in _grange(colptr, tab, ch, Int(j))
+                slot = pos + Int(dsteps[s])
+                slot >= nslots && (slot -= nslots)
+                push!(queues[slot+1], Int32(s))
+            end
+        end
+        due = queues[pos+1]
+        for s in due
+            acc[_ridx(I, rec, n, s)] += W[s]
+        end
+        for s in due
+            idx = _ridx(I, rec, n, s)
+            g[idx] += acc[idx]
+            acc[idx] = zero(eltype(acc))
+        end
+        empty!(due)
+    end
+    return nothing
+end
+
+function _receptor_pending!(g, acc, W, I, rec, n, colptr, dsteps, pending, spikes, pos, nslots, tab, parallel::Bool, Npost)
+    nc = length(pending)
+    if nc == 1
+        _pending_chunk!(g, acc, W, I, rec, n, colptr, dsteps, pending[1], spikes, pos, nslots, nothing, 1)
+    elseif parallel
+        _receptor_pending_chunks!(g, acc, W, I, rec, n, colptr, dsteps, pending, spikes, pos, nslots, tab, Npost)
     else
-        _receptor_nodelay_chunks!(g, W, I, rec, n, colptr, tab, spikes, Npost)
+        for ch in 1:nc
+            _pending_chunk!(g, acc, W, I, rec, n, colptr, dsteps, pending[ch], spikes, pos, nslots, tab, ch)
+        end
     end
     return nothing
 end
 
-@noinline function _receptor_nodelay_chunks!(g, W, I, rec, n, colptr, tab, spikes, Npost)
+@noinline function _receptor_pending_chunks!(g, acc, W, I, rec, n, colptr, dsteps, pending, spikes, pos, nslots, tab, Npost)
     foreach_chunk_c(Npost) do ch, rng
-        _scatter_list!(g, W, I, rec, n, colptr, nothing, 1, 1, spikes, tab, ch)
+        _pending_chunk!(g, acc, W, I, rec, n, colptr, dsteps, pending[ch], spikes, pos, nslots, tab, ch)
     end
     return nothing
 end
@@ -398,37 +379,32 @@ function forward!(c::SpikingSynapse, param::SpikingSynapseReceptorParameter, dt:
     Npost = length(c.fireI)
     n = param.nrec
     spikes = presynaptic_spikes(c)
-    nsyn = length(W)
     if isempty(param.delaytime)
-        ops = _spike_ops(spikes, colptr)
-        tab = _receptor_table(param.groups, colptr, nothing, I, Npost, ops)
-        return _receptor_nodelay!(g, W, I, param.receptor, n, colptr, tab, spikes, Npost)
+        tab = _receptor_table(param.groups, colptr, I, Npost, _spike_ops(spikes, colptr))
+        return _receptor_scatter!(g, W, I, param.receptor, n, colptr, tab, spikes, Npost)
     end
     _receptor_tables!(c, param, dt)
-    ring = param.spike_ring
-    nslots = length(ring)
-    pos = param.pos
-    # this step's spikes enter the ring first: a delay of 0 steps delivers them now
-    cur = ring[pos+1]
-    resize!(cur, length(spikes))
-    copyto!(cur, spikes)
-    # one delay: the groups are the columns of `W`; else the (neuron, delay) groups. Two calls keep the types of `gptr`, `perm` stable.
-    if length(param.dvals) == 1
-        _receptor_delayed!(c, param, colptr, nothing, spikes, ring, pos, nslots, Npost)
+    pos, nslots = param.pos, param.nslots
+    if param.dconst >= 0
+        # one common delay: the spike list emitted `dconst` steps ago is delivered now, directly into `g`
+        ring = param.spike_ring
+        cur = ring[pos+1]
+        resize!(cur, length(spikes))
+        copyto!(cur, spikes)
+        arriving = ring[(pos >= param.dconst ? pos - param.dconst : pos - param.dconst + nslots) + 1]
+        tab = _receptor_table(param.groups, colptr, I, Npost, _spike_ops(arriving, colptr))
+        _receptor_scatter!(g, W, I, param.receptor, n, colptr, tab, arriving, Npost)
     else
-        _receptor_delayed!(c, param, param.gptr, param.gperm, spikes, ring, pos, nslots, Npost)
+        # several delays: queues of synapses due, one per chunk of the target
+        nc = nchunks(Npost, _BPC[])
+        _pending_layout!(param, I, nc, _bpc_eff(Npost, _BPC[]) * BATCH)
+        # arriving synapses per step on average = emitted per step: spikes x mean fan-out
+        ops = length(spikes) * (length(W) ÷ max(length(colptr) - 1, 1))
+        parallel = nc > 1 && Threads.nthreads() > 1 && ops >= SYN_MIN_OPS[]
+        tab = nc == 1 ? nothing : _group_chunk_table!(param.groups, colptr, I, Npost, _BPC[])
+        _receptor_pending!(g, param.acc, W, I, param.receptor, n, colptr, param.dsteps, param.pending, spikes, pos, nslots, tab, parallel, Npost)
     end
     param.pos = pos + 1 == nslots ? 0 : pos + 1
-    return nothing
-end
-
-# threading gate and delivery of the arrivals of this step through the groups `gptr` (and the permutation `perm`)
-function _receptor_delayed!(c, param, gptr, perm, spikes, ring, pos, nslots, Npost)
-    colptr = c.colptr
-    # arriving synapses per step on average = emitted per step: spikes x mean fan-out
-    ops = length(spikes) * (length(c.W) ÷ max(length(colptr) - 1, 1))
-    tab = _receptor_table(param.groups, gptr, perm, c.I, Npost, ops)
-    _receptor_deliver!(c.g, param.acc, c.W, c.I, param.receptor, param.nrec, gptr, perm, param.dvals, ring, pos, nslots, tab, Npost)
     return nothing
 end
 

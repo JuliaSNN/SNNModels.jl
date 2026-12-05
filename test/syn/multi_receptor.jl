@@ -148,7 +148,7 @@ end
             c = SpikingSynapse(pre, post; i = fill(1, length(steps)), j = fill(1, length(steps)), w = ones(length(steps)),
                                receptor = fill(1, length(steps)), delaytime = steps .* dtv)
             _MR._receptor_tables!(c, c.param, FT(dtv))
-            @test c.param.dvals == Int32.(steps)
+            @test c.param.dsteps == Int32.(steps)
         end
     end
 
@@ -185,6 +185,33 @@ end
             @test any(!iszero, runs[(label, 0)][end]) || any(any(!iszero, m) for m in runs[(label, 0)])
         end
         Threads.nthreads() == 1 && @info "multi_receptor: one thread, the threaded kernels were not exercised"
+    end
+
+    @testset "(e2) changing the chunking with increments in flight keeps the result" begin
+        Np, Nq, nr = 300, 1200, 10
+        rng = MersenneTwister(12)
+        i, j, w, r, d = _mr_edges(rng, Np, Nq, nr, 40_000)
+        out = Dict()
+        for switching in (false, true)
+            old_ops = _MR.SYN_MIN_OPS[]; old = _MR.neurons_per_thread()
+            _MR.SYN_MIN_OPS[] = 0
+            try
+                pre = IF(N = Np, name = "pre"); post = _mr_post(Nq, nr)
+                c = SpikingSynapse(pre, post; i, j, w, receptor = r, delaytime = d .* dt)
+                M = _MR.receptor_matrix(post)
+                srng = MersenneTwister(8)
+                res = Matrix{Float32}[]
+                for step in 1:90
+                    switching && step % 15 == 1 && _MR.set_neurons_per_thread!((0, 128, 256, 128, 0, 256)[step ÷ 15 + 1])
+                    _mr_step!(pre, [c], findall(rand(srng, Np) .< 0.1), dt)
+                    push!(res, copy(M)); fill!(M, 0)
+                end
+                out[switching] = res
+            finally
+                _MR.SYN_MIN_OPS[] = old_ops; _MR.set_neurons_per_thread!(old)
+            end
+        end
+        @test out[true] == out[false]
     end
 
     @testset "(f) no allocation per step" begin
