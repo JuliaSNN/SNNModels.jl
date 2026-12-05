@@ -62,7 +62,8 @@ end
                 LTPP <: LTPParameter,
                 STPP <: STPParameter,
                 LTPV <: PlasticityVariables,
-                STPV <: PlasticityVariables
+                STPV <: PlasticityVariables,
+                GT = Vector{Float32}
                 } <: AbstractSpikingSynapse
     id::String = randstring(12)
     name::String = "SpikingSynapse"
@@ -81,7 +82,7 @@ end
     fireI::VBT # postsynaptic firing
     fireJ::VBT # presynaptic firing
     v_post::VFT
-    g::VFT  # rise conductance
+    g::GT   # target variable of `post`: a Vector, or the receptor matrix of a multi-receptor synapse
     targets::Dict = Dict()
     records::Dict = Dict()
     pre_spikes::SpikeIndex = SpikeIndex(length(fireJ)) # indices of the presynaptic spikes of the step
@@ -250,6 +251,7 @@ function SpikingSynapse(
     end
     c = SpikingSynapse(;
             VFT = Vector{FT},
+            GT = typeof(g),
             ρ = ρ,
             param = param,
             g = g,
@@ -401,6 +403,7 @@ function with_plasticity(c::SpikingSynapse; LTP = nothing, STP = nothing)
     fields = Dict{Symbol,Any}(f => getfield(c, f) for f in fieldnames(SpikingSynapse))
     fields[:VFT] = typeof(c.W)
     fields[:VIT] = typeof(c.I)
+    fields[:GT] = typeof(c.g)
     if !isnothing(LTP)
         fields[:LTPParam] = LTP
         fields[:LTPVars] = plasticityvariables(LTP, Npre, Npost)

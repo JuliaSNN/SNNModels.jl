@@ -99,9 +99,12 @@ function synaptic_variables(synapse::AlphaCurrentSynapse, N::Int, ::Type{FT}) wh
         x = zeros(FT, N, n), I = zeros(FT, N, n), I_mean = zeros(FT, N))
 end
 
+# the receptors are the rows of one `n x N` matrix (see `receptor_matrix`); the named buffers are views of its rows
 function synaptic_receptors(synapse::AlphaCurrentSynapse, N::Int, ::Type{FT}) where {FT<:AbstractFloat}
-    return NamedTuple{synapse.names}(ntuple(_ -> zeros(FT, N), length(synapse.names)))
+    M = zeros(FT, length(synapse.names), N)
+    return NamedTuple{synapse.names}(ntuple(k -> view(M, k, :), length(synapse.names)))
 end
+receptor_matrix(::AlphaCurrentSynapse, receptors::NamedTuple) = parent(first(receptors))
 
 # connections name the receptor buffer directly; the E/I aliases (`:ge`, `:glu`, ...) have no meaning here
 function get_synapse_symbol(synapse::AlphaCurrentSynapse, sym::Symbol)

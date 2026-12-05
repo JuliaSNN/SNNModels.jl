@@ -87,6 +87,19 @@ function get_synapse_symbol(synapse::T, sym::Symbol) where {T<:AbstractSynapsePa
 end
 
 """
+    receptor_matrix(post::AbstractPopulation) -> Matrix or nothing
+    receptor_matrix(synapse::AbstractSynapseParameter, receptors::NamedTuple)
+
+The input buffers of all receptors of `post` as one `n_receptors x N` matrix (column-major: the receptors of one neuron are adjacent in
+memory); row `k` is the buffer of the `k`-th receptor, and the named buffers of `post.receptors` (`:r1`, ..., `:rn`) are views of its rows.
+`nothing` for a population whose synapse model does not store its receptors this way. Multi-receptor `SpikingSynapse` objects add into this matrix.
+Implemented by `AlphaCurrentSynapse`.
+"""
+receptor_matrix(::AbstractSynapseParameter, receptors) = nothing
+receptor_matrix(post::AbstractPopulation) =
+    hasproperty(post, :synapse) && hasproperty(post, :receptors) ? receptor_matrix(post.synapse, post.receptors) : nothing
+
+"""
     synaptic_variables(synapse::AbstractSynapseParameter, N::Integer[, FT]) -> AbstractSynapseVariable
 
 Allocate the state variables (all zero, element type `FT`, default `float_type(synapse)`) of the synapse model
@@ -185,6 +198,7 @@ The fallback method defined in this file (for `AbstractSinExpParameter`) only th
 end
 
 export synaptic_current!,
+    receptor_matrix,
     update_synapses!,
     synaptic_variables,
     synaptic_target,
