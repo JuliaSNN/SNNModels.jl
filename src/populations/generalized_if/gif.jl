@@ -21,6 +21,9 @@ function integrate!(
     dt = _step_dt(p, dt_)   # in the precision of the population
     dt_ isa Float32 || _float64_supported(p) || throw(ArgumentError(
         "population $(nameof(typeof(p))) is not implemented in $(typeof(dt_)) (populations with Float64 state: $(_FLOAT64_POPULATIONS))"))
+    # stored coefficients (heterogeneous parameters) are refreshed here, once, so that the chunks only read them
+    _prepare_step!(p, param, dt)
+    _prepare_synapse!(p.synapse, p.synvars, dt)
     if _chunkable(p, p.synapse)
         # the three stages are per-neuron and independent across neurons: one fork/join per population and step
         synapse, receptors, synvars = p.synapse, p.receptors, p.synvars
@@ -38,6 +41,9 @@ end
 
 # populations and synapse models whose three stages have chunk methods (`..., rng::UnitRange{Int}`)
 _chunk_population(::AbstractGeneralizedIF) = false
+# hooks called once per step before the neuron loops: refresh coefficients that depend on `dt` and are stored
+_prepare_step!(p, param, dt) = nothing
+_prepare_synapse!(synapse, synvars, dt) = nothing
 # generalized IF populations whose model is implemented in other precisions than Float32 (all but `HetRec`)
 _float64_supported(::AbstractGeneralizedIF) = true
 _chunk_synapse(::AbstractSynapseParameter) = false

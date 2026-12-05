@@ -10,9 +10,11 @@ Outputs: `syn_curr = -I_mean`, where `I_mean` is the exact mean over the step of
 =#
 
 @doc raw"""
-    AlphaCurrentSynapse(; τ = [2ms], names = (:r1, ..., :rn))
+    AlphaCurrentSynapse(; τ = [2ms], names = (:r1, ..., :rn), VFT = Vector{Float32})
 
-Current-based synapse with `n = length(τ)` receptors, each with alpha-function kinetics of time constant `τ[k]` (ms).
+Current-based synapse with `n` receptors, each with alpha-function kinetics of time constant `τ[k]` (ms). `τ` is a vector (one
+entry per receptor, the same for all neurons), a matrix `N x n` (one row per neuron) or an [`Indexed`](@ref) table with one row per
+parameter set and one column per receptor (the neurons choose their row; see the table constructor below).
 Connections select a receptor by its name (`:r1`, `:r2`, ... by default, or the symbols given in `names`). Weights are
 signed currents in pA: a positive weight depolarises, a negative weight hyperpolarises, on any receptor.
 
@@ -38,10 +40,14 @@ The mean over the step is ``\bar I_k = I_k\,\tau_k (1 - E_k)/h + x_k\,\tau_k\,[\
 the population. The receptor buffers are then zeroed.
 
 # Fields
-- `τ::VFT = [2ms]`: time constants of the receptors (ms), one per receptor.
+- `τ = [2ms]`: time constants of the receptors (ms): vector of length `n`, matrix `N x n` or `Indexed` table (see above).
 - `names::NT`: names of the receptor buffers, default `(:r1, ..., :rn)`.
 
 The precision follows `VFT` (default `Vector{Float32}`; `AlphaCurrentSynapse(VFT = Vector{Float64}, ...)` for Float64).
+With per-neuron or `Indexed` time constants the coefficients (`E_k`, the mean coefficients and the spike scale) are computed once per
+table row (or neuron) and per `dt`, and kept in the state `AlphaCurrentSynapseVars`; they are refreshed when `dt` changes, and by
+[`refresh_coefficients!`](@ref) after an in-place edit of `τ`. A population with `N` neurons needs a matrix of `N` rows or an
+`Indexed` map of length `N`.
 State variables: `AlphaCurrentSynapseVars`.
 
 # Example
@@ -54,24 +60,78 @@ E = SNN.GLIF(N = 10, param = SNN.GLIFParameter(3), synapse = syn)
 """
 AlphaCurrentSynapse
 
-@snn_kw struct AlphaCurrentSynapse{VFT = Vector{Float32}, NT<:Tuple} <: AbstractSynapseParameter
-    τ::VFT = [2.0]
-    names::NT = _alpha_default_names(length(τ))
+# `Tτ`: the form of the time constants, a vector with one entry per receptor, or a matrix (neurons or table rows x receptors, an
+# `Indexed` table for populations drawn from a few parameter sets). The precision is the element type of `VFT` (phantom parameter).
+struct AlphaCurrentSynapse{VFT<:AbstractVector{<:AbstractFloat},Tτ<:AbstractArray{<:AbstractFloat},NT<:Tuple} <: AbstractSynapseParameter
+    τ::Tτ
+    names::NT
 end
+
+# number of receptors of a time-constant field: its length (one entry per receptor) or its number of columns
+_alpha_nreceptors(τ::AbstractVector) = length(τ)
+_alpha_nreceptors(τ::AbstractMatrix) = size(τ, 2)
+
+# number of neurons a matrix-form field describes (`nothing` for the per-receptor vector)
+_alpha_neurons(::AbstractVector) = nothing
+_alpha_neurons(τ::AbstractMatrix) = size(τ, 1)
+
+_alpha_precision(::Type{FT}, τ::Indexed) where {FT} = eltype(τ) === FT ? τ : _indexed_unchecked(FT.(τ.table), τ.index)
+_alpha_precision(::Type{FT}, τ::AbstractArray) where {FT} = eltype(τ) === FT ? τ : FT.(τ)
 
 # `(:r1, :r2, ..., :rn)`
 _alpha_default_names(n::Integer) = ntuple(k -> Symbol(:r, k), n)
 
-# one name per receptor, distinct, and positive time constants
-function snn_kw_finalize(::Type{T}, f::NamedTuple) where {T<:AlphaCurrentSynapse}
-    n = length(f.τ)
+function AlphaCurrentSynapse(; VFT::Type{<:AbstractVector{<:AbstractFloat}} = Vector{Float32}, τ = [2.0], names = nothing)
+    τ isa Indexed && ndims(τ) == 1 && throw(ArgumentError("AlphaCurrentSynapse: an `Indexed` τ needs a table with one column per receptor"))
+    τ isa Real && (τ = [τ])
+    τf = _alpha_precision(eltype(VFT), τ)
+    n = _alpha_nreceptors(τf)
     n >= 1 || throw(ArgumentError("AlphaCurrentSynapse needs at least one receptor (τ is empty)"))
-    all(>(0), f.τ) || throw(ArgumentError("AlphaCurrentSynapse: every τ must be positive, got $(f.τ)"))
-    length(f.names) == n || throw(ArgumentError(
-        "AlphaCurrentSynapse: $(length(f.names)) names for $n receptors"))
-    allunique(f.names) || throw(ArgumentError("AlphaCurrentSynapse: receptor names must be distinct, got $(f.names)"))
-    return f
+    all(>(0), τf isa Indexed ? τf.table : τf) || throw(ArgumentError("AlphaCurrentSynapse: every τ must be positive, got $τf"))
+    names = names === nothing ? _alpha_default_names(n) : Tuple(names)
+    length(names) == n || throw(ArgumentError("AlphaCurrentSynapse: $(length(names)) names for $n receptors"))
+    allunique(names) || throw(ArgumentError("AlphaCurrentSynapse: receptor names must be distinct, got $names"))
+    return AlphaCurrentSynapse{VFT,typeof(τf),typeof(names)}(τf, names)
 end
+
+@doc raw"""
+    AlphaCurrentSynapse(table::AbstractMatrix, index; kwargs...)
+    AlphaCurrentSynapse(taus::AbstractVector{<:AbstractVector}, index; kwargs...)
+
+Synapse whose time constants come from a table with one row per parameter set and one column per receptor (or a vector of
+per-set vectors `taus`), and the row map `index` of the neurons (`τ = Indexed(table, index)`; pass the map shared with the
+`GLIFParameter` of the population). `kwargs` are those of `AlphaCurrentSynapse(; ...)`.
+
+# Example
+```jldoctest
+julia> using SNNModels
+
+julia> syn = AlphaCurrentSynapse([2.0 8.0; 5.0 10.0], [1, 2, 2, 1]);
+
+julia> syn.τ[2, :], syn.names
+(Float32[5.0, 10.0], (:r1, :r2))
+```
+"""
+AlphaCurrentSynapse(table::AbstractMatrix{<:Real}, index::AbstractVector{<:Integer}; kwargs...) =
+    AlphaCurrentSynapse(; τ = Indexed(table, index), kwargs...)
+AlphaCurrentSynapse(taus::AbstractVector{<:AbstractVector{<:Real}}, index::AbstractVector{<:Integer}; kwargs...) =
+    AlphaCurrentSynapse(permutedims(reduce(hcat, taus)), index; kwargs...)
+
+## Step coefficients of the time-constant forms
+
+# τ is a vector (one entry per receptor, the same for all neurons): the coefficients are computed at every step in the receptor
+# loop, nothing is stored
+abstract type AlphaCoefficients end
+struct AlphaConstCoefs <: AlphaCoefficients end
+
+# τ per neuron (matrix) or per table row (`Indexed`): coefficients per receptor and row (neuron or table row), valid for `dt`;
+# `index` is the row map of the table form (`nothing` for per-neuron τ)
+mutable struct AlphaStoredCoefs{A<:NamedTuple,I} <: AlphaCoefficients
+    coef::A         # E, c_I, c_x, s: matrices rows x n_receptors
+    index::I
+    dt::Float64     # NaN: not computed yet
+end
+
 
 """
     AlphaCurrentSynapseVars{MFT, VFT} <: AbstractSynapseVariable
@@ -83,20 +143,25 @@ State variables of `AlphaCurrentSynapse`.
 - `x::MFT`: rise variables (pA/ms), `N x n_receptors`.
 - `I::MFT`: receptor currents (pA), `N x n_receptors`.
 - `I_mean::VFT`: mean over the last step of the summed receptor currents (pA), one entry per neuron.
+- `coefs`: step coefficients stored for per-neuron or `Indexed` time constants (`AlphaConstCoefs` when `τ` is a vector).
 """
 AlphaCurrentSynapseVars
 
-@snn_kw struct AlphaCurrentSynapseVars{MFT = Matrix{Float32}, VFT = Vector{Float32}} <: AbstractSynapseVariable
+@snn_kw struct AlphaCurrentSynapseVars{MFT = Matrix{Float32}, VFT = Vector{Float32}, CT<:AlphaCoefficients} <: AbstractSynapseVariable
     N::Int = 100
     x::MFT = zeros(eltype(MFT), N, 1)
     I::MFT = zeros(eltype(MFT), N, 1)
     I_mean::VFT = zeros(eltype(VFT), N)
+    coefs::CT = AlphaConstCoefs()
 end
 
 function synaptic_variables(synapse::AlphaCurrentSynapse, N::Int, ::Type{FT}) where {FT<:AbstractFloat}
-    n = length(synapse.τ)
+    n = _alpha_nreceptors(synapse.τ)
+    neurons = _alpha_neurons(synapse.τ)
+    neurons === nothing || neurons == N || throw(ArgumentError(
+        "AlphaCurrentSynapse: τ describes $neurons neurons, the population has N = $N"))
     return AlphaCurrentSynapseVars(; N = N, MFT = Matrix{FT}, VFT = Vector{FT},
-        x = zeros(FT, N, n), I = zeros(FT, N, n), I_mean = zeros(FT, N))
+        x = zeros(FT, N, n), I = zeros(FT, N, n), I_mean = zeros(FT, N), coefs = _alpha_coefficients(synapse.τ, N, FT))
 end
 
 function synaptic_receptors(synapse::AlphaCurrentSynapse, N::Int, ::Type{FT}) where {FT<:AbstractFloat}
@@ -122,6 +187,53 @@ end
     return FT(E), FT(c_I), FT(c_x), FT(ℯ / t)
 end
 
+_alpha_coefficients(::AbstractVector, N, ::Type) = AlphaConstCoefs()
+function _alpha_coefficients(τ::AbstractMatrix, N, ::Type{FT}) where {FT}
+    rows = τ isa Indexed ? size(τ.table, 1) : size(τ, 1)
+    n = size(τ, 2)
+    coef = (E = zeros(FT, rows, n), c_I = zeros(FT, rows, n), c_x = zeros(FT, rows, n), s = zeros(FT, rows, n))
+    return AlphaStoredCoefs(coef, τ isa Indexed ? τ.index : nothing, NaN)
+end
+
+_alpha_table(τ::Indexed) = τ.table
+_alpha_table(τ::AbstractMatrix) = τ
+
+# computes the stored coefficients for `dt`
+function _alpha_fill!(c::AlphaStoredCoefs, τ, dt, ::Type{FT}) where {FT}
+    table = _alpha_table(τ)
+    @inbounds for k in axes(table, 2), r in axes(table, 1)
+        E, c_I, c_x, s = _alpha_coeffs(FT, dt, table[r, k])
+        c.coef.E[r, k], c.coef.c_I[r, k], c.coef.c_x[r, k], c.coef.s[r, k] = E, c_I, c_x, s
+    end
+    c.dt = Float64(dt)
+    return nothing
+end
+
+_alpha_prepare!(::AlphaConstCoefs, τ, dt, ::Type) = nothing
+function _alpha_prepare!(c::AlphaStoredCoefs, τ, dt, ::Type{FT}) where {FT}
+    c.dt == Float64(dt) || _alpha_fill!(c, τ, dt, FT)
+    return nothing
+end
+
+# once per step before the neuron loops (the chunks of a threaded step only read the stored coefficients)
+_prepare_synapse!(synapse::AlphaCurrentSynapse, synvars::AlphaCurrentSynapseVars, dt) =
+    _alpha_prepare!(synvars.coefs, synapse.τ, dt, eltype(synvars.I_mean))
+
+"""
+    refresh_coefficients!(synvars::AlphaCurrentSynapseVars, synapse::AlphaCurrentSynapse)
+
+Recompute the step coefficients at the next step. Needed only after editing the array `synapse.τ` in place: the coefficients of
+per-neuron and `Indexed` time constants are computed once per `dt`.
+"""
+function refresh_coefficients!(synvars::AlphaCurrentSynapseVars, ::AlphaCurrentSynapse)
+    synvars.coefs isa AlphaStoredCoefs && (synvars.coefs.dt = NaN)
+    return synvars
+end
+
+# the stored coefficients as arrays indexed by (neuron, receptor)
+_alpha_view(c::AlphaStoredCoefs{A,Nothing}) where {A} = c.coef
+_alpha_view(c::AlphaStoredCoefs{A,<:AbstractVector}) where {A} = map(t -> _indexed_unchecked(t, c.index), c.coef)
+
 ## Update
 
 @inline function update_synapses!(
@@ -131,6 +243,7 @@ end
     synvars::AlphaCurrentSynapseVars,
     dt::AbstractFloat,
 ) where {P<:AbstractPopulation,RECT<:NamedTuple}
+    _prepare_synapse!(synapse, synvars, dt)
     update_synapses!(p, synapse, receptors, synvars, dt, 1:Int(synvars.N))
 end
 
@@ -145,16 +258,23 @@ end
 ) where {P<:AbstractPopulation,RECT<:NamedTuple}
     @unpack x, I, I_mean = synvars
     FT = eltype(I_mean)
-    z = zero(FT)
+    _alpha_prepare!(synvars.coefs, synapse.τ, dt, FT)   # no-op when the step was prepared before the chunks
 
     # the mean current of the step is summed over the receptors
     @inbounds @simd for i in rng
-        I_mean[i] = z
+        I_mean[i] = zero(FT)
     end
+    _alpha_receptors!(synvars.coefs, synapse, receptors, x, I, I_mean, dt, rng)
+    return nothing
+end
 
+# τ per receptor: the coefficients of receptor k are scalars of the loop over the neurons
+function _alpha_receptors!(::AlphaConstCoefs, synapse, receptors, x, I, I_mean, dt, rng)
+    FT = eltype(I_mean)
+    z = zero(FT)
+    h = FT(dt)
     @inbounds for k in eachindex(synapse.τ)
         E, c_I, c_x, s = _alpha_coeffs(FT, dt, synapse.τ[k])
-        h = FT(dt)
         input = receptors[k]
         @simd for i in rng
             # spikes of this step enter the rise variable at the start of the step
@@ -166,7 +286,25 @@ end
             input[i] = z
         end
     end
-    return nothing
+end
+
+# τ per neuron or per table row: the coefficients are read per neuron, or through the row map
+function _alpha_receptors!(coefs::AlphaStoredCoefs, synapse, receptors, x, I, I_mean, dt, rng)
+    FT = eltype(I_mean)
+    z = zero(FT)
+    h = FT(dt)
+    ac = _alpha_view(coefs)
+    @inbounds for k in axes(x, 2)
+        input = receptors[k]
+        @simd ivdep for i in rng
+            xk = x[i, k] + ac.s[i, k] * input[i]
+            Ik = I[i, k]
+            I_mean[i] += ac.c_I[i, k] * Ik + ac.c_x[i, k] * xk
+            I[i, k] = (Ik + h * xk) * ac.E[i, k]
+            x[i, k] = xk * ac.E[i, k]
+            input[i] = z
+        end
+    end
 end
 
 ## Synaptic current
@@ -188,5 +326,9 @@ end
 end
 
 _chunk_synapse(::AlphaCurrentSynapse) = true
+
+# the same synapse in another precision
+convert_precision(x::AlphaCurrentSynapse, ::Type{T}) where {T<:AbstractFloat} = float_type(x) === T ? x :
+    AlphaCurrentSynapse(; VFT = Vector{T}, τ = x.τ, names = x.names)
 
 export AlphaCurrentSynapse, AlphaCurrentSynapseVars
