@@ -1,6 +1,6 @@
 # SNNModels changelog
 
-## Unreleased
+## 2.4.0
 
 New model `GLIF` (the generalized leaky integrate-and-fire neurons of Teeter et al. 2018, the point models of the Allen Cell Types
 Database, levels 1 to 5) and the synapse `AlphaCurrentSynapse`. Additive: existing models are unchanged (results identical).
