@@ -128,6 +128,9 @@ increment computed at emission is added to ``g_i`` at the arrival step (see `Spi
 - `STPParam`: short-term plasticity rule acting on the efficacy `ρ` (e.g. `MarkramSTPParameter`),
   also applied only by `train!`.
 - `name`: name used in `print_model` and records.
+- `receptor`: an integer, or a vector with one receptor index per stored entry of a sparse `conn`, makes a multi-receptor synapse (every
+  synapse delivers to its own receptor of a target that stores its receptors as one matrix, see `receptor_matrix`); the edge-list form
+  `SpikingSynapse(pre, post; i, j, w, receptor, delaytime)` has the same effect. No plasticity. See the multi-receptor method.
 
 `LTPParam` and `STPParam` are keyword-argument (and field) names, not types: the abstract
 rule types are `LTPParameter` and `STPParameter`.

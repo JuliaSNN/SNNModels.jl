@@ -1,5 +1,20 @@
 # SNNModels changelog
 
+## Unreleased
+
+Multi-receptor connections. Additive: existing connections give identical results (spike trains and state of a reference network are bit-identical to 2.4.0).
+
+### Improved
+
+- **Multi-receptor `SpikingSynapse`**: one connection object per (presynaptic, postsynaptic) population pair that carries every receptor of the target, with a receptor
+  index and a delay per synapse (`SpikingSynapse(pre, post; i, j, w, receptor, delaytime)`, or `receptor = ...` with a sparse `conn`). Repeated (post, pre) pairs stay separate synapses.
+  Delays are queued by arrival step, so a step costs the synapses emitted and arriving and no pass over the receptor matrix; the sums equal those of one single-receptor object per receptor,
+  bit for bit, also threaded. For 4371 neurons, 10 receptors, 53 delays and 4 Hz firing, one thread: 12 us per step for 1e6 synapses against 61 us for ten single-receptor objects; 361
+  pair objects of 20k synapses cost 0.44 ms per step against 5.3 ms for 3610 objects (`validation/multi_receptor` of the JuliaSNN publication; indicative, the machine was loaded).
+  No plasticity on these objects (an `ArgumentError`).
+- **`receptor_matrix(post)`**: the receptor buffers of `AlphaCurrentSynapse` are the rows of one `n_receptors x N` matrix (the buffers `:r1 .. :rn` are views of its rows).
+  `SpikingSynapse`, `PoissonStimulus`, `SpikeTimeStimulus` and `PoissonStimulusLayer` type their target variable separately from the weights, so they accept such a row.
+
 ## 2.4.0
 
 New model `GLIF` (the generalized leaky integrate-and-fire neurons of Teeter et al. 2018, the point models of the Allen Cell Types
