@@ -2,7 +2,7 @@
 
 ## Unreleased
 
-Heterogeneous parameters for `GLIF` and `AlphaCurrentSynapse`, with one kernel per type.
+Heterogeneous `GLIF` and alpha-synapse parameters, the double-alpha synapse and multi-receptor connections, for networks of many populations with several receptors per target.
 
 ### Improved
 
@@ -14,20 +14,31 @@ Heterogeneous parameters for `GLIF` and `AlphaCurrentSynapse`, with one kernel p
   Below 70 000 neurons an `Indexed` parameter is expanded per neuron for the coefficient stage, above it the stage reads the row table
   through the map (faster at large N, less memory).
 - **`AlphaCurrentSynapse`: per-neuron or per-row time constants** (`τ` as a vector, a matrix `N x receptors` or an `Indexed` table), with
-  the exact-mean coefficients computed once per row and receptor.
-- **`AlphaCurrentSynapse`: ports** (`ports = (τ_fast, τ_slow, amp_slow)`): one weight per port drives a fast and a slow alpha function;
-  the input buffers are the matrix `receptors.ports` (`n_ports x N`).
-- **`AlphaCurrentSynapse`: receptor polarity** (`polarity = [:exc, :inh, ...]` or `exc = ..., inh = ...`). A `SpikingSynapse` warns on
-  weights of the opposite sign; `monitor!(E, [:syn_curr_exc, :syn_curr_inh])` records the two parts of `syn_curr`.
+  the exact-mean coefficients computed once per row and receptor. The plain call `AlphaCurrentSynapse(τ = [...], names = ...)` is unchanged.
+- **New synapse type `DoubleAlphaCurrentSynapse(; τ_fast, τ_slow, amp_slow, names, polarity)`**: ports of the `glif_psc_double_alpha` kind. One
+  weight per port drives a fast and a slow alpha function (`amp_slow` times the weight); the three kinetics are per-port vectors, matrices
+  `N x ports` or `Indexed` tables; exact-mean integration. Its port matrix `receptor_matrix(population)` (`n_ports x N`) is the buffer that
+  connections write to; the buffers `:r1 .. :rn` are its rows.
+- **Receptor polarity** (`AlphaCurrentSynapse` and `DoubleAlphaCurrentSynapse`: `polarity = [:exc, :inh, ...]`, `exc = ..., inh = ...` for the
+  single-alpha one). A `SpikingSynapse` (also the multi-receptor form, per receptor) warns on weights of the opposite sign;
+  `monitor!(E, [:syn_curr_exc, :syn_curr_inh])` records the two parts of `syn_curr`.
+- **Multi-receptor `SpikingSynapse`**: one connection object per (presynaptic, postsynaptic) population pair that carries every receptor of the target, with a receptor
+  index and a delay per synapse (`SpikingSynapse(pre, post; i, j, w, receptor, delaytime)`, or `receptor = ...` with a sparse `conn`). Repeated (post, pre) pairs stay separate synapses.
+  Delays are queued by arrival step, so a step costs the synapses emitted and arriving and no pass over the receptor matrix; the sums equal those of one single-receptor object per receptor,
+  bit for bit, also threaded. For 4371 neurons, 10 receptors, 53 delays and 4 Hz firing, one thread: 12 us per step for 1e6 synapses against 61 us for ten single-receptor objects; 361
+  pair objects of 20k synapses cost 0.44 ms per step against 5.3 ms for 3610 objects (`validation/multi_receptor` of the JuliaSNN publication; indicative, the machine was loaded).
+  No plasticity on these objects (an `ArgumentError`). Works on `AlphaCurrentSynapse` (receptor `k` is row `k`) and on `DoubleAlphaCurrentSynapse` (receptor `k` is port `k`).
+- **`receptor_matrix(post)`**: the receptor buffers of `AlphaCurrentSynapse` and the ports of `DoubleAlphaCurrentSynapse` are the rows of one `n x N` matrix (the buffers `:r1 .. :rn` are views of its rows).
+  `SpikingSynapse`, `PoissonStimulus`, `SpikeTimeStimulus` and `PoissonStimulusLayer` type their target variable separately from the weights, so they accept such a row.
 - **Saved files.** Models written by 2.4.0 with GLIF populations load with the current types (`upgrade_typemap`, JLD2 function type map)
-  and continue bit for bit; `SNNsave` writes a format entry and `SNNload` refuses a newer format with a readable error.
+  and continue bit for bit (also the connections and stimuli of such files, which gained the type parameter `GT`); `SNNsave` writes a format entry and `SNNload` refuses a newer format with a readable error.
 
 ### Changed
 
 - `GLIFParameter` has one type parameter per field (`GLIFParameter{FT,...}`); the keyword `VFT` of its constructor is dropped
   (`GLIFParameter(; FT = Float32)` sets the precision). Code that names the old type parameters needs the new ones; `@update` on a
   Float64 `GLIFParameter` rebuilds with the default `FT`, as before.
-- `AlphaCurrentSynapse`, `AlphaCurrentSynapseVars` and `GLIF` have more type parameters and fields.
+- `AlphaCurrentSynapse`, `AlphaCurrentSynapseVars` and `GLIF` have more type parameters and fields; `SpikingSynapse` and the three stimuli have the type parameter `GT` (target variable).
 
 ## 2.4.0
 

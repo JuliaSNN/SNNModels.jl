@@ -1,10 +1,11 @@
 #=
 io_upgrade: load files written before the heterogeneous parameter forms (SNNModels <= 2.4.0).
 
-Those files hold `GLIFParameter{FT,Vector{FT}}`, `AlphaCurrentSynapse{Vector{FT},NT}`, `AlphaCurrentSynapseVars{MFT,VFT}` and
-`GLIF{IT,VFT,MFT,PT,SYNT,SYNV,RECT}`. The current types carry other type parameters (one per parameter field, the coefficient store of
+Those files hold `GLIFParameter{FT,Vector{FT}}`, `AlphaCurrentSynapse{Vector{FT},NT}`, `AlphaCurrentSynapseVars{MFT,VFT}`,
+`GLIF{IT,VFT,MFT,PT,SYNT,SYNV,RECT}` and the connections and stimuli without the target-variable parameter `GT` (`SpikingSynapse`, `PoissonStimulusLayer`, `SpikeTimeStimulus`).
+The current types carry other type parameters (one per parameter field, the coefficient store of
 the step), so JLD2 cannot instantiate the stored ones and would return placeholders. `upgrade_typemap` is a JLD2 function typemap: for the
-four stored types it names the concrete current type (`JLD2.Upgrade`), and the `rconvert` methods below build it from the stored fields
+the stored types it names the concrete current type (`JLD2.Upgrade`), and the `rconvert` methods below build it from the stored fields
 (every parameter scalar, so the coefficient stores are the constant ones). All other types go through `JLD2.default_typemap`.
 
 The files written now carry the entry `FORMAT_KEY` (value `FORMAT_VERSION`); `check_format_version` rejects a newer one with a readable message.
@@ -19,7 +20,10 @@ function _upgrade_targets(FT::Type, names::Tuple)
     param = GLIFParameter(; FT)
     synapse = AlphaCurrentSynapse(; VFT = Vector{FT}, τ = fill(FT(2), length(names)), names)
     return (; param = typeof(param), synapse = typeof(synapse),
-        vars = typeof(synaptic_variables(synapse, 1, FT)), pop = typeof(GLIF(; N = 1, VFT = Vector{FT}, param, synapse)))
+        vars = typeof(synaptic_variables(synapse, 1, FT)),
+        # the stored receptor buffers are plain vectors (shared with the stored connections): the population keeps them
+        pop = typeof(GLIF(; N = 1, VFT = Vector{FT}, param, synapse,
+                          receptors = NamedTuple{names}(ntuple(_ -> zeros(FT, 1), length(names))))))
 end
 
 _stored_precision(::Type{Vector{FT}}) where {FT<:AbstractFloat} = FT
@@ -47,6 +51,10 @@ function _upgrade_target(path::String, params::Vector)
         return _upgrade_targets(_stored_precision(params[1]), ntuple(i -> Symbol(:r, i), fieldcount(params[2]))).synapse
     elseif path == "SNNModels.AlphaCurrentSynapseVars" && length(params) == 2
         return AlphaCurrentSynapseVars{params[1],params[2],AlphaConstCoefs}
+    elseif path == "SNNModels.SpikingSynapse" && length(params) == 7
+        return SpikingSynapse{params..., params[2]}      # the type parameter `GT` (target variable) is the type of the stored `g`
+    elseif path in ("SNNModels.PoissonStimulusLayer", "SNNModels.SpikeTimeStimulus") && length(params) == 3
+        return (path == "SNNModels.SpikeTimeStimulus" ? SpikeTimeStimulus : PoissonStimulusLayer){params..., params[1]}
     elseif path == "SNNModels.GLIF" && length(params) == 7
         VFT = params[2]
         FT = _stored_precision(VFT)
@@ -65,11 +73,14 @@ JLD2.rconvert(::Type{T}, nt::NamedTuple{(:τ, :names)}) where {T<:AlphaCurrentSy
     AlphaCurrentSynapse(; VFT = Vector{eltype(nt.τ)}, τ = nt.τ, names = nt.names)
 JLD2.rconvert(::Type{T}, nt::NamedTuple{(:N, :x, :I, :I_mean)}) where {T<:AlphaCurrentSynapseVars} =
     AlphaCurrentSynapseVars(; MFT = typeof(nt.x), VFT = typeof(nt.I_mean), nt..., coefs = AlphaConstCoefs())
+# connections and stimuli stored before the type parameter `GT`: the fields are the same
+JLD2.rconvert(::Type{T}, nt::NamedTuple) where {T<:Union{SpikingSynapse,PoissonStimulusLayer,SpikeTimeStimulus}} = T(values(nt)...)
 function JLD2.rconvert(::Type{T}, nt::NamedTuple) where {T<:GLIF}
     haskey(nt, :param) && !haskey(nt, :coefs) || throw(MethodError(JLD2.rconvert, (T, nt)))
     return GLIF(; VFT = typeof(nt.v), MFT = typeof(nt.asc), IT = typeof(nt.N), nt...,
         coefs = _glif_coefficients(nt.param, Int(nt.N), eltype(nt.v)))
 end
+
 
 # --- format version ---
 

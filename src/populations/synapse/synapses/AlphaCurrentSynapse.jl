@@ -2,23 +2,31 @@
 AlphaCurrentSynapse: current-based synapse with any number of alpha-function receptors.
 
 Purpose: the synapse of the BMTK/NEST `glif_psc` and `iaf_psc_alpha` point networks, where each connection selects one
-receptor port by index (`receptor_type`) and carries a signed current weight (pA). Usable by every generalized IF
+receptor by index (`receptor_type`) and carries a signed current weight (pA). Usable by every generalized IF
 population (`IF`, `AdEx`, `GLIF`).
 
-Inputs: spike weights (pA) written by the connections into the receptor buffers `r1 .. rn` (or the names given).
+Inputs: spike weights (pA) written by the connections into the receptor buffers `r1 .. rn` (or the names given); the buffers are the rows of
+the matrix `receptor_matrix(population)`.
 Outputs: `syn_curr = -I_mean`, where `I_mean` is the exact mean over the step of the summed alpha currents.
+
+The file also holds what `DoubleAlphaCurrentSynapse` (DoubleAlphaCurrentSynapse.jl) shares with it: the supertype `AbstractAlphaSynapse`, the state
+`AlphaCurrentSynapseVars`, the per-row coefficient tables, polarity and the recording of the split current.
 =#
+
+# supertype of the alpha-function synapses: `AlphaCurrentSynapse` and `DoubleAlphaCurrentSynapse`
+abstract type AbstractAlphaSynapse <: AbstractSynapseParameter end
 
 @doc raw"""
     AlphaCurrentSynapse(; τ = [2ms], names = (:r1, ..., :rn), polarity = nothing, VFT = Vector{Float32})
     AlphaCurrentSynapse(; exc = (names = ..., τ = ...), inh = (names = ..., τ = ...), VFT = Vector{Float32})
-    AlphaCurrentSynapse(; ports = (τ_fast = ..., τ_slow = ..., amp_slow = ...), names = ..., polarity = ..., VFT = Vector{Float32})
 
 Current-based synapse with `n` receptors, each with alpha-function kinetics of time constant `τ[k]` (ms). `τ` is a vector (one
 entry per receptor, the same for all neurons), a matrix `N x n` (one row per neuron) or an [`Indexed`](@ref) table with one row per
 parameter set and one column per receptor (the neurons choose their row; see the table constructor below).
 Connections select a receptor by its name (`:r1`, `:r2`, ... by default, or the symbols given in `names`). Weights are
-signed currents in pA: a positive weight depolarises, a negative weight hyperpolarises, on any receptor.
+signed currents in pA: a positive weight depolarises, a negative weight hyperpolarises, on any receptor. The input buffers are the rows of
+the matrix `receptor_matrix(population)` (`n x N`, the receptors of one neuron adjacent in memory); a multi-receptor `SpikingSynapse` adds the
+weight of a synapse to row `k` (receptor `k`). For receptors with a fast and a slow alpha function see [`DoubleAlphaCurrentSynapse`](@ref).
 
 # Polarity
 Each receptor can be declared excitatory or inhibitory: `polarity` is a vector with `:exc` or `:inh` for every receptor (`nothing`:
@@ -28,16 +36,6 @@ first. A `SpikingSynapse` onto a receptor with a declared polarity warns when it
 warns, and does not stop, on negative weights in general). With a declared polarity for every receptor, the synaptic current can be
 monitored per group: `monitor!(E, [:syn_curr_exc, :syn_curr_inh])` records the contributions of the excitatory and of the
 inhibitory receptors to `syn_curr` (their sum is `syn_curr`, up to rounding); nothing is computed when they are not monitored.
-
-# Ports (fast and slow alpha)
-`ports = (τ_fast, τ_slow, amp_slow)` declares ports of the `glif_psc_double_alpha` kind: a connection adds one weight ``w`` to port
-``p``, which drives a fast alpha function (time constant `τ_fast[p]`, weight ``w``) and a slow one (`τ_slow[p]`, weight
-`amp_slow[p]` ``w``), ``I_p(t) = w\,[\alpha(t;\tau_{fast}) + a_{slow}\,\alpha(t;\tau_{slow})]``. Each of the three is a vector with one
-entry per port, a matrix `N x ports` or an `Indexed` table (rows x ports; a vector next to a table is the same for every row), with
-the same exact-mean integration and per-row coefficient tables as `τ` below. The two alpha functions of port ``p`` are the receptors
-`2p-1` and `2p` of the state (`x`, `I`: `N x 2 ports`); `names`, `polarity` and the connections refer to ports.
-The input buffers of the ports are the matrix `receptors.ports` of size `n_ports x N` (the ports of one neuron are adjacent in
-memory); the named buffers `receptors.r1`, ... are its rows (strided views). A connection writes `receptors.ports[p, i] += w`.
 
 # Equations
 For receptor ``k`` with time constant ``\tau_k`` and input spikes of weight ``w`` at times ``t_s``:
@@ -63,8 +61,7 @@ the population. The receptor buffers are then zeroed.
 # Fields
 - `τ = [2ms]`: time constants of the receptors (ms): vector of length `n`, matrix `N x n` or `Indexed` table (see above).
 - `names::NT`: names of the receptor buffers, default `(:r1, ..., :rn)`.
-- `polarity::Vector{Int8}`: `1` excitatory, `-1` inhibitory, `0` not declared, one entry per receptor (per port with `ports`).
-- `amp::Tamp`: `amp_slow` of the ports (`nothing` without ports).
+- `polarity::Vector{Int8}`: `1` excitatory, `-1` inhibitory, `0` not declared, one entry per receptor.
 
 The precision follows `VFT` (default `Vector{Float32}`; `AlphaCurrentSynapse(VFT = Vector{Float64}, ...)` for Float64).
 With per-neuron or `Indexed` time constants the coefficients (`E_k`, the mean coefficients and the spike scale) are computed once per
@@ -85,13 +82,10 @@ AlphaCurrentSynapse
 
 # `Tτ`: the form of the time constants, a vector with one entry per receptor, or a matrix (neurons or table rows x receptors, an
 # `Indexed` table for populations drawn from a few parameter sets). The precision is the element type of `VFT` (phantom parameter).
-# `Tamp`: `Nothing` for receptors with one alpha function each; for ports (fast and slow alpha, see the docstring) the weight of the
-# slow alpha relative to the fast one, in the form of τ (one entry or column per port)
-struct AlphaCurrentSynapse{VFT<:AbstractVector{<:AbstractFloat},Tτ<:AbstractArray{<:AbstractFloat},NT<:Tuple,Tamp} <: AbstractSynapseParameter
+struct AlphaCurrentSynapse{VFT<:AbstractVector{<:AbstractFloat},Tτ<:AbstractArray{<:AbstractFloat},NT<:Tuple} <: AbstractAlphaSynapse
     τ::Tτ
     names::NT
     polarity::Vector{Int8}
-    amp::Tamp
 end
 
 # polarity of the receptors: `:exc` -> 1, `:inh` -> -1
@@ -117,12 +111,7 @@ _alpha_precision(::Type{FT}, τ::AbstractArray) where {FT} = eltype(τ) === FT ?
 _alpha_default_names(n::Integer) = ntuple(k -> Symbol(:r, k), n)
 
 function AlphaCurrentSynapse(; VFT::Type{<:AbstractVector{<:AbstractFloat}} = Vector{Float32}, τ = nothing, names = nothing,
-                             polarity = nothing, exc = nothing, inh = nothing, ports = nothing)
-    amp = nothing
-    if ports !== nothing
-        (τ === nothing && exc === nothing && inh === nothing) || throw(ArgumentError("AlphaCurrentSynapse: `ports` replaces `τ`, `exc` and `inh`"))
-        τ, amp = _alpha_ports(ports)
-    end
+                             polarity = nothing, exc = nothing, inh = nothing)
     if exc !== nothing || inh !== nothing
         (names === nothing && polarity === nothing && τ === nothing) ||
             throw(ArgumentError("AlphaCurrentSynapse: `exc`/`inh` replace `τ`, `names` and `polarity`"))
@@ -135,43 +124,10 @@ function AlphaCurrentSynapse(; VFT::Type{<:AbstractVector{<:AbstractFloat}} = Ve
     n = _alpha_nreceptors(τf)
     n >= 1 || throw(ArgumentError("AlphaCurrentSynapse needs at least one receptor (τ is empty)"))
     all(>(0), τf isa Indexed ? τf.table : τf) || throw(ArgumentError("AlphaCurrentSynapse: every τ must be positive, got $τf"))
-    nnames = amp === nothing ? n : n ÷ 2     # a port is two receptors
-    names = names === nothing ? _alpha_default_names(nnames) : Tuple(names)
-    length(names) == nnames || throw(ArgumentError("AlphaCurrentSynapse: $(length(names)) names for $nnames $(amp === nothing ? "receptors" : "ports")"))
+    names = names === nothing ? _alpha_default_names(n) : Tuple(names)
+    length(names) == n || throw(ArgumentError("AlphaCurrentSynapse: $(length(names)) names for $n receptors"))
     allunique(names) || throw(ArgumentError("AlphaCurrentSynapse: receptor names must be distinct, got $names"))
-    :ports in names && throw(ArgumentError("AlphaCurrentSynapse: `:ports` is the name of the port matrix, not of a receptor"))
-    ampf = amp === nothing ? nothing : _alpha_precision(eltype(VFT), amp)
-    return AlphaCurrentSynapse{VFT,typeof(τf),typeof(names),typeof(ampf)}(τf, names, _alpha_polarity(polarity, nnames), ampf)
-end
-
-# `ports = (τ_fast, τ_slow, amp_slow)`, each a vector with one entry per port, a matrix (neurons x ports) or an `Indexed` table; a
-# vector next to a table is the same for every row. Returns the time constants of the receptors (fast_1, slow_1, fast_2, ...) and `amp_slow`.
-function _alpha_ports(ports)
-    fields = map(k -> (haskey(ports, k) ? ports[k] : throw(ArgumentError("AlphaCurrentSynapse: `ports` needs τ_fast, τ_slow and amp_slow"))),
-                 (:τ_fast, :τ_slow, :amp_slow))
-    fields = map(f -> f isa Real ? [f] : f, fields)
-    all(f -> f isa AbstractVector, fields) && begin
-        length(fields[1]) == length(fields[2]) == length(fields[3]) ||
-            throw(ArgumentError("AlphaCurrentSynapse: τ_fast, τ_slow and amp_slow need one entry per port"))
-        τ = similar(float.(fields[1]), 2 * length(fields[1]))
-        τ[1:2:end] .= fields[1]
-        τ[2:2:end] .= fields[2]
-        return τ, collect(float.(fields[3]))
-    end
-    tables = filter(f -> f isa Indexed, collect(fields))
-    mats = filter(f -> f isa AbstractMatrix && !(f isa Indexed), collect(fields))
-    (isempty(tables) || isempty(mats)) || throw(ArgumentError("AlphaCurrentSynapse: `ports` mixes per-neuron matrices and `Indexed` tables"))
-    index = isempty(tables) ? nothing : first(tables).index
-    all(t -> t.index == index, tables) || throw(ArgumentError("AlphaCurrentSynapse: the `Indexed` tables of `ports` need the same row map"))
-    plain(f) = f isa Indexed ? f.table : f
-    rows = isempty(tables) ? size(first(mats), 1) : size(first(tables).table, 1)
-    expand(f) = f isa AbstractVector ? repeat(permutedims(float.(f)), rows) : float.(plain(f))
-    fast, slow, amp = map(expand, fields)
-    size(fast) == size(slow) == size(amp) || throw(ArgumentError("AlphaCurrentSynapse: τ_fast, τ_slow and amp_slow need one column per port"))
-    τ = zeros(eltype(fast), rows, 2 * size(fast, 2))
-    τ[:, 1:2:end] .= fast
-    τ[:, 2:2:end] .= slow
-    return index === nothing ? (τ, amp) : (Indexed(τ, index), Indexed(amp, index))
+    return AlphaCurrentSynapse{VFT,typeof(τf),typeof(names)}(τf, names, _alpha_polarity(polarity, n))
 end
 
 # `exc`/`inh` = (names, τ) of each group: the groups are joined, excitatory receptors first
@@ -260,7 +216,7 @@ AlphaCurrentSynapseVars
     I_inh::VFT = zeros(eltype(VFT), 0)
 end
 
-function synaptic_variables(synapse::AlphaCurrentSynapse, N::Int, ::Type{FT}) where {FT<:AbstractFloat}
+function synaptic_variables(synapse::AbstractAlphaSynapse, N::Int, ::Type{FT}) where {FT<:AbstractFloat}
     n = _alpha_nreceptors(synapse.τ)
     neurons = _alpha_neurons(synapse.τ)
     neurons === nothing || neurons == N || throw(ArgumentError(
@@ -269,17 +225,29 @@ function synaptic_variables(synapse::AlphaCurrentSynapse, N::Int, ::Type{FT}) wh
         x = zeros(FT, N, n), I = zeros(FT, N, n), I_mean = zeros(FT, N), coefs = _alpha_coefficients(synapse.τ, N, FT))
 end
 
+# the receptors are the rows of one `n x N` matrix (see `receptor_matrix`); the named buffers are views of its rows
 function synaptic_receptors(synapse::AlphaCurrentSynapse, N::Int, ::Type{FT}) where {FT<:AbstractFloat}
-    synapse.amp === nothing && return NamedTuple{synapse.names}(ntuple(_ -> zeros(FT, N), length(synapse.names)))
-    # ports: one matrix, the ports of a neuron adjacent; the named buffers are its rows
-    ports = zeros(FT, length(synapse.names), N)
-    return NamedTuple{(synapse.names..., :ports)}((ntuple(k -> view(ports, k, :), length(synapse.names))..., ports))
+    M = zeros(FT, length(synapse.names), N)
+    return NamedTuple{synapse.names}(ntuple(k -> view(M, k, :), length(synapse.names)))
 end
+# `nothing` for buffers that are plain vectors (populations loaded from files of SNNModels <= 2.4.0)
+receptor_matrix(::AlphaCurrentSynapse, receptors::NamedTuple) = _alpha_matrix(receptors)
+_alpha_matrix(r::NamedTuple{<:Any,<:Tuple{SubArray,Vararg}}) = parent(first(r))
+_alpha_matrix(::NamedTuple) = nothing
+
+# The kernels read the input through the matrix (row views handed through a loop allocate); the buffers of a population loaded from a file
+# of SNNModels <= 2.4.0 are plain vectors and are read as they are. Chosen from the type of the buffers.
+_alpha_buffers(r::NamedTuple{<:Any,<:Tuple{SubArray,Vararg}}) = parent(first(r))
+_alpha_buffers(r::NamedTuple) = r
+@inline _bget(M::AbstractMatrix, k, i) = @inbounds M[k, i]
+@inline _bget(r::NamedTuple, k, i) = @inbounds r[k][i]
+@inline _bset!(M::AbstractMatrix, k, i, z) = @inbounds M[k, i] = z
+@inline _bset!(r::NamedTuple, k, i, z) = @inbounds r[k][i] = z
 
 # connections name the receptor buffer directly; the E/I aliases (`:ge`, `:glu`, ...) have no meaning here
-function get_synapse_symbol(synapse::AlphaCurrentSynapse, sym::Symbol)
+function get_synapse_symbol(synapse::AbstractAlphaSynapse, sym::Symbol)
     sym in synapse.names && return sym
-    throw(ArgumentError("AlphaCurrentSynapse has the receptors $(synapse.names); got the target :$sym"))
+    throw(ArgumentError("$(nameof(typeof(synapse))) has the receptors $(synapse.names); got the target :$sym"))
 end
 
 ## Exact one-step coefficients of one receptor
@@ -310,10 +278,13 @@ end
 _alpha_source(c::AlphaStoredCoefs{A,Nothing}, τ) where {A<:NamedTuple} = τ
 _alpha_source(c::AlphaStoredCoefs{A,<:AbstractVector}, τ) where {A<:NamedTuple} = τ.table
 
+# `amp_slow` of the ports (`DoubleAlphaCurrentSynapse`); nothing for single alpha receptors
+_alpha_amp(::AlphaCurrentSynapse) = nothing
+
 # computes the stored coefficients for `dt`
 function _alpha_fill!(c::AlphaStoredCoefs, synapse, dt, ::Type{FT}) where {FT}
     table = _alpha_source(c, synapse.τ)
-    amp = synapse.amp === nothing ? nothing : _alpha_source(c, synapse.amp)
+    amp = _alpha_amp(synapse) === nothing ? nothing : _alpha_source(c, _alpha_amp(synapse))
     @inbounds for k in axes(c.coef.E, 2), r in axes(c.coef.E, 1)
         E, c_I, c_x, s = _alpha_coeffs(FT, dt, table[r, k])
         # the slow alpha of a port carries `amp_slow` times the weight of the port
@@ -331,16 +302,16 @@ function _alpha_prepare!(c::AlphaStoredCoefs, synapse, dt, ::Type{FT}) where {FT
 end
 
 # once per step before the neuron loops (the chunks of a threaded step only read the stored coefficients)
-_prepare_synapse!(synapse::AlphaCurrentSynapse, synvars::AlphaCurrentSynapseVars, dt) =
+_prepare_synapse!(synapse::AbstractAlphaSynapse, synvars::AlphaCurrentSynapseVars, dt) =
     _alpha_prepare!(synvars.coefs, synapse, dt, eltype(synvars.I_mean))
 
 """
-    refresh_coefficients!(synvars::AlphaCurrentSynapseVars, synapse::AlphaCurrentSynapse)
+    refresh_coefficients!(synvars::AlphaCurrentSynapseVars, synapse::AbstractAlphaSynapse)
 
 Recompute the step coefficients at the next step. Needed only after editing the array `synapse.τ` in place: the coefficients of
 per-neuron and `Indexed` time constants are computed once per `dt`.
 """
-function refresh_coefficients!(synvars::AlphaCurrentSynapseVars, ::AlphaCurrentSynapse)
+function refresh_coefficients!(synvars::AlphaCurrentSynapseVars, ::AbstractAlphaSynapse)
     synvars.coefs isa AlphaStoredCoefs && (synvars.coefs.dt = NaN)
     return synvars
 end
@@ -353,7 +324,7 @@ _alpha_view(c::AlphaStoredCoefs{A,<:AbstractVector}) where {A} = map(t -> _index
 
 @inline function update_synapses!(
     p::P,
-    synapse::AlphaCurrentSynapse,
+    synapse::AbstractAlphaSynapse,
     receptors::RECT,
     synvars::AlphaCurrentSynapseVars,
     dt::AbstractFloat,
@@ -365,7 +336,7 @@ end
 # Chunk method: the neurons `rng` only; clears the input buffers of the same neurons.
 @noinline function update_synapses!(
     p::P,
-    synapse::AlphaCurrentSynapse,
+    synapse::AbstractAlphaSynapse,
     receptors::RECT,
     synvars::AlphaCurrentSynapseVars,
     dt::AbstractFloat,
@@ -385,6 +356,11 @@ end
 
 ## Split of the synaptic current by polarity (recording)
 
+# the port (input buffer row) that receptor `k` of the state reads, and the factor of its spike scale: one receptor per port here
+_alpha_port(::AlphaCurrentSynapse, k::Integer) = k
+_alpha_slow_scale(::AlphaCurrentSynapse, ::Type{FT}, k::Integer) where {FT} = one(FT)
+_alpha_input(::AlphaCurrentSynapse, receptors, p::Integer, i::Integer) = receptors[p][i]
+
 # contributions to `syn_curr` of the excitatory and inhibitory receptors, from the same expressions as the receptor loops
 function _alpha_split!(synapse, receptors, synvars, dt, rng)
     x, I, Ie, Ii = synvars.x, synvars.I, synvars.I_exc, synvars.I_inh
@@ -394,15 +370,14 @@ function _alpha_split!(synapse, receptors, synvars, dt, rng)
         Ie[i] = zero(FT)
         Ii[i] = zero(FT)
     end
-    ports = synapse.amp !== nothing
     for k in axes(x, 2)
-        p = ports ? (k + 1) >> 1 : k
+        p = _alpha_port(synapse, k)
         target = synapse.polarity[p] > 0 ? Ie : Ii
         _, c_I0, c_x0, s0 = _alpha_coeffs(FT, dt, ac === nothing ? synapse.τ[k] : one(FT))
-        ports && ac === nothing && iseven(k) && (s0 *= FT(synapse.amp[p]))
+        ac === nothing && (s0 *= _alpha_slow_scale(synapse, FT, k))
         for i in rng
             c_I, c_x, s = ac === nothing ? (c_I0, c_x0, s0) : (ac.c_I[i, k], ac.c_x[i, k], ac.s[i, k])
-            input = ports ? receptors.ports[p, i] : receptors[k][i]
+            input = _alpha_input(synapse, receptors, p, i)
             target[i] -= c_I * I[i, k] + c_x * (x[i, k] + s * input)
         end
     end
@@ -422,7 +397,7 @@ end
 # the receptor of `post.synapse` that the connection onto `sym` writes to, and its polarity (0: not declared)
 _polarity_of(post, sym::Symbol) = 0
 function _polarity_of(post::AbstractGeneralizedIF, sym::Symbol)
-    hasfield(typeof(post), :synapse) && post.synapse isa AlphaCurrentSynapse || return 0
+    hasfield(typeof(post), :synapse) && post.synapse isa AbstractAlphaSynapse || return 0
     k = findfirst(==(Symbol(get_synapse_symbol(post.synapse, sym))), post.synapse.names)
     return k === nothing ? 0 : Int(post.synapse.polarity[k])
 end
@@ -436,14 +411,24 @@ function _check_polarity(post, sym::Symbol, W)
     return nothing
 end
 
-# the derived quantities `syn_curr_exc`, `syn_curr_inh` of a population with an `AlphaCurrentSynapse`
+# the same check for a multi-receptor connection: `receptor[s]` is the receptor of the weight `W[s]`
+_check_polarity_receptors(post, receptor, W) = nothing
+function _check_polarity_receptors(post::AbstractGeneralizedIF, receptor, W)
+    hasfield(typeof(post), :synapse) && post.synapse isa AbstractAlphaSynapse || return nothing
+    pol = post.synapse.polarity
+    bad = count(s -> (p = pol[receptor[s]]; p > 0 ? W[s] < 0 : p < 0 && W[s] > 0), eachindex(W))
+    bad > 0 && @warn "$bad of $(length(W)) weights have the sign opposite to the declared polarity of their receptor in $(post.name)"
+    return nothing
+end
+
+# the derived quantities `syn_curr_exc`, `syn_curr_inh` of a population with an alpha synapse (`AlphaCurrentSynapse`, `DoubleAlphaCurrentSynapse`)
 _derived_record(obj, sym::Symbol) = false
 _derived_record(obj::AbstractGeneralizedIF, sym::Symbol) =
     sym in (:syn_curr_exc, :syn_curr_inh) && hasfield(typeof(obj), :synvars) && obj.synvars isa AlphaCurrentSynapseVars
 
 function _enable_derived!(obj::AbstractGeneralizedIF, sym::Symbol)
     all(!=(0), obj.synapse.polarity) || throw(ArgumentError(
-        "$sym needs the polarity of every receptor: AlphaCurrentSynapse(...; polarity = [:exc, :inh, ...])"))
+        "$sym needs the polarity of every receptor: $(nameof(typeof(obj.synapse)))(...; polarity = [:exc, :inh, ...])"))
     N = Int(obj.synvars.N)
     isempty(obj.synvars.I_exc) && (fill!(resize!(obj.synvars.I_exc, N), 0); fill!(resize!(obj.synvars.I_inh, N), 0))
     return nothing
@@ -454,86 +439,40 @@ _model_field(obj::AbstractGeneralizedIF, key::Symbol) =
     hasfield(typeof(obj), key) ? getfield(obj, key) : key === :syn_curr_exc ? obj.synvars.I_exc : obj.synvars.I_inh
 
 # τ per receptor: the coefficients of receptor k are scalars of the loop over the neurons
-function _alpha_receptors!(::AlphaConstCoefs, synapse::AlphaCurrentSynapse{<:Any,<:Any,<:Any,Nothing}, receptors, x, I, I_mean, dt, rng)
+function _alpha_receptors!(::AlphaConstCoefs, synapse::AlphaCurrentSynapse, receptors, x, I, I_mean, dt, rng)
     FT = eltype(I_mean)
     z = zero(FT)
     h = FT(dt)
+    buf = _alpha_buffers(receptors)
     @inbounds for k in eachindex(synapse.τ)
         E, c_I, c_x, s = _alpha_coeffs(FT, dt, synapse.τ[k])
-        input = receptors[k]
         @simd for i in rng
             # spikes of this step enter the rise variable at the start of the step
-            xk = x[i, k] + s * input[i]
+            xk = x[i, k] + s * _bget(buf, k, i)
             Ik = I[i, k]
             I_mean[i] += c_I * Ik + c_x * xk
             I[i, k] = (Ik + h * xk) * E
             x[i, k] = xk * E
-            input[i] = z
+            _bset!(buf, k, i, z)
         end
     end
 end
 
 # τ per neuron or per table row: the coefficients are read per neuron, or through the row map
-function _alpha_receptors!(coefs::AlphaStoredCoefs, synapse::AlphaCurrentSynapse{<:Any,<:Any,<:Any,Nothing}, receptors, x, I, I_mean, dt, rng)
+function _alpha_receptors!(coefs::AlphaStoredCoefs, synapse::AlphaCurrentSynapse, receptors, x, I, I_mean, dt, rng)
     FT = eltype(I_mean)
     z = zero(FT)
     h = FT(dt)
     ac = _alpha_view(coefs)
+    buf = _alpha_buffers(receptors)
     @inbounds for k in axes(x, 2)
-        input = receptors[k]
         @simd ivdep for i in rng
-            xk = x[i, k] + ac.s[i, k] * input[i]
+            xk = x[i, k] + ac.s[i, k] * _bget(buf, k, i)
             Ik = I[i, k]
             I_mean[i] += ac.c_I[i, k] * Ik + ac.c_x[i, k] * xk
             I[i, k] = (Ik + h * xk) * ac.E[i, k]
             x[i, k] = xk * ac.E[i, k]
-            input[i] = z
-        end
-    end
-end
-
-# Ports: a connection adds the weight of port `p` to `receptors.ports[p, i]`; receptors 2p-1 (fast alpha, weight w) and 2p (slow alpha,
-# weight amp_slow[p] w) both read it, and the buffer is cleared after the slow one. τ per port: coefficients are scalars of the loop.
-function _alpha_receptors!(::AlphaConstCoefs, synapse::AlphaCurrentSynapse{<:Any,<:Any,<:Any,<:AbstractArray}, receptors, x, I, I_mean, dt, rng)
-    FT = eltype(I_mean)
-    z = zero(FT)
-    h = FT(dt)
-    ports = receptors.ports
-    @inbounds for k in axes(x, 2)
-        p = (k + 1) >> 1
-        E, c_I, c_x, s = _alpha_coeffs(FT, dt, synapse.τ[k])
-        iseven(k) && (s *= FT(synapse.amp[p]))
-        @simd for i in rng
-            xk = x[i, k] + s * ports[p, i]
-            Ik = I[i, k]
-            I_mean[i] += c_I * Ik + c_x * xk
-            I[i, k] = (Ik + h * xk) * E
-            x[i, k] = xk * E
-        end
-        iseven(k) && @simd for i in rng
-            ports[p, i] = z
-        end
-    end
-end
-
-# τ and amp_slow per neuron or per table row: the coefficients (with amp_slow in the spike scale of the slow alpha) are read per neuron
-function _alpha_receptors!(coefs::AlphaStoredCoefs, synapse::AlphaCurrentSynapse{<:Any,<:Any,<:Any,<:AbstractArray}, receptors, x, I, I_mean, dt, rng)
-    FT = eltype(I_mean)
-    z = zero(FT)
-    h = FT(dt)
-    ac = _alpha_view(coefs)
-    ports = receptors.ports
-    @inbounds for k in axes(x, 2)
-        p = (k + 1) >> 1
-        @simd ivdep for i in rng
-            xk = x[i, k] + ac.s[i, k] * ports[p, i]
-            Ik = I[i, k]
-            I_mean[i] += ac.c_I[i, k] * Ik + ac.c_x[i, k] * xk
-            I[i, k] = (Ik + h * xk) * ac.E[i, k]
-            x[i, k] = xk * ac.E[i, k]
-        end
-        iseven(k) && @simd for i in rng
-            ports[p, i] = z
+            _bset!(buf, k, i, z)
         end
     end
 end
@@ -542,7 +481,7 @@ end
 
 @inline function synaptic_current!(
     p::P,
-    synapse::AlphaCurrentSynapse,
+    synapse::AbstractAlphaSynapse,
     synvars::AlphaCurrentSynapseVars,
     v::VT1,
     syncurr::VT2,
@@ -556,11 +495,10 @@ end
     return nothing
 end
 
-_chunk_synapse(::AlphaCurrentSynapse) = true
+_chunk_synapse(::AbstractAlphaSynapse) = true
 
 # the same synapse in another precision
 convert_precision(x::AlphaCurrentSynapse, ::Type{T}) where {T<:AbstractFloat} = float_type(x) === T ? x :
-    AlphaCurrentSynapse{Vector{T},typeof(_alpha_precision(T, x.τ)),typeof(x.names),typeof(x.amp === nothing ? nothing : _alpha_precision(T, x.amp))}(
-        _alpha_precision(T, x.τ), x.names, x.polarity, x.amp === nothing ? nothing : _alpha_precision(T, x.amp))
+    AlphaCurrentSynapse{Vector{T},typeof(_alpha_precision(T, x.τ)),typeof(x.names)}(_alpha_precision(T, x.τ), x.names, x.polarity)
 
-export AlphaCurrentSynapse, AlphaCurrentSynapseVars
+export AbstractAlphaSynapse, AlphaCurrentSynapse, AlphaCurrentSynapseVars

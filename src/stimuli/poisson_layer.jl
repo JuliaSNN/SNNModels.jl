@@ -131,14 +131,14 @@ SNN.sim!(; model, duration = 100ms)
 ```
 """
 PoissonStimulusLayer
-@snn_kw struct PoissonStimulusLayer{VFT = Vector{Float32},PT<:PoissonLayerParameter,TLT = Nothing} <:
+@snn_kw struct PoissonStimulusLayer{VFT = Vector{Float32},PT<:PoissonLayerParameter,TLT = Nothing,GT = Vector{Float32}} <:
                AbstractStimulus
     N::Int
     id::String = randstring(12)
     name::String = "Poisson"
     param::PT
     ##
-    g::VFT # target conductance for soma
+    g::GT # target variable of `post` (a Vector, or a row view of a receptor matrix)
     colptr::VIT
     rowptr::VIT
     I::VIT
@@ -174,6 +174,7 @@ function PoissonStimulusLayer(
 
     return PoissonStimulusLayer(;
         VFT = Vector{FT},
+        GT = typeof(g),
         param = param,
         PT = typeof(param),
         inbox = inbox,
@@ -205,6 +206,7 @@ function Stimulus(
 
     return PoissonStimulusLayer(;
         VFT = Vector{FT},
+        GT = typeof(g),
         param = param,
         PT = typeof(param),
         inbox = inbox,
