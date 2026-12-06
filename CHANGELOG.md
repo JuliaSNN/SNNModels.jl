@@ -1,6 +1,6 @@
 # SNNModels changelog
 
-## Unreleased
+## 2.5.0 - 2026-12-06
 
 Heterogeneous `GLIF` and alpha-synapse parameters, the double-alpha synapse and multi-receptor connections, for networks of many populations with several receptors per target.
 
