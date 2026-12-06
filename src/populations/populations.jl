@@ -28,7 +28,7 @@ integrate!(p::AbstractPopulation, param::AbstractPopulationParameter, dt::Abstra
         "populations with Float64 state: $(_FLOAT64_POPULATIONS))"))
 
 # populations that have a Float64 model (`VFT = Vector{Float64}`); the error messages list them
-const _FLOAT64_POPULATIONS = "Identity, IF, AdEx, GLIF, ExtendedIF, HH, IZ, MorrisLecar, Rate, WilsonCowan, Tripod, BallAndStick, Multipod, " *
+const _FLOAT64_POPULATIONS = "Identity, IF, AdEx, GLIF, ExtendedIF, HH, IZ, MorrisLecar, Rate, WilsonCowan, SigmoidRate, Tripod, BallAndStick, Multipod, " *
                              "Poisson, VariablePoisson, InhomogeneousPoisson"
 
 # Copy of a parametric parameter struct with its floating-point fields and type parameters converted to `T` (the methods of
@@ -89,6 +89,7 @@ include("iz.jl")
 include("hh.jl")
 include("morrislecar.jl")
 include("rate.jl")
+include("sigmoid_rate.jl")
 include("identity.jl")
 
 ## gIF and synapses

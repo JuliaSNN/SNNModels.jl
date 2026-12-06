@@ -62,6 +62,7 @@ end
     _ts("spiketime",    "pop/spiketime.jl")
     _ts("morrislecar",  "pop/morrislecar.jl")
     _ts("wilsoncowan",  "pop/wilsoncowan.jl")
+    _ts("sigmoid_rate", "pop/sigmoid_rate.jl")
     _ts("hetrec",       "pop/hetrec.jl")
     _inc("if_neuron",    "pop/if_neuron.jl")
     _ts("integer_n",     "pop/integer_n.jl")
@@ -141,6 +142,8 @@ end
     _ts("synapse_footprint", "syn/synapse_footprint.jl")
     _ts("plasticity_switch", "syn/plasticity_switch.jl")
     _ts("change_plasticity", "syn/change_plasticity.jl")
+    _ts("rate_connections",  "syn/rate_connections.jl")
+    _ts("rate_precision_regression", "syn/rate_precision_regression.jl")
 end
 
 # ── Analysis ──────────────────────────────────────────────────────────────────
@@ -165,6 +168,7 @@ _ts("allocations", "sim/allocations.jl")
     _inc("hh_net",     "network/hh_net.jl")
     _inc("oja",        "network/oja.jl")
     _inc("rate_net",   "network/rate_net.jl")
+    _ts("multiscale",  "network/multiscale.jl")
     _inc("stdp_demo",  "network/stdp_demo.jl")
 end
 
