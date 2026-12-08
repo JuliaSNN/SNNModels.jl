@@ -103,9 +103,11 @@ const _PP_MODELS = [
     "HH" => ((FT; quiet = false) -> (p = HH(N = _PP_N, VFT = Vector{FT}); p.ge .= 0; p.gi .= 0; p.I .= quiet ? 0 : _pp_rv(FT, _PP_N, 100); p), 0.02, (:ge,)),
     "IZ" => ((FT; quiet = false) -> (p = IZ(N = _PP_N, VFT = Vector{FT}); p.ge .= 0; p.gi .= 0; p.I .= quiet ? 0 : _pp_rv(FT, _PP_N, 12); p), 0.1, (:ge,)),
     "MorrisLecar" => ((FT; quiet = false) -> (p = MorrisLecar(N = _PP_N, VFT = Vector{FT}); p.I .= quiet ? 0 : _pp_rv(FT, _PP_N, 40); p), 0.05, (:ge,)),
-    # rate models: their connections (RateSynapse, FORCE) are Float32 only (not in the scope of the Float64 populations)
+    # rate models: RateSynapse and SpikeRateSynapse take the precision of their target (tested in syn/rate_connections.jl);
+    # the FORCE connections are Float32 only
     "Rate" => ((FT; quiet = false) -> (p = Rate(N = _PP_N, VFT = Vector{FT}); p.I .= quiet ? 0 : _pp_rv(FT, _PP_N, 1); p), 0.1, nothing),
     "WilsonCowan" => ((FT; quiet = false) -> (p = WilsonCowan(N = _PP_N, VFT = Vector{FT}); p.I .= quiet ? 0 : _pp_rv(FT, _PP_N, 1); p), 0.1, nothing),
+    "SigmoidRate" => ((FT; quiet = false) -> (p = SigmoidRate(N = _PP_N, VFT = Vector{FT}); p.I .= quiet ? 0 : _pp_rv(FT, _PP_N, 8); p), 0.1, nothing),
     "Tripod" => ((FT; quiet = false) -> (p = Tripod(N = _PP_N, VFT = Vector{FT}); p.I .= quiet ? 0 : _pp_rv(FT, _PP_N, 800); p), 0.1, (:glu, :d1)),
     "BallAndStick" => ((FT; quiet = false) -> (p = BallAndStick(N = _PP_N, VFT = Vector{FT}); p.Is .= quiet ? 0 : _pp_rv(FT, _PP_N, 800); p), 0.1, (:glu, :d)),
     # non-default synapse models of the dendritic populations (conductance-based single exponential on soma and dendrites)

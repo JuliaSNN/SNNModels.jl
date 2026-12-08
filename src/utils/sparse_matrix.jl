@@ -625,6 +625,7 @@ The plasticity variables are per neuron and are not affected. For a `SpikingSyna
 rule needs them, and equal delays are stored once.
 """
 function update_sparse_matrix!(c::S, W::SparseMatrixCSC) where {S<:AbstractConnection}
+    _check_rewirable(c)
     sync_weights!(c)   # per-synapse deferred state (vSTDPParameter snapshots) is not reordered: materialise it first
     old_I, old_J = copy(c.I), (has_transpose(c) ? copy(c.J) : _presyn_index(c))
     colptr, I, V = _csc_int32(W)
@@ -646,6 +647,7 @@ function update_sparse_matrix!(c::S, W::SparseMatrixCSC) where {S<:AbstractConne
 end
 
 function update_sparse_matrix!(c::S) where {S<:AbstractConnection}
+    _check_rewirable(c)
     sync_weights!(c)
     Npost, Npre = length(c.rowptr) - 1, length(c.colptr) - 1
     # CSC order: by presynaptic neuron, then postsynaptic neuron

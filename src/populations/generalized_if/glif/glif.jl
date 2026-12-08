@@ -42,7 +42,8 @@ The model is linear between spikes and is integrated exactly for an input held c
    refractory period (the "bad reset" of the Allen SDK). Physiological inputs at ``h \le 0.1`` ms stay far from this.
 
 The step is second order in ``h`` for smooth input and exact for constant input. The coefficients are computed in Float64
-from `dt` at every step (outside the neuron loop) and rounded to the precision of the population.
+from `dt` outside the neuron loop and rounded to the precision of the population: at every step when all parameters are scalars,
+once per `dt` (per parameter-set row, or per neuron) when some are not (see Heterogeneous parameters).
 
 ## Relation to the Allen SDK and to NEST `glif_psc`
 - Allen SDK (the simulator of the fits): forward Euler for ``V`` with the after-spike currents taken at the start of the step;
@@ -66,8 +67,33 @@ from `dt` at every step (outside the neuron loop) and rounded to the precision o
 - `I::VFT`: external current (pA); `syn_curr::VFT`: synaptic current (pA).
 - `synvars`, `receptors`: synaptic state and input buffers (`:r1 .. :rn` for `AlphaCurrentSynapse`).
 - `records::Dict`.
+- `coefs`: the step coefficients of the parameters (see Heterogeneous parameters).
 
 `GLIF(N = 10, VFT = Vector{Float64})` is a Float64 population (parameters and synapse follow).
+
+# Heterogeneous parameters
+Every numeric field of `GLIFParameter` (and the time constants of `AlphaCurrentSynapse`) can be a scalar, a vector with one value per
+neuron, or an [`Indexed`](@ref) table of parameter sets with a row number per neuron, and one compiled kernel serves all forms:
+the kernel reads every parameter as `x[i]`. A population whose neurons draw their parameters from a few sets (cell types) should use
+the `Indexed` form: the exponentials of the step are computed once per set and `dt`, the map costs one byte per neuron (two for more
+than 255 sets), and one population replaces one population per set. The three forms can be mixed field by field. The number of
+neurons `N`, the level flags and the number of after-spike currents are those of the population. The coefficients are stored per
+table row (or per neuron for vector fields) and recomputed when `dt` changes; after editing the arrays of `param` in place call
+[`refresh_coefficients!`](@ref).
+
+```jldoctest
+julia> using SNNModels, Random
+
+julia> table = [GLIFParameter(3; C = 50.0), GLIFParameter(3; C = 80.0, gl = 10.0)];   # two cell types
+
+julia> index = sample_rows(MersenneTwister(1), 2, 100);   # the type of each neuron
+
+julia> E = GLIF(N = 100, param = GLIFParameter(table, index),
+                synapse = AlphaCurrentSynapse([2.0 8.0; 3.0 10.0], index));
+
+julia> E.I .= 300; integrate!(E, E.param, 0.1f0); E.param.C isa Indexed
+true
+```
 
 # Example
 ```julia
@@ -89,6 +115,7 @@ GLIF
     SYNT<:AbstractSynapseParameter,
     SYNV<:AbstractSynapseVariable,
     RECT<:NamedTuple,
+    CT<:GLIFCoefficients,
 } <: AbstractGeneralizedIF
 
     param::PT = GLIFParameter(FT = eltype(VFT))
@@ -99,10 +126,10 @@ GLIF
     N::IT = 100
 
     # membrane and threshold components
-    v::VFT = fill(eltype(VFT)(param.El), N)
+    v::VFT = _glif_start(param.El, N, eltype(VFT))
     θs::VFT = zeros(eltype(VFT), N)
     θv::VFT = zeros(eltype(VFT), N)
-    θ::VFT = fill(eltype(VFT)(param.Vt), N)
+    θ::VFT = _glif_start(param.Vt, N, eltype(VFT))
 
     # after-spike currents, one column per current (inner loops run over the neurons)
     asc::MFT = _glif_initial_asc(param, N, eltype(VFT))
@@ -120,20 +147,32 @@ GLIF
     receptors::RECT = synaptic_receptors(synapse, N, eltype(VFT))
 
     records::Dict = Dict()
+
+    # step coefficients of the parameters (see glif_coefficients.jl)
+    coefs::CT = _glif_coefficients(param, N, eltype(VFT))
 end
 
 ## Construction helpers
 
-# number of after-spike currents integrated by the population (none when the level has no ASC)
-_glif_n_asc(param::GLIFParameter) = param.after_spike_currents ? length(param.asc_k) : 0
-
+# initial after-spike currents, `N x n_asc`
 function _glif_initial_asc(param::GLIFParameter, N::Integer, ::Type{FT}) where {FT}
     n = _glif_n_asc(param)
     asc = zeros(FT, Int(N), n)
-    for j in 1:n
-        asc[:, j] .= param.asc_init[j]
+    for j in 1:n, i in 1:Int(N)
+        asc[i, j] = _glif_init_entry(param.asc_init, i, j)
     end
     return asc
+end
+
+# entry (neuron i, current j) of an after-spike-current field: per-current vector, or `N x n_asc` matrix / `Indexed`
+_glif_init_entry(x::AbstractVector, i, j) = x[j]
+_glif_init_entry(x::AbstractMatrix, i, j) = x[i, j]
+
+# initial value of a state that starts at a parameter (`v` at `El`, `θ` at `Vt`): one value per neuron
+_glif_start(x::Real, N, ::Type{FT}) where {FT} = fill(FT(x), Int(N))
+function _glif_start(x::AbstractVector, N, ::Type{FT}) where {FT}
+    length(x) == N || throw(ArgumentError("GLIF: the parameters describe $(length(x)) neurons, the population has N = $N"))
+    return FT[x[i] for i in 1:Int(N)]
 end
 
 function Population(param::GLIFParameter; synapse::AbstractSynapseParameter = AlphaCurrentSynapse(VFT = Vector{float_type(param)}),
@@ -153,56 +192,12 @@ function snn_kw_finalize(::Type{T}, f::NamedTuple) where {T<:GLIF}
     _check_precision("GLIF", _state_float(T, :v), "param" => f.param, "synapse" => f.synapse)
     size(f.asc, 2) == _glif_n_asc(f.param) || throw(ArgumentError(
         "GLIF: `asc` has $(size(f.asc, 2)) columns, the parameters have $(_glif_n_asc(f.param)) after-spike currents"))
+    n = _glif_neurons(NamedTuple{(_GLIF_NEURON_FIELDS..., _GLIF_ASC_FIELDS...)}(map(k -> getfield(f.param, k), (_GLIF_NEURON_FIELDS..., _GLIF_ASC_FIELDS...))))
+    n === nothing || n == f.N || throw(ArgumentError("GLIF: the parameters describe $n neurons, the population has N = $(f.N)"))
     return f
 end
 
 _chunk_population(::GLIF) = true
-
-## Step coefficients
-
-# Coefficients of one step `h` that do not depend on the neuron, in Float64 rounded to `FT`. The mechanisms that are off get
-# the identity (no decay, no increment), so that one loop serves all levels.
-@inline function _glif_coeffs(param::GLIFParameter, dt, ::Type{FT}) where {FT}
-    h = Float64(dt)
-    C, gl, El = Float64(param.C), Float64(param.gl), Float64(param.El)
-    rate_m = gl / C
-
-    # membrane: U' = P33 U + P30 I_tot
-    P33 = exp(-h * rate_m)
-    P30 = -expm1(-h * rate_m) / gl
-
-    # reset and spike component (R)
-    R = param.spike_dependent_threshold
-    f_v = R ? Float64(param.f_v) : 0.0
-    δv = R ? Float64(param.δv) : Float64(param.Vr) - El
-    a_s = R ? Float64(param.a_s) : 0.0
-    ds = R ? exp(-Float64(param.b_s) * h) : 1.0
-    ds_ref = R ? exp(-Float64(param.b_s) * Float64(param.t_ref)) : 1.0
-
-    # voltage component (A): θv' = Ev θv + Q1 β + Q2 (U0 - β); the difference of exponentials via expm1
-    if param.adapting_threshold
-        a_v, b_v = Float64(param.a_v), Float64(param.b_v)
-        Ev = exp(-b_v * h)
-        Q1 = -a_v * expm1(-b_v * h) / b_v
-        δ = b_v - rate_m
-        Q2 = δ == 0.0 ? a_v * h * Ev : a_v * Ev * expm1(δ * h) / δ
-    else
-        Ev, Q1, Q2 = 1.0, 0.0, 0.0
-    end
-
-    return (P33 = FT(P33), P30 = FT(P30), inv_gl = FT(1 / gl), f_v = FT(f_v), δv = FT(δv), a_s = FT(a_s), ds = FT(ds),
-            ds_ref = FT(ds_ref), Ev = FT(Ev), Q1 = FT(Q1), Q2 = FT(Q2), θinf = FT(Float64(param.Vt) - El),
-            nabs = round(Int, Float64(param.t_ref) / h))
-end
-
-# after-spike current j: decay over the step, mean over the step, kept fraction at a spike (decay over t_ref included)
-@inline function _glif_asc_coeffs(param::GLIFParameter, j::Int, dt, ::Type{FT}) where {FT}
-    h, k = Float64(dt), Float64(param.asc_k[j])
-    decay = exp(-k * h)
-    mean = -expm1(-k * h) / (k * h)
-    kept = Float64(param.asc_r[j]) * exp(-k * Float64(param.t_ref))
-    return FT(decay), FT(mean), FT(kept), FT(param.asc_amp[j])
-end
 
 ## Update
 
@@ -210,26 +205,54 @@ end
     update_neuron!(p::GLIF, param::GLIFParameter, dt[, rng])
 
 Neuron stage of the `GLIF` step (see `GLIF` for the scheme): after-spike current means and decay, membrane and threshold
-update, spike detection, reset and refractoriness, after-spike current reset. Allocation-free.
+update, spike detection, reset and refractoriness, after-spike current reset. Allocation-free. The coefficients of the step are
+those of `p.coefs` (see `refresh_coefficients!`).
 """
 function update_neuron!(p::GLIF, param::GLIFParameter, dt::AbstractFloat)
+    _glif_prepare!(p.coefs, param, dt, eltype(p.v))
     update_neuron!(p, param, dt, 1:Int(p.N))
 end
 
 function update_neuron!(p::GLIF, param::GLIFParameter, dt::AbstractFloat, rng::UnitRange{Int})
     @unpack N, v, θs, θv, θ, asc, asc_sum, I, tabs, fire, syn_curr = p
     _check_state_lengths(N, v, θs, θv, θ, asc_sum, I, tabs, fire, syn_curr)
-    FT = eltype(v)
-    c = _glif_coeffs(param, dt, FT)
-
-    _glif_asc_step!(asc, asc_sum, tabs, param, dt, rng)
-    _glif_membrane_step!(v, θs, θv, θ, fire, tabs, I, asc_sum, syn_curr, FT(param.El), FT(param.Vt), c, rng)
-    _glif_asc_reset!(asc, fire, param, dt, rng)
+    _glif_update!(p.coefs, p, param, dt, rng)
     return nothing
 end
 
-# pass 1: step mean of the summed after-spike currents (input of the membrane), then their decay; frozen when refractory
-@inline function _glif_asc_step!(asc, asc_sum, tabs, param, dt, rng)
+# once per step, before the (possibly threaded) neuron loops: refresh the stored coefficients if `dt` changed
+_prepare_step!(p::GLIF, param::GLIFParameter, dt) = _glif_prepare!(p.coefs, param, dt, eltype(p.v))
+
+"""
+    refresh_coefficients!(p::GLIF)
+
+Recompute the step coefficients of `p` at the next step. Needed only after editing the arrays of `p.param` (vectors, tables) in
+place while the population is kept: the coefficients of populations with vector or `Indexed` parameters are computed once per
+`dt`, not at every step.
+"""
+function refresh_coefficients!(p::GLIF)
+    p.coefs isa StoredCoefs && (p.coefs.dt = NaN)
+    p.synvars isa AlphaCurrentSynapseVars && refresh_coefficients!(p.synvars, p.synapse)
+    return p
+end
+
+# the three passes with the coefficient views of the stage kind
+function _glif_update!(coefs::GLIFCoefficients, p, param, dt, rng)
+    @unpack v, θs, θv, θ, asc, asc_sum, I, tabs, fire, syn_curr = p
+    FT = eltype(v)
+    _glif_prepare!(coefs, param, dt, FT)   # no-op when the step was prepared before the chunks
+    c = _glif_view(coefs, param, dt, FT)
+    _glif_asc_step!(coefs, asc, asc_sum, tabs, param, dt, rng)
+    _glif_membrane_step!(v, θs, θv, θ, fire, tabs, I, asc_sum, syn_curr, c, rng)
+    _glif_asc_reset!(coefs, asc, fire, param, dt, rng)
+    return nothing
+end
+
+## Pass 1: after-spike currents
+
+# step mean of the summed after-spike currents (input of the membrane), then their decay; frozen when refractory.
+# Const kind: the coefficients of current j are scalars of the loop over the neurons.
+@inline function _glif_asc_step!(::ConstCoefs, asc, asc_sum, tabs, param, dt, rng)
     FT = eltype(asc_sum)
     @inbounds @simd for i in rng
         asc_sum[i] = zero(FT)
@@ -244,24 +267,45 @@ end
     end
 end
 
-# pass 2: membrane, threshold components, spike and reset; branchless so that the loop vectorises
-@inline function _glif_membrane_step!(v, θs, θv, θ, fire, tabs, I, asc_sum, syn_curr, El, Vt, c, rng)
+# stored kinds: the coefficients are read per neuron (vectors) or through the row map (tables)
+@inline function _glif_asc_step!(coefs::StoredCoefs, asc, asc_sum, tabs, param, dt, rng)
+    FT = eltype(asc_sum)
+    ac = _glif_asc_view(coefs)
     @inbounds @simd for i in rng
+        asc_sum[i] = zero(FT)
+    end
+    @inbounds for j in axes(asc, 2)
+        @simd ivdep for i in rng
+            a = asc[i, j]
+            asc_sum[i] += ac.mean[i, j] * a
+            asc[i, j] = ifelse(tabs[i] > 0, a, ac.decay[i, j] * a)
+        end
+    end
+end
+
+## Pass 2: membrane
+
+# membrane, threshold components, spike and reset; branchless so that the loop vectorises. `c` holds the 15 coefficients of the
+# step as arrays indexed by neuron (`Cst`, vector or `Indexed`). `ivdep`: the loop writes six arrays and reads many; the runtime
+# alias checks of the compiler would exceed its limit, and the arrays are distinct state vectors.
+@inline function _glif_membrane_step!(v, θs, θv, θ, fire, tabs, I, asc_sum, syn_curr, c, rng)
+    @inbounds @simd ivdep for i in rng
         ti = tabs[i]
         refr = ti > 0
 
         # exponential integrator with the input held at its step mean
+        El = c.El[i]
         U0 = v[i] - El
         I_tot = I[i] + asc_sum[i] - syn_curr[i]
-        β = I_tot * c.inv_gl
-        U = c.P33 * U0 + c.P30 * I_tot
-        θv_new = c.Ev * θv[i] + c.Q1 * β + c.Q2 * (U0 - β)
-        θs_new = c.ds * θs[i]
+        β = I_tot * c.inv_gl[i]
+        U = c.P33[i] * U0 + c.P30[i] * I_tot
+        θv_new = c.Ev[i] * θv[i] + c.Q1[i] * β + c.Q2[i] * (U0 - β)
+        θs_new = c.ds[i] * θs[i]
 
         # spike when the new voltage crosses the new threshold; reset from the crossing voltage
-        spk = !refr & (U > θs_new + θv_new + c.θinf)
-        U_reset = c.f_v * U + c.δv
-        θs_reset = c.ds_ref * θs_new + c.a_s
+        spk = !refr & (U > θs_new + θv_new + c.θinf[i])
+        U_reset = c.f_v[i] * U + c.δv[i]
+        θs_reset = c.ds_ref[i] * θs_new + c.a_s[i]
 
         # refractory neurons keep their state
         U_out = ifelse(refr, U0, ifelse(spk, U_reset, U))
@@ -271,14 +315,15 @@ end
         v[i] = El + U_out
         θs[i] = θs_out
         θv[i] = θv_out
-        θ[i] = Vt + θs_out + θv_out
+        θ[i] = c.Vt[i] + θs_out + θv_out
         fire[i] = spk
-        tabs[i] = ifelse(refr, ti - 1, ifelse(spk, c.nabs, ti))
+        tabs[i] = ifelse(refr, ti - 1, ifelse(spk, c.nabs[i], ti))
     end
 end
 
-# pass 3: after-spike current reset of the neurons that fired
-@inline function _glif_asc_reset!(asc, fire, param, dt, rng)
+## Pass 3: after-spike current reset of the neurons that fired
+
+@inline function _glif_asc_reset!(::ConstCoefs, asc, fire, param, dt, rng)
     FT = eltype(asc)
     @inbounds for j in axes(asc, 2)
         _, _, kept, amp = _glif_asc_coeffs(param, j, dt, FT)
@@ -289,4 +334,14 @@ end
     end
 end
 
-export GLIF
+@inline function _glif_asc_reset!(coefs::StoredCoefs, asc, fire, param, dt, rng)
+    ac = _glif_asc_view(coefs)
+    @inbounds for j in axes(asc, 2)
+        @simd ivdep for i in rng
+            a = asc[i, j]
+            asc[i, j] = ifelse(fire[i], ac.amp[i, j] + ac.kept[i, j] * a, a)
+        end
+    end
+end
+
+export GLIF, refresh_coefficients!

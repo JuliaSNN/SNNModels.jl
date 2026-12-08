@@ -32,7 +32,7 @@ convention ``C\,dV/dt = \ldots - I_{syn}``, so a positive `syn_curr` hyperpolari
 
 # Available models
 `DeltaSynapse`, `CurrentSynapse`, `SingleExpSynapse`, `DoubleExpSynapse`,
-`DoubleExpCurrentSynapse`, `ReceptorSynapse`, `MultiReceptorSynapse`, `Confavreux2025Synapse`, `AlphaCurrentSynapse`.
+`DoubleExpCurrentSynapse`, `ReceptorSynapse`, `MultiReceptorSynapse`, `Confavreux2025Synapse`, `AlphaCurrentSynapse`, `DoubleAlphaCurrentSynapse`.
 """
 abstract type AbstractSynapseParameter <: AbstractComponent end
 
@@ -51,7 +51,7 @@ per compartment, created by `synaptic_variables(synapse, N)`).
 - `ReceptorSynapseVars` (for `ReceptorSynapse` and `MultiReceptorSynapse`, via the abstract
   `AbstractReceptorVariable`): matrices `g`, `h` of size `N x n_receptors`
 - `Confavreux2025SynapseVars` (for `Confavreux2025Synapse`): `gAMPA`, `gNMDA`, `gGABA`
-- `AlphaCurrentSynapseVars` (for `AlphaCurrentSynapse`): matrices `x`, `I` of size `N x n_receptors`, vector `I_mean`
+- `AlphaCurrentSynapseVars` (for `AlphaCurrentSynapse` and `DoubleAlphaCurrentSynapse`): matrices `x`, `I` of size `N x n_receptors`, vector `I_mean`
 
 The state variables have the precision of the population (`Float32` by default, `Float64` for a population built with
 `VFT = Vector{Float64}`).
@@ -66,6 +66,7 @@ include("synapses/ReceptorSynapse.jl")
 include("synapses/DoubleExpCurrentSynapse.jl")
 include("synapses/Confraveux2025.jl")
 include("synapses/AlphaCurrentSynapse.jl")
+include("synapses/DoubleAlphaCurrentSynapse.jl")
 
 """
     get_synapse_symbol(synapse::AbstractSynapseParameter, sym::Symbol) -> Symbol
@@ -85,6 +86,19 @@ function get_synapse_symbol(synapse::T, sym::Symbol) where {T<:AbstractSynapsePa
     return sym
     # error("Synapse symbol $sym not found in DoubleExpSynapse")
 end
+
+"""
+    receptor_matrix(post::AbstractPopulation) -> Matrix or nothing
+    receptor_matrix(synapse::AbstractSynapseParameter, receptors::NamedTuple)
+
+The input buffers of all receptors of `post` as one `n_receptors x N` matrix (column-major: the receptors of one neuron are adjacent in
+memory); row `k` is the buffer of the `k`-th receptor, and the named buffers of `post.receptors`
+(`:r1`, ..., `:rn`) are views of its rows. `nothing` for a population whose synapse model does not store its receptors this way. Multi-receptor
+`SpikingSynapse` objects add into this matrix. Implemented by `AlphaCurrentSynapse` and `DoubleAlphaCurrentSynapse`.
+"""
+receptor_matrix(::AbstractSynapseParameter, receptors) = nothing
+receptor_matrix(post::AbstractPopulation) =
+    hasproperty(post, :synapse) && hasproperty(post, :receptors) ? receptor_matrix(post.synapse, post.receptors) : nothing
 
 """
     synaptic_variables(synapse::AbstractSynapseParameter, N::Integer[, FT]) -> AbstractSynapseVariable
@@ -185,6 +199,7 @@ The fallback method defined in this file (for `AbstractSinExpParameter`) only th
 end
 
 export synaptic_current!,
+    receptor_matrix,
     update_synapses!,
     synaptic_variables,
     synaptic_target,

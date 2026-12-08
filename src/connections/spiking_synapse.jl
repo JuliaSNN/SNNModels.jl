@@ -62,7 +62,8 @@ end
                 LTPP <: LTPParameter,
                 STPP <: STPParameter,
                 LTPV <: PlasticityVariables,
-                STPV <: PlasticityVariables
+                STPV <: PlasticityVariables,
+                GT = Vector{Float32}
                 } <: AbstractSpikingSynapse
     id::String = randstring(12)
     name::String = "SpikingSynapse"
@@ -81,7 +82,7 @@ end
     fireI::VBT # postsynaptic firing
     fireJ::VBT # presynaptic firing
     v_post::VFT
-    g::VFT  # rise conductance
+    g::GT   # target variable of `post`: a Vector, or the receptor matrix of a multi-receptor synapse
     targets::Dict = Dict()
     records::Dict = Dict()
     pre_spikes::SpikeIndex = SpikeIndex(length(fireJ)) # indices of the presynaptic spikes of the step
@@ -127,6 +128,9 @@ increment computed at emission is added to ``g_i`` at the arrival step (see `Spi
 - `STPParam`: short-term plasticity rule acting on the efficacy `ρ` (e.g. `MarkramSTPParameter`),
   also applied only by `train!`.
 - `name`: name used in `print_model` and records.
+- `receptor`: an integer, or a vector with one receptor index per stored entry of a sparse `conn`, makes a multi-receptor synapse (every
+  synapse delivers to its own receptor of a target that stores its receptors as one matrix, see `receptor_matrix`); the edge-list form
+  `SpikingSynapse(pre, post; i, j, w, receptor, delaytime)` has the same effect. No plasticity. See the multi-receptor method.
 
 `LTPParam` and `STPParam` are keyword-argument (and field) names, not types: the abstract
 rule types are `LTPParameter` and `STPParameter`.
@@ -202,7 +206,16 @@ function SpikingSynapse(
     LTPParam::LTPParameter = NoLTP(),
     STPParam::STPParameter = NoSTP(),
     name::String = "SpikingSynapse",
+    receptor::Union{Nothing,Integer,AbstractVector{<:Integer}} = nothing,
 )
+    # a receptor index per synapse: the multi-receptor synapse (multi_receptor_synapse.jl)
+    if !isnothing(receptor)
+        (LTPParam isa NoLTP && STPParam isa NoSTP) || throw(ArgumentError("a multi-receptor SpikingSynapse does not support plasticity"))
+        conn isa NamedTuple && !(receptor isa Integer) && throw(ArgumentError(
+            "a receptor vector is aligned with the stored entries of a sparse matrix: pass `conn` as a SparseMatrixCSC, or an integer `receptor`"))
+        conn isa NamedTuple && (conn = sparse_matrix(output_N(pre), input_N(post), conn, Float32))
+        return _receptor_synapse_from_matrix(pre, post, conn, receptor, delay_dist, name)
+    end
 
     # get the presynaptic and postsynaptic firing
     fireI, fireJ = post.fire, pre.fire
@@ -225,6 +238,7 @@ function SpikingSynapse(
     (pre == post) && remove_autapses!(w)
     # sparse storage in Int32 (`W` aliases the values of `w`); the transposed arrays `J`, `index` only if a rule reads them
     colptr, I, W = _csc_int32(w)
+    _check_polarity(post, sym, W)
     rowptr = _rowptr_int32(I, size(w, 1))
     J, index = Int32[], Int32[]
 
@@ -250,6 +264,7 @@ function SpikingSynapse(
     end
     c = SpikingSynapse(;
             VFT = Vector{FT},
+            GT = typeof(g),
             ρ = ρ,
             param = param,
             g = g,
@@ -393,6 +408,7 @@ SNN.sim!(; model, duration = 100ms)
 ```
 """
 function with_plasticity(c::SpikingSynapse; LTP = nothing, STP = nothing)
+    _check_plasticity_allowed(c, LTP, STP)
     Npre, Npost = length(c.fireJ), length(c.fireI)
     FT = float_type(c)
     LTP = isnothing(LTP) ? nothing : convert_precision(LTP, FT)
@@ -401,6 +417,7 @@ function with_plasticity(c::SpikingSynapse; LTP = nothing, STP = nothing)
     fields = Dict{Symbol,Any}(f => getfield(c, f) for f in fieldnames(SpikingSynapse))
     fields[:VFT] = typeof(c.W)
     fields[:VIT] = typeof(c.I)
+    fields[:GT] = typeof(c.g)
     if !isnothing(LTP)
         fields[:LTPParam] = LTP
         fields[:LTPVars] = plasticityvariables(LTP, Npre, Npost)

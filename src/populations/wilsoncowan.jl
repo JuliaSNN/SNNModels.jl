@@ -12,6 +12,9 @@ Population of rate units named after the Wilson-Cowan model. Its dynamics are id
 transfer function. It does not implement the coupled excitatory/inhibitory Wilson-Cowan
 equations (no separate E and I variables, no refractory term, no sigmoid parameters).
 
+For the excitatory–inhibitory Wilson–Cowan model with time constants and a sigmoid, use two `SigmoidRate`
+populations coupled by `RateSynapse` (see `SigmoidRate`).
+
 # Equations
 ```math
 \frac{dx}{dt} = -x + g + I, \qquad r = \tanh(x)
