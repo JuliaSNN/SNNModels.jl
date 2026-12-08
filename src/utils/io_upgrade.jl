@@ -1,5 +1,7 @@
 #=
-io_upgrade: load files written before the heterogeneous parameter forms (SNNModels <= 2.4.0).
+io_upgrade: load files written under former type layouts and names (SNNModels <= 2.5.0).
+
+Files written with the former name `Poisson` of the `PoissonPopulation` population (SNNModels <= 2.5.0) load as `PoissonPopulation`.
 
 Those files hold `GLIFParameter{FT,Vector{FT}}`, `AlphaCurrentSynapse{Vector{FT},NT}`, `AlphaCurrentSynapseVars{MFT,VFT}`,
 `GLIF{IT,VFT,MFT,PT,SYNT,SYNV,RECT}` and the connections and stimuli without the target-variable parameter `GT` (`SpikingSynapse`, `PoissonStimulusLayer`, `SpikeTimeStimulus`).
@@ -55,6 +57,9 @@ function _upgrade_target(path::String, params::Vector)
         return SpikingSynapse{params..., params[2]}      # the type parameter `GT` (target variable) is the type of the stored `g`
     elseif path in ("SNNModels.PoissonStimulusLayer", "SNNModels.SpikeTimeStimulus") && length(params) == 3
         return (path == "SNNModels.SpikeTimeStimulus" ? SpikeTimeStimulus : PoissonStimulusLayer){params..., params[1]}
+    elseif path == "SNNModels.Poisson" && length(params) == 3
+        # the population was renamed `PoissonPopulation` in 2.6.0; same fields and type parameters (VFT, IT, PP)
+        return PoissonPopulation{params...}
     elseif path == "SNNModels.GLIF" && length(params) == 7
         VFT = params[2]
         FT = _stored_precision(VFT)
@@ -73,8 +78,8 @@ JLD2.rconvert(::Type{T}, nt::NamedTuple{(:τ, :names)}) where {T<:AlphaCurrentSy
     AlphaCurrentSynapse(; VFT = Vector{eltype(nt.τ)}, τ = nt.τ, names = nt.names)
 JLD2.rconvert(::Type{T}, nt::NamedTuple{(:N, :x, :I, :I_mean)}) where {T<:AlphaCurrentSynapseVars} =
     AlphaCurrentSynapseVars(; MFT = typeof(nt.x), VFT = typeof(nt.I_mean), nt..., coefs = AlphaConstCoefs())
-# connections and stimuli stored before the type parameter `GT`: the fields are the same
-JLD2.rconvert(::Type{T}, nt::NamedTuple) where {T<:Union{SpikingSynapse,PoissonStimulusLayer,SpikeTimeStimulus}} = T(values(nt)...)
+# connections and stimuli stored before the type parameter `GT`, and populations stored under the former name `Poisson`: the fields are the same
+JLD2.rconvert(::Type{T}, nt::NamedTuple) where {T<:Union{SpikingSynapse,PoissonStimulusLayer,SpikeTimeStimulus,PoissonPopulation}} = T(values(nt)...)
 function JLD2.rconvert(::Type{T}, nt::NamedTuple) where {T<:GLIF}
     haskey(nt, :param) && !haskey(nt, :coefs) || throw(MethodError(JLD2.rconvert, (T, nt)))
     return GLIF(; VFT = typeof(nt.v), MFT = typeof(nt.asc), IT = typeof(nt.N), nt...,

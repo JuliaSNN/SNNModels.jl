@@ -54,7 +54,7 @@ end
 
 function bench_train(param, rate_Hz)
     Random.seed!(3)
-    inp = Poisson(N = N, param = PoissonParameter(rate_Hz))
+    inp = PoissonPopulation(N = N, param = PoissonParameter(rate_Hz))
     post = IF(N = N, param = IFParameter())
     syn = SpikingSynapse(inp, post, :ge; conn = (p = 0.02f0, μ = 0.5f0), LTPParam = param)
     model = compose(inp = inp, post = post, syn = syn, silent = true)

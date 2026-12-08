@@ -35,7 +35,7 @@ Dispatches on the fire recording format stored in `p.records[:fire]`:
 ```julia
 using SpikingNeuralNetworks
 @load_units
-E = SNN.Poisson(N = 10, param = SNN.PoissonParameter(20Hz))
+E = SNN.PoissonPopulation(N = 10, param = SNN.PoissonParameter(20Hz))
 SNN.monitor!(E, [:fire])
 model = SNN.compose(; E, silent = true)
 sim!(model, 1s)
@@ -329,7 +329,7 @@ population with a `:fire` record (`mean_pop = true` averages each over its neuro
 ```julia
 using SpikingNeuralNetworks
 @load_units
-E = SNN.Poisson(N = 10, param = SNN.PoissonParameter(20Hz))
+E = SNN.PoissonPopulation(N = 10, param = SNN.PoissonParameter(20Hz))
 SNN.monitor!(E, [:fire])
 sim!(SNN.compose(; E, silent = true), 2s)
 st = SNN.spiketimes(E)

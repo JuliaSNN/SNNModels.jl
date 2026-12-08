@@ -153,7 +153,7 @@ end
 @testset "T7 mean field of spikes" begin
     Random.seed!(7)
     Npre, ν, w, τ = 200, 20Hz, 0.05, 20ms
-    P = SNNModels.Poisson(N = Npre, param = PoissonParameter(ν))
+    P = SNNModels.PoissonPopulation(N = Npre, param = PoissonParameter(ν))
     Q = SigmoidRate(N = 1, param = SigmoidRateParameter(τ = τ))
     S = SpikeRateSynapse(P, Q; conn = fill(w, 1, Npre))
     dt, duration = 0.1f0, 2200ms

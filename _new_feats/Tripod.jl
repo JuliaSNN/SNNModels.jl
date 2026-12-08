@@ -25,8 +25,8 @@ v0_d1 = -40mV
 v0_d2 = -40mV
 μ_s = 1.5f0
 
-I = Poisson(N = N_I, param = PoissonParameter(rate = ν_E))
-E = Poisson(N = N_E, param = PoissonParameter(rate = ν_I))
+I = PoissonPopulation(N = N_I, param = PoissonParameter(rate = ν_E))
+E = PoissonPopulation(N = N_E, param = PoissonParameter(rate = ν_I))
 inh_d1 = CompartmentSynapse(
     I,
     Tripod_pop,

@@ -1,6 +1,6 @@
 # Float64 populations (SNNModels 1.10): every population model and every population synapse model runs in Float64 when the
 # population is built with `VFT = Vector{Float64}`; the parameters, spike, synapse, synaptic variables, receptor buffers and
-# dendrites follow `VFT`. (`SNNModels.Poisson`: the suite also loads Distributions, which exports a `Poisson`.) The Float32 default is unchanged (bit-identical, checked by the *_update_loop.jl tests and by the J3
+# dendrites follow `VFT`. (`SNNModels.PoissonPopulation`: the suite also loads Distributions, which exports a `Poisson`.) The Float32 default is unchanged (bit-identical, checked by the *_update_loop.jl tests and by the J3
 # identity hashes of the validation campaign).
 using SNNModels, Test, Random
 import SNNModels: integrate!, convert_precision, synaptic_variables, synaptic_receptors
@@ -115,9 +115,9 @@ const _PP_MODELS = [
                           dend_syn = SingleExpSynapse(FT = FT)); p.I .= quiet ? 0 : _pp_rv(FT, _PP_N, 800); p), 0.1, (:glu, :d1)),
     "BallAndStickSingleExp" => ((FT; quiet = false) -> (p = BallAndStick(N = _PP_N, VFT = Vector{FT}, soma_syn = SingleExpSynapse(FT = FT),
                                 dend_syn = SingleExpSynapse(FT = FT)); p.Is .= quiet ? 0 : _pp_rv(FT, _PP_N, 800); p), 0.1, (:glu, :d)),
-    "PoissonHomo" => ((FT; quiet = false) -> SNNModels.Poisson(N = _PP_N, VFT = Vector{FT}, param = PoissonParameter(quiet ? 1Hz : 20Hz; FT)), 0.1, nothing),
-    "PoissonDense" => ((FT; quiet = false) -> SNNModels.Poisson(N = _PP_N, VFT = Vector{FT}, param = PoissonParameter(500Hz; FT)), 0.1, nothing),
-    "PoissonHet" => ((FT; quiet = false) -> SNNModels.Poisson(N = _PP_N, VFT = Vector{FT}, param = PoissonParameter(FT.(range(1, 50, length = _PP_N) .* Hz); FT)), 0.1, nothing),
+    "PoissonHomo" => ((FT; quiet = false) -> SNNModels.PoissonPopulation(N = _PP_N, VFT = Vector{FT}, param = PoissonParameter(quiet ? 1Hz : 20Hz; FT)), 0.1, nothing),
+    "PoissonDense" => ((FT; quiet = false) -> SNNModels.PoissonPopulation(N = _PP_N, VFT = Vector{FT}, param = PoissonParameter(500Hz; FT)), 0.1, nothing),
+    "PoissonHet" => ((FT; quiet = false) -> SNNModels.PoissonPopulation(N = _PP_N, VFT = Vector{FT}, param = PoissonParameter(FT.(range(1, 50, length = _PP_N) .* Hz); FT)), 0.1, nothing),
     "VariablePoisson" => ((FT; quiet = false) -> VariablePoisson(N = _PP_N, VFT = Vector{FT}, param = VariablePoissonParameter(FT = FT, β = 2.0)), 0.1, nothing),
     "InhomogeneousPoisson" => ((FT; quiet = false) -> InhomogeneousPoisson(N = _PP_N, VFT = Vector{FT},
                                 param = InhomogeneousPoissonParam(FT = FT, β = 2.0, r0 = 20Hz)), 0.1, nothing),
@@ -355,7 +355,7 @@ const _PP_POISSON = ("PoissonHomo", "PoissonDense", "PoissonHet", "VariablePoiss
             r = rounded!(Pair{String,Float64}[], p, name, Base.IdSet{Any}())
             @test isempty(r) || (@info "Float32-rounded defaults in $name" r; false)
         end
-        @test isempty(rounded!(Pair{String,Float64}[], SNNModels.Poisson(N = 3, VFT = Vector{Float64}), "Poisson", Base.IdSet{Any}()))
+        @test isempty(rounded!(Pair{String,Float64}[], SNNModels.PoissonPopulation(N = 3, VFT = Vector{Float64}), "Poisson", Base.IdSet{Any}()))
         for s in (SingleExpSynapse(FT = Float64), CurrentSynapse(FT = Float64), DoubleExpCurrentSynapse(FT = Float64),
                   DoubleExpSynapse(FT = Float64), convert_precision(ReceptorSynapse(), Float64), Confavreux2025Synapse(FT = Float64),
                   convert_precision(MultiReceptorSynapse(), Float64), PostSpike(FT = Float64), ExtendedIFParameter(FT = Float64),
@@ -445,7 +445,7 @@ const _PP_POISSON = ("PoissonHomo", "PoissonDense", "PoissonHet", "VariablePoiss
         @test_throws ArgumentError Tripod(N = 3, VFT = Vector{Float64}, adex = AdExParameter())
         @test_throws ArgumentError Tripod(N = 3, VFT = Vector{Float64}, soma_syn = TripodSomaSynapse)
         @test_throws ArgumentError BallAndStick(N = 3, VFT = Vector{Float64}, dend_syn = TripodDendSynapse)
-        @test_throws ArgumentError SNNModels.Poisson(N = 3, VFT = Vector{Float64}, param = PoissonParameter(10Hz))
+        @test_throws ArgumentError SNNModels.PoissonPopulation(N = 3, VFT = Vector{Float64}, param = PoissonParameter(10Hz))
         @test_throws ArgumentError InhomogeneousPoisson(N = 3, VFT = Vector{Float64}, param = InhomogeneousPoissonParam())
         @test_throws ArgumentError VariablePoisson(N = 3, VFT = Vector{Float64}, param = VariablePoissonParameter())
         # DeltaSynapse has no float field: accepted in both precisions
@@ -454,7 +454,7 @@ const _PP_POISSON = ("PoissonHomo", "PoissonDense", "PoissonHet", "VariablePoiss
 
     @testset "network of Float64 Tripod and IF" begin
         Random.seed!(4)
-        E = SNNModels.Poisson(N = 20, VFT = Vector{Float64}, param = PoissonParameter(50Hz; FT = Float64))
+        E = SNNModels.PoissonPopulation(N = 20, VFT = Vector{Float64}, param = PoissonParameter(50Hz; FT = Float64))
         T = Tripod(N = 10, VFT = Vector{Float64})
         I = IF(N = 10, VFT = Vector{Float64})
         s1 = SpikingSynapse(E, T, :glu, :d1; conn = (p = 0.5, μ = 2.0))

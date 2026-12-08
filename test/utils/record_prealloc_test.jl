@@ -128,7 +128,7 @@ end
 # ────────────────────────────────────────────────────────────────────────────
 function run_snap_spikes()
     Random.seed!(SNAP_SEED)
-    pop = Poisson(N = 200, param = PoissonParameter(20Hz))
+    pop = PoissonPopulation(N = 200, param = PoissonParameter(20Hz))
     model = compose(pop = pop, silent = true)
     monitor!(pop, [:fire]; sr = 1000Hz)
     sim!(model, 1000ms)
