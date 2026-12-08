@@ -95,7 +95,7 @@ function glif_parameter_from_allen(config::AbstractDict; FT::Type{<:AbstractFloa
         asc_init = asc_k = asc_amp = asc_r = Float64[]
     end
 
-    return GLIFParameter(; FT = FT, VFT = Vector{FT}, C, gl, El, Vt, Vr = 1e3 * El_reference, t_ref,
+    return GLIFParameter(; FT = FT, C, gl, El, Vt, Vr = 1e3 * El_reference, t_ref,
         a_s, b_s, f_v, δv, a_v, b_v, asc_init, asc_k, asc_amp, asc_r,
         spike_dependent_threshold = R, after_spike_currents = ASC, adapting_threshold = A)
 end
@@ -126,7 +126,7 @@ function glif_parameter_from_nest(params::AbstractDict; FT::Type{<:AbstractFloat
     get_flag(key) = Bool(_cfg(params, key, false))
 
     asc_k = get_vector("asc_decay", d.asc_k)
-    return GLIFParameter(; FT = FT, VFT = Vector{FT},
+    return GLIFParameter(; FT = FT,
         C = get_scalar("C_m", d.C), gl = get_scalar("g", d.gl), El = get_scalar("E_L", d.El),
         Vt = get_scalar("V_th", d.Vt), Vr = get_scalar("V_reset", d.Vr), t_ref = get_scalar("t_ref", d.t_ref),
         a_s = get_scalar("th_spike_add", d.a_s), b_s = get_scalar("th_spike_decay", d.b_s),

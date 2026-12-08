@@ -150,11 +150,11 @@ end
 function _load_jld2(loader, file::AbstractString)
     Ds = _file_multipods(file)
     Ds === nothing || foreach(declare_multipod, Ds)
-    data = invokelatest(loader, file)
+    data = invokelatest(loader, file; typemap = upgrade_typemap)
     missing_Ds = filter(D -> D <= MULTIPOD_MAX_DENDRITES, _undeclared_multipods(data))
     if !isempty(missing_Ds)
         foreach(declare_multipod, missing_Ds)
-        data = invokelatest(loader, file)
+        data = invokelatest(loader, file; typemap = upgrade_typemap)
     end
     return data
 end
@@ -250,7 +250,7 @@ function SNNload(;
     ## Check if path is a directory
     if isfile(path)
         @info "Loading $(path)"
-        return dict2ntuple(check_loaded_model(_load_jld2(DrWatson.load, path); what = "file $(path)"))
+        return dict2ntuple(_checked(_load_jld2(DrWatson.load, path), "file $(path)"))
     else
         if isempty(name) || isnothing(info)
             throw(
@@ -274,8 +274,7 @@ function SNNload(;
     DATA = _load_jld2(JLD2.load, file)
     @info "$type $(name)"
     @info "Loading time:  $(round(time()-tic, digits=2)) seconds"
-    check_loaded_model(DATA; what = "$type file $(file)")
-    return dict2ntuple(DATA)
+    return dict2ntuple(_checked(DATA, "$type file $(file)"))
 end
 
 SNNload(path::String, name::String = "", info = nothing; kwargs...) =
@@ -412,26 +411,33 @@ function SNNsave(
     if type == :all
         type = :data
         filename = joinpath(root, SNNfile(type, count, suffix))
-        data = merge((@strdict model = model config = config), kwargs)
+        data = merge((@strdict model = model config = config), kwargs, Dict(FORMAT_KEY => FORMAT_VERSION))
         store_data(filename, data)
 
         type = :model
         _model = deepcopy(model)
         clear_records!(_model)
         filename = joinpath(root, SNNfile(type, count, suffix))
-        data = merge((@strdict model = _model config = config), kwargs)
+        data = merge((@strdict model = _model config = config), kwargs, Dict(FORMAT_KEY => FORMAT_VERSION))
         store_data(filename, data)
         return filename
     elseif type == :model
         _model = deepcopy(model)
         clear_records!(_model)
         filename = joinpath(root, SNNfile(type, count, suffix))
-        data = merge((@strdict model = _model config = config), kwargs)
+        data = merge((@strdict model = _model config = config), kwargs, Dict(FORMAT_KEY => FORMAT_VERSION))
         store_data(filename, data)
         return filename
     else
         @error "Unknown type: $type. Use :all, :model, or :data."
     end
+end
+
+# placeholders and format check of a loaded file; the format entry is not part of the returned data
+function _checked(data, what)
+    check_format_version(data; what)
+    check_loaded_model(data; what)
+    return delete!(data, FORMAT_KEY)
 end
 
 # materialise the deferred weights of every sparse synapse of a model (see `sync_traces!`)

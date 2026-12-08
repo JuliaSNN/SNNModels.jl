@@ -206,7 +206,7 @@ function PoissonStimulus(
     # a user-defined parameter with its own `stimulate!` does not log its writes: the target keeps its dense update
     inbox = _logs_writes(param) ? attach_driver!(post) : nothing
     return PoissonStimulus(;
-        VFT = Vector{eltype(g)},
+        VFT = typeof(g),   # `g` may be a row view of a receptor matrix (see `receptor_matrix`)
         param = param,
         PT = typeof(param),
         inbox = inbox,

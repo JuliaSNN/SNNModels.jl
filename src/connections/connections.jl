@@ -33,6 +33,10 @@ What is added to the target depends on the connection type:
   postsynaptic variable selected by `sym`, ``\rho`` the short-term efficacy). With
   delays, the increment is queued and added once the delay has elapsed.
 - `RateSynapse`: ``g_i \leftarrow g_i + \sum_j W_{ij} r_j``.
+- `SpikeRateSynapse`: for every presynaptic neuron ``j`` that fired, ``g_i \leftarrow g_i + W_{ij}/dt`` (a delta
+  input of integral ``W_{ij}`` into a rate unit).
+- `RateSpikeSynapse`: ``g_i \leftarrow g_i + dt \sum_j W_{ij} r_j``, the expected input of Poisson trains of rates
+  ``r_j`` (into any synaptic target of a spiking population).
 - `FLSynapse`, `PINningSynapse`: ``g = W r`` (overwrite), plus the FORCE feedback term.
 - metaplasticity objects (`SynapseNormalization`, `Turnover`): no-op, except
   `AggregateScaling`, which updates its activity trace and target in `forward!`.
@@ -149,7 +153,9 @@ _convert_value(v, ::Type{T}) where {T} = v
 
 include("sparse_plasticity.jl")
 include("spiking_synapse.jl")
+include("rate_spike_synapse.jl")
 include("delay_kernels.jl")
+include("multi_receptor_synapse.jl")
 
 """
     MetaPlasticityParameter <: AbstractConnectionParameter

@@ -130,7 +130,7 @@ SNN.sim!(; model, duration = 50ms)
 """
 SpikeTimeStimulus
 
-@snn_kw struct SpikeTimeStimulus{VFT = Vector{Float32},PT <: SpikeTimeStimulusParameter,TLT = Nothing} <: AbstractStimulus
+@snn_kw struct SpikeTimeStimulus{VFT = Vector{Float32},PT <: SpikeTimeStimulusParameter,TLT = Nothing,GT = Vector{Float32}} <: AbstractStimulus
     N::Int
     name::String = "SpikeTime"
     id::String = randstring(12)
@@ -141,7 +141,7 @@ SpikeTimeStimulus
     J::VIT      # presynaptic index of W
     index::VIT  # index mapping: W[index[i]] = Wt[i], Wt = sparse(dense(W)')
     W::VFT  # synaptic weight
-    g::VFT  # rise conductance
+    g::GT   # target variable of `post` (a Vector, or a row view of a receptor matrix)
     next_spike::VFT = [0]
     next_index::VIT = [0]
     fire::VBT = falses(N)
@@ -181,6 +181,7 @@ function SpikeTimeStimulus(
 
     return SpikeTimeStimulus(;
         VFT = Vector{FT},
+        GT = typeof(g),
         N = N,
         inbox = inbox,
         TLT = typeof(inbox),
