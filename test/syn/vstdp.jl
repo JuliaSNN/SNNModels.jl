@@ -224,7 +224,7 @@ end
 
 function _vse_model(rule; monitor = nothing, nsteps = 5900, seed = 5)
     Random.seed!(seed)
-    pre = SNNModels.Poisson(N = 12, param = SNNModels.PoissonParameter(40Hz))
+    pre = SNNModels.PoissonPopulation(N = 12, param = SNNModels.PoissonParameter(40Hz))
     post = SNNModels.IF(N = 6)
     syn = SpikingSynapse(pre, post, :ge; conn = fill(0.5f0, 6, 12), LTPParam = rule)
     syn.g = zeros(Float32, 6)

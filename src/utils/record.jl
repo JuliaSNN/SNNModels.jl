@@ -211,7 +211,7 @@ end
 # (never return a list that can be unsorted or repeated, e.g. the `spiking` log of `SpikeTimeStimulus`).
 _recording_spike_index(::Any) = nothing
 _recording_spike_index(
-    p::Union{Poisson,VariablePoisson,InhomogeneousPoisson,Identity,PoissonStimulusLayer},
+    p::Union{PoissonPopulation,VariablePoisson,InhomogeneousPoisson,Identity,PoissonStimulusLayer},
 ) = getfield(p, :spikes)
 _recording_spike_index(p::_OWNED_LIST_POPULATIONS) = getfield(p, :spikes)
 

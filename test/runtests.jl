@@ -58,6 +58,7 @@ end
     _ts("parameters",   "pop/parameters.jl")
     _ts("membrane_pair", "pop/membrane_pair.jl")
     _ts("poisson",      "pop/poisson.jl")
+    _ts("poisson_population", "pop/poisson_population.jl")
     _ts("dendrite",     "pop/dendrite.jl")
     _ts("spiketime",    "pop/spiketime.jl")
     _ts("morrislecar",  "pop/morrislecar.jl")

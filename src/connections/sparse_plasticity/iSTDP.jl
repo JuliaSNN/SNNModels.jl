@@ -59,7 +59,7 @@ Plasticity is applied only when the network is run with `train!`; `sim!` never c
 using SpikingNeuralNetworks
 SNN.@load_units
 E = SNN.IF(N = 80)
-I = SNN.Poisson(N = 20, param = SNN.PoissonParameter(20Hz))
+I = SNN.PoissonPopulation(N = 20, param = SNN.PoissonParameter(20Hz))
 IE = SNN.SpikingSynapse(I, E, :gi; conn = (p = 0.2, μ = 5.0), LTPParam = SNN.iSTDPRate(r = 5Hz))
 SNN.train!(model = SNN.compose(; E, I, IE), duration = 500ms)   # plasticity needs train!
 ```

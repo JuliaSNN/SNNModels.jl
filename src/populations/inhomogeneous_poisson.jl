@@ -37,7 +37,7 @@ P(\text{spike}) &= 1 - e^{-\nu_i dt}
 ```
 with ``\tau_{rate}`` = `rate_timescale`; ``\rho_i`` (field `r`) is initialised to ``r_0``.
 The noise uses `randcache_β` (one uniform number per neuron and step). The spikes are sampled
-sparsely, as in `Poisson`.
+sparsely, as in `PoissonPopulation`.
 
 # Fields
 - `id`, `param`, `name = "InhomogeneousPoisson"`, `N::Int32 = 100`, `fire::Vector{Bool}`.

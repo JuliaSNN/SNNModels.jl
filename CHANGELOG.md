@@ -1,5 +1,19 @@
 # SNNModels changelog
 
+## 2.6.0 - 2026-12-08
+
+The Poisson spike-source population is renamed `PoissonPopulation`. The exported name `Poisson` clashed with `Distributions.Poisson`: after `using Distributions, SpikingNeuralNetworks` the bare name was ambiguous. No numerical change.
+
+### Changed
+
+- **`PoissonPopulation`** (exported) is the type formerly named `Poisson`: same fields, type parameters, defaults (the default `name` is still `"Poisson"`) and results, bit for bit. `Population(::PoissonParameter; ...)` returns it. `PoissonParameter`, `PoissonHomoParameter` and `PoissonHetParameter` keep their names (they do not clash with anything in Distributions).
+- **`Poisson` is deprecated and no longer exported.** `SNNModels.Poisson` is a deprecated binding of `PoissonPopulation` (`Base.@deprecate_binding`): it is the same type, so `SNNModels.Poisson(...)`, `::SNNModels.Poisson` and `isa` keep working, with a deprecation warning at the point of use. This is also the route for `SpikingNeuralNetworks`, which can alias `SNNModels.Poisson`. The bare name `Poisson` after `using SNNModels` now refers to `Distributions.Poisson` when that package is loaded, and is undefined otherwise; use `PoissonPopulation`.
+
+### Improved
+
+- **Saved files.** Files written by 2.5.0 and earlier, which store the type name `SNNModels.Poisson`, load as `PoissonPopulation` (entry in `upgrade_typemap`); the fixture `test/data/glif/model_v240.jld2` holds such a population (`test/utils/glif_io_test.jl`). Files written now store `SNNModels.PoissonPopulation`, so SNNModels 2.5.0 and earlier cannot read them.
+- Tests of the new name, the alias (identity, dispatch, same seeded spikes, warning in a fresh session) and the export list: `test/pop/poisson_population.jl`.
+
 ## 2.5.0 - 2026-12-06
 
 Heterogeneous `GLIF` and alpha-synapse parameters, the double-alpha synapse and multi-receptor connections, for networks of many populations with several receptors per target; and coupled rate and spiking networks (`SigmoidRate`, `RateSpikeSynapse`, explicit weight matrices for the rate connections).

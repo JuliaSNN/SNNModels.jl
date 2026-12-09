@@ -2,7 +2,7 @@ using SNNPlots
 using SpikingNeuralNetworks
 @load_units
 
-inputs = Poisson(; N = 1000)
+inputs = PoissonPopulation(; N = 1000)
 inputs.param = PoissonParameter(; rate = 1Hz)
 
 neurons = IF(; N = 1)
