@@ -200,7 +200,7 @@ Deactivation freezes `ρ` at its current value. Has an effect only under `train!
 ```julia
 using SpikingNeuralNetworks
 SNN.@load_units
-E = SNN.Poisson(N = 10, param = SNN.PoissonParameter(10Hz))
+E = SNN.PoissonPopulation(N = 10, param = SNN.PoissonParameter(10Hz))
 I = SNN.IF(N = 10)
 syn = SNN.SpikingSynapse(E, I, :ge; conn = (p = 0.5, μ = 1.0), STPParam = SNN.MarkramSTPParameter())
 SNN.set_STP!(syn, false)

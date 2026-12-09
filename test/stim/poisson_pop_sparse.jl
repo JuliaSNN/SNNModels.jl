@@ -93,14 +93,14 @@ end
 
     @testset "Poisson, homogeneous rate: N = $N, $(rate) Hz" for (N, rate, nsteps) in
                                                                   ((10, 20, 100_000), (1000, 1, 300_000), (1000, 10, 100_000), (1000, 200, 100_000), (1000, 1000, 50_000), (1000, 3000, 20_000), (1, 50, 400_000))
-        P = SNNModels.Poisson(N = N, param = PoissonParameter(rate * Hz))
+        P = SNNModels.PoissonPopulation(N = N, param = PoissonParameter(rate * Hz))
         p = rate * Hz * dt
         r = run_pop(P, nsteps, p)
         check_bernoulli(r, p, nsteps, "Poisson N=$N $(rate)Hz")
     end
 
     @testset "Poisson equals the dense sampler in distribution: N = $N, $(rate) Hz" for (N, rate, nsteps) in ((10, 50, 200_000), (1000, 10, 100_000), (1000, 100, 50_000))
-        P = SNNModels.Poisson(N = N, param = PoissonParameter(rate * Hz))
+        P = SNNModels.PoissonPopulation(N = N, param = PoissonParameter(rate * Hz))
         rs = run_pop(P, nsteps, rate * Hz * dt; seed = 5)
         rd = run_dense(N, rate * Hz * dt, nsteps; seed = 6)
         D1, p1 = PS.ks_two_sample(rs.totals, rd.totals)
@@ -112,7 +112,7 @@ end
 
     @testset "Poisson, heterogeneous rates: N = $N" for (N, lo, hi, nsteps) in ((10, 1, 100, 200_000), (1000, 1, 100, 100_000), (1000, 20, 3000, 30_000))
         rates = Float32.(exp.(range(log(lo), log(hi), length = N))) .* Hz
-        P = SNNModels.Poisson(N = N, param = PoissonParameter(rates))
+        P = SNNModels.PoissonPopulation(N = N, param = PoissonParameter(rates))
         r = run_pop(P, nsteps, Float64(minimum(rates) * dt); seed = 9)
         p = Float64.(rates .* dt)
         zs = (r.totals .- nsteps .* p) ./ sqrt.(nsteps .* p .* (1 .- p))
@@ -127,7 +127,7 @@ end
 
     @testset "Poisson, heterogeneous: rates changed at runtime, all equal rates equal the homogeneous one" begin
         N, nsteps = 500, 100_000
-        P = SNNModels.Poisson(N = N, param = PoissonParameter(fill(10f0 * Hz, N)))
+        P = SNNModels.PoissonPopulation(N = N, param = PoissonParameter(fill(10f0 * Hz, N)))
         c1 = zeros(Int, N); c2 = zeros(Int, N)
         Random.seed!(8)
         for n in 1:nsteps
@@ -147,7 +147,7 @@ end
     @testset "Poisson: flags, spike list and the connections that read it" begin
         N, Npost = 200, 30
         for param in (PoissonParameter(100Hz), PoissonParameter(Float32.(range(10, 290, length = N)) .* Hz))
-            P = SNNModels.Poisson(N = N, param = param)
+            P = SNNModels.PoissonPopulation(N = N, param = param)
             Random.seed!(21)
             total = 0
             for n in 1:1000
@@ -163,7 +163,7 @@ end
             @test _KP.spike_index(P) === P.spikes && _KP.spike_index(P).fed
         end
         # a connection reads the list of the population and never scans `fire`: the input equals W * fire
-        P = SNNModels.Poisson(N = N, param = PoissonParameter(80Hz))
+        P = SNNModels.PoissonPopulation(N = N, param = PoissonParameter(80Hz))
         E = IF(N = Npost)
         Random.seed!(3)
         syn = SpikingSynapse(P, E, :ge; conn = (p = 0.3, μ = 1.0, σ = 0.0))
@@ -183,8 +183,8 @@ end
 
     @testset "Poisson: switching between the sparse and the dense regime keeps flags and list consistent" begin
         N = 300
-        P = SNNModels.Poisson(N = N, param = PoissonParameter(20Hz))
-        H = SNNModels.Poisson(N = N, param = PoissonParameter(fill(20f0 * Hz, N)))
+        P = SNNModels.PoissonPopulation(N = N, param = PoissonParameter(20Hz))
+        H = SNNModels.PoissonPopulation(N = N, param = PoissonParameter(fill(20f0 * Hz, N)))
         Random.seed!(12)
         ok = true; nsp = zeros(Int, 3)
         for n in 1:3000
@@ -215,7 +215,7 @@ end
             return length(idx)
         end
         # a connection that reads the population sees exactly the flags in either regime
-        P = SNNModels.Poisson(N = N, param = PoissonParameter(10Hz))
+        P = SNNModels.PoissonPopulation(N = N, param = PoissonParameter(10Hz))
         E = IF(N = 20)
         Random.seed!(5)
         syn = SpikingSynapse(P, E, :ge; conn = (p = 0.4, μ = 1.0, σ = 0.0))
@@ -236,7 +236,7 @@ end
         end
         @test nspk[:dense] > 0 && nspk[:sparse] > 0
         # heterogeneous: the regime follows the largest rate of the population, also when it changes at runtime
-        H = SNNModels.Poisson(N = N, param = PoissonParameter(fill(5f0 * Hz, N)))
+        H = SNNModels.PoissonPopulation(N = N, param = PoissonParameter(fill(5f0 * Hz, N)))
         Random.seed!(6)
         for n in 1:1200
             H.param.rate[7] = (5Hz, 5Hz, 400Hz, 5Hz)[1 + (n - 1) ÷ 300]      # one fast neuron switches the whole population
@@ -268,25 +268,25 @@ end
     end
 
     @testset "Poisson: zero rate, saturated rate, N = 0 and 1" begin
-        P = SNNModels.Poisson(N = 50, param = PoissonParameter(0f0))
+        P = SNNModels.PoissonPopulation(N = 50, param = PoissonParameter(0f0))
         for _ in 1:100; SNNModels.integrate!(P, P.param, dt); end
         @test !any(P.fire) && P.spikes.n == 0
-        P = SNNModels.Poisson(N = 50, param = PoissonParameter(20_000f0))     # rate * dt = 2 >= 1
+        P = SNNModels.PoissonPopulation(N = 50, param = PoissonParameter(20_000f0))     # rate * dt = 2 >= 1
         SNNModels.integrate!(P, P.param, dt)
         @test all(P.fire) && !P.spikes.fed && _KP.spike_list!(P.spikes, P.fire) == 1:50      # dense regime: the connections scan the flags
         P.param = PoissonParameter(0f0)
         SNNModels.integrate!(P, P.param, dt)
         @test !any(P.fire) && P.spikes.n == 0 && P.spikes.fed                  # back to the sparse regime: all flags cleared
-        P0 = SNNModels.Poisson(N = 0, param = PoissonParameter(10Hz))
+        P0 = SNNModels.PoissonPopulation(N = 0, param = PoissonParameter(10Hz))
         SNNModels.integrate!(P0, P0.param, dt)
         @test P0.spikes.n == 0
-        H = SNNModels.Poisson(N = 40, param = PoissonParameter(fill(0f0, 40)))
+        H = SNNModels.PoissonPopulation(N = 40, param = PoissonParameter(fill(0f0, 40)))
         SNNModels.integrate!(H, H.param, dt)
         @test !any(H.fire)
-        H = SNNModels.Poisson(N = 40, param = PoissonParameter(Float32.(vcat(zeros(20), fill(30_000, 20)))))
+        H = SNNModels.PoissonPopulation(N = 40, param = PoissonParameter(Float32.(vcat(zeros(20), fill(30_000, 20)))))
         SNNModels.integrate!(H, H.param, dt)
         @test H.fire == vcat(falses(20), trues(20))
-        Hs = SNNModels.Poisson(N = 40, param = PoissonParameter(fill(10f0, 5)))
+        Hs = SNNModels.PoissonPopulation(N = 40, param = PoissonParameter(fill(10f0, 5)))
         @test_throws DimensionMismatch SNNModels.integrate!(Hs, Hs.param, dt)
     end
 
@@ -445,7 +445,7 @@ end
         # record the spike count of E with an explicit loop so that the test does not depend on the recorder layout
         function net_spikes(seed)
             Random.seed!(seed)
-            P = SNNModels.Poisson(N = 100, param = PoissonParameter(40Hz))
+            P = SNNModels.PoissonPopulation(N = 100, param = PoissonParameter(40Hz))
             Q = InhomogeneousPoisson(N = 50, param = InhomogeneousPoissonParam(r0 = 30Hz, β = 2.0f0))
             E = IF(N = 40)
             s1 = SpikingSynapse(P, E, :ge; conn = (p = 0.2, μ = 30.0))

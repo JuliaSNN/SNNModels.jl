@@ -15,6 +15,9 @@ const _IO_DATA = joinpath(@__DIR__, "..", "data", "glif")
     @test E.param isa GLIFParameter
     @test E.synvars.coefs isa SNNModels.AlphaConstCoefs
     @test !hasproperty(r, Symbol(SNNModels.FORMAT_KEY))
+    # the file stores its spike source under the former type name `SNNModels.Poisson`: it loads as `PoissonPopulation`
+    @test r.model.pop.P isa PoissonPopulation
+    @test r.model.pop.P.N == 30
     @test glif_fixture_continuation(r.model) == readlines(joinpath(_IO_DATA, "model_v240_continuation.txt"))
 end
 

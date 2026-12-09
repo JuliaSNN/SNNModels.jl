@@ -20,7 +20,7 @@ Summary statistics of the asynchronous-irregular state of the population `model.
 ```julia
 using SpikingNeuralNetworks
 @load_units
-Exc = SNN.Poisson(N = 20, param = SNN.PoissonParameter(10Hz))
+Exc = SNN.PoissonPopulation(N = 20, param = SNN.PoissonParameter(10Hz))
 SNN.monitor!(Exc, [:fire])
 model = SNN.compose(; Exc, silent = true)
 sim!(model, 2s)

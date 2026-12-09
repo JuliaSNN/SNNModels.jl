@@ -29,7 +29,7 @@ integrate!(p::AbstractPopulation, param::AbstractPopulationParameter, dt::Abstra
 
 # populations that have a Float64 model (`VFT = Vector{Float64}`); the error messages list them
 const _FLOAT64_POPULATIONS = "Identity, IF, AdEx, GLIF, ExtendedIF, HH, IZ, MorrisLecar, Rate, WilsonCowan, SigmoidRate, Tripod, BallAndStick, Multipod, " *
-                             "Poisson, VariablePoisson, InhomogeneousPoisson"
+                             "PoissonPopulation, VariablePoisson, InhomogeneousPoisson"
 
 # Copy of a parametric parameter struct with its floating-point fields and type parameters converted to `T` (the methods of
 # `convert_precision` for synapse models and spike parameters); `x` itself when it is already `T` or has no float type parameter.
@@ -194,7 +194,7 @@ Construct the population type that corresponds to the parameter object `param`.
 Methods exist for `IFParameter` (returns `IF`; requires `synapse`, `spike` and `N`),
 `GLIFParameter` (returns `GLIF`; requires `N`, `synapse = AlphaCurrentSynapse()`),
 `AdExParameter` (returns `AdEx`; requires `synapse` and `N`, `spike = PostSpike()`),
-`PoissonParameter` subtypes (returns `Poisson`), `InhomogeneousPoissonParam`
+`PoissonParameter` subtypes (returns `PoissonPopulation`), `InhomogeneousPoissonParam`
 (returns `InhomogeneousPoisson`), `IdentityParam` (returns `Identity`) and `HetRecParameter`
 (returns `HetRec`); the multicompartment models add their own methods. Remaining keyword
 arguments are forwarded to the population constructor.

@@ -43,7 +43,7 @@ argument of `SpikingSynapse`: targets `:s` and `:d`.
 using SpikingNeuralNetworks
 SNN.@load_units
 B = SNN.BallAndStick(N = 10)
-E = SNN.Poisson(N = 50, param = SNN.PoissonParameter(20Hz))
+E = SNN.PoissonPopulation(N = 50, param = SNN.PoissonParameter(20Hz))
 syn = SNN.SpikingSynapse(E, B, :glu, :d; conn = (p = 0.2, μ = 2.0))
 model = SNN.compose(; E, B, syn)
 SNN.sim!(; model, duration = 200ms)

@@ -21,7 +21,7 @@ the entry `:sym` (name of the target, e.g. `:glu` or `"glu_d1"`) used by `print_
 ```julia
 using SpikingNeuralNetworks
 SNN.@load_units
-E = SNN.Poisson(N = 10, param = SNN.PoissonParameter(10Hz))
+E = SNN.PoissonPopulation(N = 10, param = SNN.PoissonParameter(10Hz))
 T = SNN.Tripod(N = 5)
 syn = SNN.SpikingSynapse(E, T, :glu, :d1; conn = (p = 0.5, μ = 1.0))
 syn.targets[:sym]   # "glu_d1"
