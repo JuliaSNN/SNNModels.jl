@@ -457,8 +457,7 @@ end
 
 The `populations` method (a population, a vector or a `NamedTuple` of populations) returns
 the histogram of all spike times over the bin edges `interval` and the left bin edges
-`interval[1:end-1]`. (Up to SNNModels 1.8.4 it failed with an `UndefVarError`: a local variable
-shadowed the function `spiketimes`.)
+`interval[1:end-1]`.
 """
 function average_firing_rate(
     spiketimes::Spiketimes;
@@ -487,9 +486,6 @@ binned with `bin_width` on the common interval `0:bin_width:(t_last + max_lag)`,
 autocorrelogram if `spike_times2` is empty (with the zero-lag bin set to 0), for lags up to
 `max_lag` ms. `corr[k]` counts the pairs with `t2 - t1` in the lag bin `lags[k]`. With
 `shift_predictor = true` the second train is shifted by 1000 ms.
-
-(Up to SNNModels 1.8.4 the function always threw: `bin_spiketimes` was called without the
-required `interval` and the autocorrelation branch referred to an undefined `auto_corr`.)
 """
 function compute_cross_correlogram(
     spike_times1::Vector{Float32},
@@ -538,8 +534,7 @@ Return `(lags, C)` with the covariance density
 minus its value for independent trains with rates ``\lambda_x, \lambda_y``; ``\Delta`` =
 `bin_width`).
 
-Both trains are binned on the same interval as in `compute_cross_correlogram`. (Up to
-SNNModels 1.8.4 the function always threw, see `compute_cross_correlogram`.)
+Both trains are binned on the same interval as in `compute_cross_correlogram`.
 """
 function compute_covariance_density(
     spike_times1::Vector{Float32},
@@ -927,8 +922,7 @@ Fano factor `var(counts) / mean(counts)` of the spike counts in the bins of `int
 (see `bin_spiketimes`; the bin width is `step(interval)`), 0 if undefined. The `Spiketimes` and
 population methods return one value per neuron.
 
-`interval` is a required keyword (an `AbstractRange`). (Up to SNNModels 1.8.4 it defaulted to
-`nothing`, and the population method built a tuple, both rejected by `bin_spiketimes`.)
+`interval` is a required keyword (an `AbstractRange`).
 
 # References
 Softky, W. R., & Koch, C. (1993). The highly irregular firing of cortical cells is inconsistent
@@ -971,8 +965,7 @@ for a `Spiketimes`, trains are compared lexicographically, i.e. by first spike).
 
 The methods with `pop`/`populations` sort the neurons of `pop` (each vector of
 `populations`) by the time of their first spike inside `intervals` (a vector of `[start, end]`
-pairs; neurons without such a spike come last) and return the sorted neuron indices. (Up to
-SNNModels 1.8.4 they called the undefined `spike_statistics` and threw an `UndefVarError`.)
+pairs; neurons without such a spike come last) and return the sorted neuron indices.
 """
 function st_order(spiketimes::T) where {T<:Vector{}}
     ii = sort(eachindex(1:length(spiketimes)), by = x -> spiketimes[x])

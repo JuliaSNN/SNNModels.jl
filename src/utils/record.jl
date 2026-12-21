@@ -989,12 +989,6 @@ points as samples, so it is the exact sample-time axis, also when monitoring sta
 `t = 0` or the simulated time is not a multiple of the sampling period.
 
 For `sym == :fire` it returns `firing_rate(p, τ = τ)`.
-
-!!! note "Changed after SNNModels 1.8.4"
-    Up to 1.8.4 the start and end times were those of the first and last `record!` call, not
-    of the first and last sample, so the axis was shifted or stretched by up to one sampling
-    period (e.g. `:W` sampled at 10 Hz from 2 s to 4 s: true times `2100:100:4000` ms, axis
-    `2000.125:105.26:4000`); the `τ` argument was ignored for `:fire`.
 """
 function interpolated_record(p, sym, τ = 20ms)
     if sym == :fire

@@ -140,7 +140,7 @@ function filter_edge_props(g::AbstractMetaGraph, key, value)
             end
         end
     end
-    # empty vectors when nothing matches (callers destructure the result; it was `[]` up to 1.8.4)
+    # empty vectors when nothing matches (callers destructure the result)
     return _edges, _ids
 end
 
@@ -152,7 +152,6 @@ end
 
 
 # Vertex whose :key is `id`, otherwise the first edge whose :key contains `id`.
-# (Up to 1.8.4 this referred to an undefined `e` and to `insothing`.)
 function find_key_graph(g::AbstractMetaGraph, id)
     v = filter_first_vertex(g, (g, v) -> has_prop(g, v, :key) && get_prop(g, v, :key) == id)
     isnothing(v) || return v
