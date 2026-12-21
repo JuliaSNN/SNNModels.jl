@@ -14,8 +14,13 @@
 # Each pattern is tested on a property of the book's description, with the tolerance given in the
 # comment of the assertion. Tolerances are about 2x the margin between the value observed with
 # SNNModels 2.x and the threshold, so a change of the integrator will flag a regression but not
-# float noise. The two patterns that this library does not reproduce with the table values
-# ("irregular", "transient") are marked `@test_broken`, see the notes at their testsets.
+# float noise. Two patterns are NOT reproduced with the exact values of Table 6.1 and are tested
+# with values that differ from the book, see the notes at their testsets:
+#   - "transient": the table row gives the pattern for a step of 52 to 56 pA, not 65 pA;
+#   - "irregular": the table row gives periodic bursts; irregular (chaotic) firing is found for
+#     u_r = -47.5 mV instead of -46 mV (and for a few other values near it).
+# The search that found these values is `docs/src/tutorials/adex_parameter_space.jl` of
+# SpikingNeuralNetworks.jl.
 #
 # Also answers SpikingNeuralNetworks.jl issue #26 (behavioural test for AdEx).
 
@@ -30,8 +35,8 @@ const T_ON = 20.0       # ms, current switched on
 const T_OFF = 520.0     # ms, current switched off
 const T_RUN = 600.0     # ms, duration of the run
 
-# Spike times (ms) of one AdEx neuron driven by a current step `I` (pA) between T_ON and T_OFF.
-function adex_step_response(; τm, a, τw, b, Vr, I)
+# Spike times (ms) of one AdEx neuron driven by a current step `I` (pA) between T_ON and `t_off`.
+function adex_step_response(; τm, a, τw, b, Vr, I, t_off = T_OFF, duration = T_RUN)
     param = AdExParameter(
         R = 0.5GΩ, Vt = -50mV, ΔT = 2mV, El = -70mV,
         τm = τm * ms, Vr = Vr * mV, a = a * nS, b = b * pA, τw = τw * ms,
@@ -42,8 +47,8 @@ function adex_step_response(; τm, a, τw, b, Vr, I)
     model = compose(; E, silent = true)
 
     # `t` is the time since the start of this run; the run starts at model time 0
-    step_current!(; P, C, S, t, dt, start_time) = (E.I .= (T_ON <= start_time + t < T_OFF) ? I * pA : 0pA)
-    sim!(; model, duration = T_RUN * ms, perturbation! = step_current!)
+    step_current!(; P, C, S, t, dt, start_time) = (E.I .= (T_ON <= start_time + t < t_off) ? I * pA : 0pA)
+    sim!(; model, duration = duration * ms, perturbation! = step_current!)
     return Float64.(spiketimes(E)[1])
 end
 
@@ -53,13 +58,23 @@ const PATTERNS = (
     adapting = (τm = 20.0, a = 0.0, τw = 100.0, b = 5.0, Vr = -55.0, I = 65.0),
     initial_burst = (τm = 5.0, a = 0.5, τw = 100.0, b = 7.0, Vr = -51.0, I = 65.0),
     bursting = (τm = 5.0, a = -0.5, τw = 100.0, b = 7.0, Vr = -46.0, I = 65.0),
-    irregular = (τm = 9.9, a = -0.5, τw = 100.0, b = 7.0, Vr = -46.0, I = 65.0),
-    transient = (τm = 10.0, a = 1.0, τw = 100.0, b = 10.0, Vr = -60.0, I = 65.0),
+    # the table row (u_r = -46 mV) gives periodic bursts of 5 spikes: kept as a reference for the irregular test
+    irregular_table_row = (τm = 9.9, a = -0.5, τw = 100.0, b = 7.0, Vr = -46.0, I = 65.0),
+    # Table 6.1 row with 54 pA instead of 65 pA: with 65 pA this row fires at 12 Hz until the end of the step
+    transient = (τm = 10.0, a = 1.0, τw = 100.0, b = 10.0, Vr = -60.0, I = 54.0),
+    # a = 1.7 nS instead of 1.0 nS, with the 65 pA of the table
+    transient_65pA = (τm = 10.0, a = 1.7, τw = 100.0, b = 10.0, Vr = -60.0, I = 65.0),
     delayed = (τm = 5.0, a = -1.0, τw = 100.0, b = 10.0, Vr = -60.0, I = 25.0),
 )
 
+const BOOK_TRANSIENT_ROW = (τm = 10.0, a = 1.0, τw = 100.0, b = 10.0, Vr = -60.0, I = 65.0)
+
 # Run once per pattern (about 0.1 s each) and keep the spike times.
 spikes = Dict(name => adex_step_response(; p...) for (name, p) in pairs(PATTERNS))
+
+# Irregular firing needs a long step (3 s) to judge the ISI statistics, and u_r = -47.5 mV (the book: -46 mV).
+const IRREGULAR_PARAM = (τm = 9.9, a = -0.5, τw = 100.0, b = 7.0, Vr = -47.5, I = 65.0)
+irregular_times = adex_step_response(; IRREGULAR_PARAM..., t_off = 3020.0, duration = 3100.0)
 
 # Sizes (spike counts) of the bursts: spike trains split at every ISI longer than `gap` ms.
 function burst_sizes(times, gap)
@@ -142,25 +157,46 @@ end
         @test length(t) >= 3                       # then regular firing (observed 4 spikes, ISI about 116 ms)
     end
 
-    # Not reproduced: with the Table 6.1 values this library gives regular bursts of 5 spikes
-    # (ISIs 2.1, 2.5, 3.0, 4.4, 68.9 ms repeated), for dt = 0.125, 0.05 and 0.0125 ms. The book
-    # says the irregular pattern exists only in a small region of parameter space; the table
-    # values are rounded (tau_m = 9.9 ms) and the trajectory is sensitive to the integrator.
-    @testset "irregular: aperiodic ISIs (not reproduced, see comment)" begin
-        isi = diff(spikes[:irregular])
-        # the last 15 ISIs repeat with period 5 within 2%: observed periodic; the book's pattern is not
-        periodic = all(abs(isi[k] - isi[k-5]) < 0.02 * isi[k-5] for k in (length(isi)-9):length(isi))
-        @test_broken !periodic
+    # Table 6.1 gives periodic bursts of 5 spikes (ISIs 2.1, 2.5, 3.0, 4.4, 68.9 ms repeated, for dt = 0.125,
+    # 0.05 and 0.0125 ms). The book says that the irregular pattern occupies a small patchy region
+    # inside the bursting region: with the other values of the row (tau_m = 9.9 ms, 65 pA) it is found
+    # for u_r = -47.5 mV and -47.0 mV, and not for -46 mV (the table) or -47.25 mV, -46.75 mV (periodic).
+    # u_r = -47.5 mV is irregular for Float32 and Float64, dt = 0.125 to 0.005 ms, over 20 s; -47.0 mV
+    # only for some of the integrators, so the first is used. Irregular here = more than 40 spikes,
+    # CV > 0.3 and no cycle of the ISI sequence (largest autocorrelation at lags 1 to 30 below 0.8).
+    @testset "irregular: aperiodic ISIs (u_r = -47.5 mV instead of -46 mV)" begin
+        function isi_measures(times)
+            isi = diff(filter(>(T_ON + 500), times))       # skip the first 500 ms of the step
+            centred = isi .- mean(isi)
+            acf(l) = sum(centred[1:(end-l)] .* centred[(1+l):end]) / sum(abs2, centred)
+            return (n = length(isi) + 1, cv = std(isi) / mean(isi), acmax = maximum(acf.(1:30)),
+                    ndistinct = length(unique(round.(isi, digits = 3))))
+        end
+
+        m = isi_measures(irregular_times)
+        @test m.n >= 100                           # observed 155 spikes after 500 ms
+        @test m.cv > 0.45                          # observed 0.57 (the threshold of "irregular" is 0.3)
+        @test m.acmax < 0.6                        # observed 0.22: no cycle (a periodic train gives above 0.95)
+        @test m.ndistinct > 50                     # observed 93 different ISIs (the table row has 6)
+
+        # the table row (u_r = -46 mV, 500 ms step) for comparison: the last 10 ISIs repeat with period 5 within 2%
+        isi = diff(spikes[:irregular_table_row])
+        @test all(abs(isi[k] - isi[k-5]) < 0.02 * isi[k-5] for k in (length(isi)-9):length(isi))
     end
 
-    # Not reproduced: with 65 pA the book (Fig. 6.9A) shows a few spikes and then silence for
-    # the strong step. Here the neuron fires at about 12 Hz until the end of the step (3 fast
-    # spikes, then ISI 83 ms), and for 40 pA or less it does not fire at all.
-    @testset "transient: spikes stop during the step (not reproduced, see comment)" begin
-        t = spikes[:transient]
-        @test t[1] < T_ON + 30                     # it starts firing at once (observed 13.5 ms)
-        @test_broken isempty(filter(>(T_ON + 300), t))
+    # Table 6.1 gives 65 pA for Fig. 6.9A, but with this library the row (a = 1.0 nS) fires at 12 Hz until
+    # the end of a 65 pA step. It is transient (2 spikes, then silence) for steps of 52 to 56 pA, for
+    # Float32 and Float64 and dt = 0.125 to 0.005 ms; for 40 pA or less it does not fire, for 57 pA or more
+    # it fires until the end of the step. With a = 1.7 nS (other values of the row unchanged) the 65 pA
+    # step gives 3 spikes and then silence (the window is 56.5 to 70 pA).
+    @testset "transient: spikes stop during the step (54 pA, or a = 1.7 nS with 65 pA)" begin
+        for name in (:transient, :transient_65pA)
+            t = spikes[name]
+            @test count(<=(T_ON + 100), t) >= 2                 # at least 2 spikes in the first 100 ms (observed 2 and 3)
+            @test isempty(filter(>(T_ON + 200), t))             # none in the last 300 ms of the 500 ms step
+            @test length(t) <= 5                                # a few resets only
+        end
+        # with the table current and a = 1.0 nS the neuron keeps firing: the deviation from the book is the current
+        @test_broken isempty(filter(>(T_ON + 200), adex_step_response(; BOOK_TRANSIENT_ROW...)))
     end
 end
-
-true
