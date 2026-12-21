@@ -126,6 +126,10 @@ Nothing is added when ``\nu(t)\,\Delta t \le 0`` or when `param.active[1] == fal
 The counts are sampled sparsely, at a cost proportional to the number of input spikes (see
 [`stimulate!`](@ref)). Neurons written are logged in `inbox` (see `attach_driver!`).
 
+# Integration
+At every step the rate is read at the current time and the counts are drawn exactly from the Poisson distribution of mean
+``\nu(t)\,dt`` (no Bernoulli approximation), independently for each neuron.
+
 # Constructor arguments
 - `post`: target population.
 - `sym::Symbol`: target variable, resolved by `synaptic_target` of the population type

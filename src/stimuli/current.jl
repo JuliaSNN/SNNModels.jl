@@ -84,7 +84,7 @@ The stimulus writes (does not add to) the target vector, so two current stimuli 
 same field and neurons overwrite each other. Neurons that are not in `neurons` are never
 modified. The current keeps its last value after the stimulus stops being called.
 
-Since SNNModels 1.8.4 a subset of neurons is handled correctly: the per-step random
+A subset of neurons is handled: the per-step random
 numbers are indexed by position in `neurons`, while `I`, `I_base` and `α` are indexed by
 neuron id.
 

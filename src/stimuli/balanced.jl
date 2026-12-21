@@ -60,13 +60,6 @@ inhibitory target variables (`target` is the compartment for multicompartment mo
 `param` may also be a number, the baseline rate `r0` (library units, e.g. `2kHz`), used with
 the other defaults of `BalancedParameter`.
 
-!!! note "Changed after SNNModels 1.8.4"
-    Up to 1.8.4: the default `same_input = false` threw `UndefVarError: randcache`;
-    `same_input = true` added all excitatory draws to neuron 1; the per-neuron branch added `N`
-    Poisson draws per step to each neuron (rate multiplied by `N`); `Stimulus(param, post, sym)`
-    used `sym` as both the excitatory and the inhibitory target; a numeric `param` referred to
-    the undefined `BSParam`.
-
 # Fields
 - `id::String`; `param::BalancedParameter`; `name::String = "Balanced"`
 - `N::Int32`: number of target neurons (`post.N`).

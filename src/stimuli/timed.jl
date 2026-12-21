@@ -282,8 +282,7 @@ end
     next_neuron(p::SpikeTimeStimulus)
 
 Return the input neuron of the next pending spike, `param.neurons[next_index]`; return `[]`
-once all spikes have been delivered (`next_index == -1`). (Up to SNNModels 1.8.4 it returned
-`[]` while the last spike was still pending and threw a `BoundsError` after the last spike.)
+once all spikes have been delivered (`next_index == -1`).
 """
 function next_neuron(p::SpikeTimeStimulus)
     @unpack next_spike, next_index, param = p
@@ -356,8 +355,7 @@ Replace the spike list of a [`SpikeTimeStimulus`](@ref) with `spikes` and rewind
 `spikes` must have fields `spiketimes` and `neurons` (e.g. a `SpikeTimeStimulusParameter`).
 The new times are `spikes.spiketimes .+ start_time`, sorted by time (with their neurons).
 `stim.next_index` is set to 1 and `stim.next_spike` to the first new spike time (an empty list
-marks the stimulus as exhausted). (Up to SNNModels 1.8.4 the spikes were not sorted and an
-empty list raised a `BoundsError`.) The input-neuron count `stim.N` and the weight matrix are
+marks the stimulus as exhausted). The input-neuron count `stim.N` and the weight matrix are
 not changed, so the new neuron indices must be `<= stim.N`. Returns `stim`.
 
 # Example
