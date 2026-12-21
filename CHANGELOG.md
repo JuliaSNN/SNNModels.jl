@@ -1,5 +1,33 @@
 # SNNModels changelog
 
+## Unreleased
+
+### Documentation
+
+- Version-history and bug notes were removed from the docstrings in `src/` (issue #84); the docstrings describe the current behaviour only. The notes below were not recorded elsewhere in this changelog (the 2.1.0 to 2.2.0 notes, the soma clamp, the GABA defaults, the `PostSpike` defaults, the dendrite length bound, the dendrite presets, the receptor peak, `IZ`, `HH` and `Wmax` are already in their release sections; the 1.8.2 to 1.8.4 notes on `iSTDPRate`, `STDPGerstner`, `sparse_matrix` and the `CurrentStimulus` subset are in `README.md`). They describe the behaviour of 1.9.0 against 1.8.4, unless stated.
+- `Tripod` and `TripodPaper` cite the published article (J. Physiol. 601:3265, doi:10.1113/JP283399) next to the preprint; the dendritic and somatic AMPA parameters cite Duarte and Morrison (2019, PLoS Comput. Biol. 15:e1006781) next to the 2017 preprint; `AggregateScaling` and `SynapseNormalization` cite the synaptic-scaling papers of Turrigiano; DOIs were added to the references of `AdEx`, `IZ`, `HH`, `MorrisLecar`, `WilsonCowan`, the short-term plasticity rules (`STP.jl`) and `STDPSymmetric`/`STDPAntiSymmetric`.
+- `AdExParameter.ΔT`: a negative value removes the exponential term in `AdEx` only; `Tripod`, `BallAndStick` and `Multipod` always evaluate it, so `ΔT` must be positive there (documentation of the existing behaviour, no code change).
+
+### History moved out of the docstrings
+
+- Analysis: `average_firing_rate` on populations failed with an `UndefVarError`; `compute_cross_correlogram` and `compute_covariance_density` always threw; `FanoFactor` took `interval = nothing` by default and the population method built a tuple, both rejected (`interval` is now a required keyword); `st_order` on populations called an undefined function.
+- Parameter types without an `Abstract*Parameter` supertype made `sim!`/`train!` fail with a `MethodError`: `IZParameter`, `MorrisLecarParameter`, `FLSynapseParameter`, `FLSparseSynapseParameter`, `PINningSynapse` and `PINningSparseSynapse` parameters. `IZ` and `MorrisLecar` also lacked the no-op `update_traces!`/`plasticity!` methods.
+- `FLSparseSynapse`: the constructor always failed (`2rand(post.N) - 1`) and `forward!`/`plasticity!` used `colptr` without unpacking it.
+- `IF`, `AdEx`: a single membrane value (e.g. `C` alone) was combined with the defaults, it is now an error; after construction the four membrane fields were independent (setting `τm` had no effect on `Tripod` and `BallAndStick`), they are now kept consistent.
+- Short-term plasticity (Mongillo formulation): the spike was transmitted with the efficacy before the jump (``u^-``) and the depletion used ``u^+``; both use ``u^+`` now (RESULTS CHANGE: higher efficacy, e.g. 0.51 instead of 0.30 for the first spike with `U = 0.3`).
+- `iSTDPPotential`: the postsynaptic potential trace started at 0 mV and potentiated inhibition during the first `τy` of every run; it starts at the postsynaptic potential.
+- `AggregateScaling`: `y` and `W^T` were updated without `dt`, `y` counted spikes instead of a rate, `W^T` evolved under `sim!`, the rescaling gave a summed weight `W^T + (n - 1) Wmin`, the `N` field was 0 and the positional form had `Wmin = 0.05` (RESULTS CHANGE).
+- `AdditiveNorm`: the offset was `(W0 - W1)/W1`, so the sum was not restored; `τ < dt/2` divided by zero; the constructor without `param` failed (RESULTS CHANGE).
+- `RandomTurnover`: `train!` raised a `MethodError` (no `plasticity!` method) and `threshold` was unused; `synaptic_turnover!` had a one-argument default `p_new`, could draw negative weights and raised an error when fewer free targets than rewired synapses existed.
+- `BalancedStimulus`: `same_input = false` threw `UndefVarError: randcache`; `same_input = true` added all draws to neuron 1; the per-neuron branch multiplied the rate by `N`; `Stimulus(param, post, sym)` used `sym` for both excitation and inhibition; a numeric `param` referred to an undefined type.
+- `Confavreux2025Synapse`: the input was multiplied by `dt`, so a spike of weight `w` incremented the conductance by `w dt` (RESULTS CHANGE, factor 1/dt).
+- Stimuli: `PoissonLayer` ignored `active` and its positional form required `N`; `next_neuron(::SpikeTimeStimulus)` returned `[]` while the last spike was pending and threw after it; `update_spikes!` did not sort the spikes and failed on an empty list; `StimulusGroup` accepted only Poisson parameters and took the compartment as a keyword; `neurons(::StimulusGroup)` returned a vector of vectors; `set_variable!` with a scalar on a Poisson parameter threw a broadcast error (the parameters were immutable).
+- `interpolated_record`: the time axis spanned the first to the last `record!` call instead of the first to the last sample, and `τ` was ignored for `:fire`.
+- IO: `load_or_run` saved under `savename(name, info)` and never found the file; `data2model` looked for a file that `SNNsave` does not write; `write_config` skipped only `models`, not `study`; the default filter of `read_folder` missed the files of `SNNsave`; `@update` and `@update!` with a single assignment threw an `UndefVarError`.
+- `connect!` and `update_sparse_matrix!` did not resize `ρ` and the delays; `set_plasticity!`/`has_plasticity` raised a `FieldError` for `SpikingSynapse`.
+- Spatial utilities: `periodic_distance` with a vector `grid_size` returned the L1 distance instead of the Euclidean one (RESULTS CHANGE); the spatial connectivity excluded `i == j` also when `pre != post`; `spatial_activity` dropped the last column of each time window.
+- Graph utilities: the edge filter returned `[]` instead of empty vectors when nothing matched; `find_key_graph` referred to undefined names.
+
 ## 2.6.0 - 2026-12-08
 
 The Poisson spike-source population is renamed `PoissonPopulation`. The exported name `Poisson` clashed with `Distributions.Poisson`: after `using Distributions, SpikingNeuralNetworks` the bare name was ambiguous. No numerical change.
