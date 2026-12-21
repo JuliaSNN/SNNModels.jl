@@ -34,7 +34,10 @@ and every neuron draws its own Poisson count at that rate. Note the rule ``R(x)`
 - `same_input::Bool = false`: use a single excitatory rate process shared by all neurons
   instead of one per neuron.
 
-Reference not given in the code.
+# References
+Quaresima, A., Fitz, H., Hagoort, P. & Duarte, R., "Nonlinear Dendritic Integration Supports
+Up-Down States in Single Neurons", J. Neurosci. 45(26):e1701242025 (2025),
+doi:10.1523/JNEUROSCI.1701-24.2025.
 """
 BalancedParameter
 

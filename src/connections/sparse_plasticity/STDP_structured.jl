@@ -26,6 +26,13 @@ whose integral over ``Δt`` is ``A_x - A_y`` (zero with the defaults). With ``τ
 the kernel potentiates near-coincident spikes and depresses spikes farther apart. In
 addition every presynaptic spike adds `αpre` and every postsynaptic spike `αpost`.
 
+Notation of the reference (Eqs. 5 and 8): ``A_x = A_+``, ``A_y = A_-``, ``τ_x = τ_+``,
+``τ_y = τ_-``, `αpre`/`αpost` = ``α_{pre}``/``α_{post}``. The reference multiplies the update
+by a global learning rate ``A_0``; here ``A_0`` is folded into `A_x` and `A_y`. Values of the
+reference: ``τ_+ = 50`` ms, ``τ_- = 500`` ms (Table 1), ``τ_+ = 30`` ms, ``τ_- = 600`` ms
+(Table 2, conductance-based network). The reference integrates the traces exactly; here they
+decay by forward Euler.
+
 Implementation: each neuron has two traces (time constants ``τ_x`` and ``τ_y``) that jump
 by 1 at a spike:
 - presynaptic spike of j, each target i:
@@ -88,6 +95,11 @@ For one pair with ``Δt = t_{post} - t_{pre}``:
 ```
 with integral ``A_x - A_y`` (zero with the defaults); in addition every presynaptic spike adds
 `αpre` and every postsynaptic spike `αpost`.
+
+Notation of the reference (Eqs. 5 and 7): ``A_x = A_+``, ``A_y = A_-``, ``τ_x = τ_+``,
+``τ_y = τ_-``; the global learning rate ``A_0`` of the reference is folded into `A_x` and
+`A_y`. Values of the reference: ``τ_+ = τ_- = 50`` ms (Table 1), ``τ_+ = 60`` ms,
+``τ_- = 30`` ms (Table 2, with ``B \neq 0``).
 
 Implementation: a presynaptic trace ``r_{x,j}`` (``τ_x``) and a postsynaptic trace
 ``o_{y,i}`` (``τ_y``), both jumping by 1 at a spike:
