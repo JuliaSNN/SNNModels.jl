@@ -19,8 +19,6 @@ a default. More values are accepted if consistent. Changing one of them later (`
 property assignment `p.τm = x`, [`with_membrane`](@ref), `make_heterogeneous`) keeps the
 others consistent: `τm` keeps `gl` (changes `C`), `C` keeps `gl` (changes `τm`), `gl` or `R`
 keeps `C` (changes `τm`). See [`resolve_membrane`](@ref) and [`membrane_update`](@ref).
-Up to SNNModels 1.8.x the four fields were independent after construction: setting `τm` had no
-effect on Tripod and BallAndStick, and `τm` alone was combined with the default `C`, `gl`.
 
 # Fields
 - `C::FT`: membrane capacitance (pF); default 281 pF.
@@ -31,15 +29,16 @@ effect on Tripod and BallAndStick, and `τm` alone was combined with the default
 - `El::FT = -70.6mV`: leak reversal potential (mV).
 - `τm::FT`: membrane time constant (ms), `C / gl`, 7.025 ms with the defaults.
 - `R::FT`: membrane resistance (GΩ), `1nS / gl`, 0.025 GΩ with the defaults.
-- `ΔT::FT = 2mV`: slope factor of the exponential term (mV); a negative value removes the
-  exponential term.
+- `ΔT::FT = 2mV`: slope factor of the exponential term (mV). In `AdEx` a negative value removes
+  the exponential term. `Tripod`, `BallAndStick` and `Multipod` always evaluate it, so `ΔT` must be
+  positive there.
 - `τw::FT = 144ms`: adaptation time constant (ms).
 - `a::FT = 4nS`: subthreshold adaptation conductance (nS).
 - `b::FT = 80.5pA`: spike-triggered adaptation increment (pA).
 
 # References
 Brette R., Gerstner W. (2005). Adaptive exponential integrate-and-fire model as an effective
-description of neuronal activity. J. Neurophysiol. 94:3637-3642.
+description of neuronal activity. J. Neurophysiol. 94:3637-3642. doi:10.1152/jn.00686.2005.
 
 # Example
 ```julia
@@ -94,7 +93,7 @@ Forward Euler, per neuron and per step (`update_neuron!`):
    updated (so ``v`` stays at ``V_r`` and ``w``, ``θ`` are frozen);
 3. `w += dt * (a * (v - El) - w) / τw` (with the old ``v``);
 4. `v += dt * (-(v - El) + ΔT * exp((v - θ) / ΔT) - R * syn_curr - R * w + R * I) / τm`
-   (exponential term omitted if `ΔT < 0`);
+   (exponential term omitted if `ΔT < 0`, a feature of `AdEx` only);
 5. `θ += dt * (Vt - θ) / τA`;
 6. if `v >= 0mV`: `fire = true`, `v = 20mV`, `w += b`, `θ += At`,
    `tabs = round(Int, τabs / dt)`.
@@ -118,7 +117,7 @@ After a spike the neuron is therefore clamped for `round(Int, τabs / dt) - 1` s
 
 # References
 Brette R., Gerstner W. (2005). Adaptive exponential integrate-and-fire model as an effective
-description of neuronal activity. J. Neurophysiol. 94:3637-3642.
+description of neuronal activity. J. Neurophysiol. 94:3637-3642. doi:10.1152/jn.00686.2005.
 
 # Example
 ```julia

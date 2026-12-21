@@ -6,7 +6,7 @@
 Population of two-compartment neurons: an AdEx-like soma coupled to one passive dendrite
 (`d`) through an axial conductance. Same equations, spike rule and Heun integration as `Tripod`
 with a single dendrite (during the backpropagation and refractory periods the soma is clamped and the dendrite is integrated
-in full, with leak and synaptic currents; before SNNModels 2.1 it only relaxed towards the soma); the synaptic currents are
+in full, with leak and synaptic currents); the synaptic currents are
 clamped to ``\pm 1000`` pA and the external currents are `Is` (soma) and `Id` (dendrite). The dendrite diameter is
 `param.d`. Connections select the compartment with the fourth
 argument of `SpikingSynapse`: targets `:s` and `:d`.

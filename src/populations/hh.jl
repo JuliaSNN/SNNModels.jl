@@ -112,8 +112,7 @@ Forward Euler, sequential: `m`, `n`, `h` are updated first, then ``v`` with the 
 variables, then `ge`, `gi` decay. A spike is flagged (`fire[i] = true`) in the step in which
 ``v`` crosses -20 mV upwards (`v_old <= -20mV < v`), so each action potential gives exactly one
 flag. There is no reset and no refractory period. The rate functions ``\alpha_m, \beta_m, \alpha_n`` have a removable
-0/0 singularity (``u = 13, 40, 15``); its limit is used when the argument is exactly 0 (up to SNNModels 2.1.0 a neuron whose
-``v`` was exactly -50, -23 or -48 mV with the default `Vt` became `NaN`).
+0/0 singularity (``u = 13, 40, 15``); its limit is used when the argument is exactly 0.
 
 The step is stiff (``g_n/C_m = 100`` ms``^{-1}``): forward Euler needs `dt <= 0.02` ms. At `dt = 0.025` the spike peak is
 overshot by a few mV, at `dt >= 0.04` the state becomes `NaN` within the first spikes (`sim!` and `train!` default to
@@ -133,7 +132,7 @@ overshot by a few mV, at `dt >= 0.04` the state becomes `NaN` within the first s
 
 # References
 Hodgkin A. L., Huxley A. F. (1952). A quantitative description of membrane current and its
-application to conduction and excitation in nerve. J. Physiol. 117:500-544.
+application to conduction and excitation in nerve. J. Physiol. 117:500-544. doi:10.1113/jphysiol.1952.sp004764.
 The rate functions and conductance densities above have the Traub-Miles form used in the
 COBAHH benchmark of Brette et al. (2007, J. Comput. Neurosci.).
 

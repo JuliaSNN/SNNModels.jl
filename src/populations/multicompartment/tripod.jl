@@ -75,8 +75,8 @@ C_{d,k} \frac{dV_{d,k}}{dt} &= g_{m,k} (E_{L,k} - V_{d,k}) - I_{syn,d,k}
 unless `param.El_dend` is set (a number, mV; it then stays fixed whatever `adex.El`). ``E_{L,k}`` is read at construction: changing `adex.El` of an existing
 population moves the somatic leak and the adaptation coupling, not the dendritic leak (`d1.El`, `d2.El`; set those directly to change it). The exponential term is multiplied by ``g_L``, as in
 the AdEx model (Brette and Gerstner 2005) and in the code of the published Tripod model (`equations.jl` of
-`aquaresima/tripod_neuron`: `gl * (-v + Er + ΔT * exp(...))`). Eq. 1 of the bioRxiv preprint of that paper (Quaresima et al.
-2023, J. Physiol.) prints the exponential term without ``g_L``, which is not the equation the code integrates.
+`aquaresima/tripod_neuron`: `gl * (-v + Er + ΔT * exp(...))`). Eq. 1 of the preprint version of that paper (Quaresima et al.
+2023, J. Physiol. 601:3265) prints the exponential term without ``g_L``, which is not the equation the code integrates.
 
 Hyperpolarisation after a burst. The adaptation ``w_s`` is a current without reversal potential (as in the AdEx model of
 Brette and Gerstner 2005; the `AdEx` populations behave the same): each spike adds `b` and it decays with `τw`, so that after a
@@ -89,7 +89,7 @@ ms), and the undershoot is bounded by ``E_L - w_{max}/g_L``. Nothing in `Tripod`
 afterhyperpolarisation lower `b` or the input rate.
 
 Spike: when the predicted somatic potential ``V_s + dt\,\dot V_s`` reaches `Vspike`
-(population field, default ``0`` mV, was ``-10`` mV before 2.1.0; `adex.Vt` is only the resting value of ``\theta``), the
+(population field, default ``0`` mV; `adex.Vt` is only the resting value of ``\theta``), the
 neuron fires: ``V_s \leftarrow`` `AP_membrane`,
 ``w_s \leftarrow w_s + b``, ``\theta \leftarrow \theta + A_t``, and the refractory counter is set
 to `n_up + n_abs` steps, with `n_up = max(1, round(up/dt))` and `n_abs = max(1, round(τabs/dt))`.
@@ -97,9 +97,7 @@ The soma is clamped at `AP_membrane` until the counter reaches `n_abs` (back-pro
 period; the spike step itself counts as one), then at `adex.Vr` for `n_abs` steps. In both periods
 ``w_s`` is not integrated, and the dendrites are integrated in full (leak, all synaptic currents including NMDA, axial
 current, external current) with the same Heun scheme as in free integration, the soma being held at its clamp value in both
-stages; the dendrites do not move on the spike step itself. (Up to SNNModels 2.0 the dendrites only relaxed axially towards
-the clamped soma in these periods, without leak and synaptic currents, so that a somatic spike could end an NMDA plateau; see
-the changelog of 2.1.0.) ``\theta`` relaxes to `adex.Vt` at every step (forward Euler). The published Tripod code
+stages; the dendrites do not move on the spike step itself. ``\theta`` relaxes to `adex.Vt` at every step (forward Euler). The published Tripod code
 (`TripodNeuron.jl`) detects spikes differently: it fires when ``V_s \ge V_T`` on the potential at the start of the step, before
 integrating, so that `Vspike = adex.Vt` does not reproduce it (this model fires about one step earlier). The rule, the
 refractory sequence and the numerics of the published code are available as `scheme = PaperScheme()` (see `TripodPaper`).
@@ -124,7 +122,7 @@ the discrete update of the published code).
 ## Parameters
 - `param::DendNeuronParameter = TripodParameter()`: morphology (`ds`, `physiology`, diameter `d`).
 - `adex::SOMAT = AdExParameter()`: somatic parameters; uses `C`, `gl`, `El`, `ΔT`, `Vt`
-  (resting value of the threshold ``\theta``), `Vr`, `a`, `b`, `τw`.
+  (resting value of the threshold ``\theta``), `Vr`, `a`, `b`, `τw`. The exponential term is always evaluated, so `ΔT > 0`.
 - `soma_syn::SYNS = TripodSomaSynapse`, `dend_syn::SYND = TripodDendSynapse`: synapse models.
 - `spike::PST = PostSpike()`: `AP_membrane`, `up`, `τabs`, `At`, `τA`.
 - `d1::VDT`, `d2::VDT`: `Dendrite`s built with `create_dendrite(N, param.ds[k]; El = _dend_El(param, adex), FT = eltype(VFT), physiology = param.physiology, d = param.d)`, where `_dend_El(param, adex)` is `param.El_dend` if not `nothing`, else `adex.El`.
@@ -154,8 +152,8 @@ the discrete update of the published code).
   `v_pred::MFT` (`N x 3`): stage potentials of soma, d1, d2 (mV).
 
 # References
-Quaresima A. et al. (2023), "The Tripod neuron: a minimal structural reduction of the
-dendritic tree", J. Physiol. (preprint bioRxiv 10.1101/2022.09.05.506197). Receptor parameters: see `TripodSomaSynapse`
+Quaresima A., Fitz H., Duarte R., van den Broek D., Hagoort P., Petersson K. M. (2023), "The Tripod neuron: a minimal structural
+reduction of the dendritic tree", J. Physiol. 601(15):3265-3295, doi:10.1113/JP283399 (preprint bioRxiv 10.1101/2022.09.05.506197). Receptor parameters: see `TripodSomaSynapse`
 and `TripodDendSynapse`; the configuration of the published code: `TripodPaper`.
 
 # Example

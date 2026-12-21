@@ -14,8 +14,7 @@ g_{syn} = g_0 \cdot \mathrm{norm\_synapse}(\tau_r, \tau_d), \qquad
 \alpha = \frac{\tau_d - \tau_r}{\tau_d \tau_r}, \qquad
 \tau_r^{-} = 1/\tau_r, \quad \tau_d^{-} = 1/\tau_d
 ```
-so that a unit weight produces a conductance with peak exactly ``g_0`` (see `ReceptorSynapse`; releases up to 2.1 gave the peak
-``c(dt)\,g_0`` with ``c = \alpha\,dt/(1 - e^{-\alpha\,dt})``, see the CHANGELOG).
+so that a unit weight produces a conductance with peak exactly ``g_0`` (see `ReceptorSynapse`).
 
 # Fields
 - `name::String = "Receptor"`: label.
@@ -314,7 +313,7 @@ B(V) = \frac{1}{1 + \frac{[\mathrm{Mg}]}{b}\, e^{k V}}
 - `b::T = 3.36`: (mM).
 - `k::T = -0.077`: voltage sensitivity (1/mV).
 - `mg::T = 1.0`: extracellular magnesium concentration (mM).
-- `approx::Int = 256`: how the exponential ``e^{kV}`` is evaluated: `256` (default, as in every release up to 2.0),
+- `approx::Int = 256`: how the exponential ``e^{kV}`` is evaluated: `256` (default),
   `(1 + x/256)^256` (`exp256`); `64`, `(1 + x/64)^64`; `32`, `(1 + x/32)^32` with the input below `-10` mapped to
   0 (the `exp32` of the published Tripod code, `equations.jl:17-20` of `aquaresima/tripod_neuron`); `0`, the exact
   `exp`. At the resting potential the block is ``B(-70\,\mathrm{mV}) =`` 0.0160 (`256`), 0.0225 (`32`), 0.0151 (exact),

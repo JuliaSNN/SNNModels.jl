@@ -135,7 +135,7 @@ const _PAPER_CONFIGS = (
     TripodPaper(; N = 100, physiology = :human, config = :distal_proximal, d = 4um, VFT = Vector{Float32}, kwargs...) -> Tripod
 
 `Tripod` population configured as the model of the published code of Quaresima et al. (2023), "The Tripod neuron: a minimal
-structural reduction of the dendritic tree", J. Physiol. (preprint bioRxiv 10.1101/2022.09.05.506197), repository
+structural reduction of the dendritic tree", J. Physiol. 601(15):3265-3295, doi:10.1113/JP283399 (preprint bioRxiv 10.1101/2022.09.05.506197), repository
 `aquaresima/tripod_neuron` at commit 8698e1a (the paper release; `src/TripodNeuron.jl/src/model/*.jl` and
 `simulator/simulation.jl`). The parameters follow that code, not the preprint where the two differ (audit in
 `validation/tripod_audit` of the JuliaSNN publication repository). Use `dt = 0.1ms` in `sim!`/`train!`: the refractory
