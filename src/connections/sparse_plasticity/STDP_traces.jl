@@ -83,8 +83,10 @@ Unlike `STDPGerstner` the sign of the trace terms is carried by `κ`, `γ`, `α`
 separate amplitude, and `η` multiplies both. With the defaults both pairings potentiate.
 Applied only under `train!`. State: `STDPVariables`.
 
-Reference: named "Confavreux et al. 2025" in the code; the full reference is not given in the
-code.
+Reference: Confavreux B, Harrington Z, Kania M, Ramesh P, Krouglova AN, Bozelos P, Macke JH,
+Saxe AM, Goncalves PJH, Vogels TP (2025). Memory by a thousand rules: Automated discovery of
+functional multi-type plasticity rules reveals variety and degeneracy at the heart of learning.
+bioRxiv, doi:10.1101/2025.05.28.656584.
 
 # Example
 ```julia

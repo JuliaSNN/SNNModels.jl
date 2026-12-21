@@ -38,7 +38,9 @@ Forward Euler, in this order: `gAMPA += -dt gAMPA/τAMPA + glu`,
 `FT` defaults to `Float32`. State variables: `Confavreux2025SynapseVars`.
 
 # References
-The name refers to Confavreux et al. (2025); the full reference is not given in the code.
+The name refers to Confavreux et al. (2025), "Memory by a thousand rules: Automated discovery of
+functional multi-type plasticity rules reveals variety and degeneracy at the heart of learning",
+bioRxiv, doi:10.1101/2025.05.28.656584, the work whose plasticity rules are `STDPConfavreux2025`.
 
 # Example
 ```julia
