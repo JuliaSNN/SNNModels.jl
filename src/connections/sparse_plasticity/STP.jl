@@ -31,8 +31,7 @@ the facilitated ``u``).
 The spike jumps and the efficacy are computed in `update_traces!`, which `train!` calls before
 `forward!`, so the spike of step ``n`` is transmitted with the efficacy ``u^+ x`` of that step.
 `plasticity!` (after `forward!`) relaxes ``u`` and ``x`` of all neurons by one forward-Euler
-step. `sim!` never calls either. Up to SNNModels 1.8.4 the spike was transmitted with the
-efficacy of the previous step (``u^-``) while the depletion used ``u^+``.
+step. `sim!` never calls either.
 
 # Fields
 - `τD::FT = 200ms`: recovery (depression) time constant of ``x`` (ms).
@@ -41,9 +40,9 @@ efficacy of the previous step (``u^-``) while the depletion used ``u^+``.
 - `Wmax::FT = 1pF`, `Wmin::FT = 0pF`: unused by the update (kept for compatibility).
 
 # References
-Tsodyks, M. V. & Markram, H. (1997). PNAS 94, 719-723; Markram, H., Wang, Y. & Tsodyks, M.
-(1998). PNAS 95, 5323-5328; Mongillo, G., Barak, O. & Tsodyks, M. (2008). Science 319,
-1543-1546 (the formulation named in the code).
+Tsodyks, M. V. & Markram, H. (1997). PNAS 94, 719-723, doi:10.1073/pnas.94.2.719; Markram, H., Wang, Y. & Tsodyks, M.
+(1998). PNAS 95, 5323-5328, doi:10.1073/pnas.95.9.5323; Mongillo, G., Barak, O. & Tsodyks, M. (2008). Science 319,
+1543-1546, doi:10.1126/science.1150769 (the formulation named in the code).
 """
 MarkramSTPParameterTimestep
 
@@ -87,12 +86,6 @@ This is the formulation of Mongillo, Barak & Tsodyks (2008): the utilisation jum
 the same ``u^+`` sets both the transmitted efficacy and the depletion of resources. From rest
 (``u = U``, ``x = 1``) the first spike is transmitted with ``ρ = U (2 - U)``.
 
-!!! note "Changed in SNNModels 1.9.0"
-    Up to 1.8.4 the efficacy used ``u^-`` (before the jump) while the depletion used ``u^+``,
-    a mix of the Markram et al. (1998) and Mongillo et al. (2008) conventions that depressed
-    more than either. Efficacies are now higher, e.g. ``0.51`` instead of ``0.30`` for the first
-    spike with ``U = 0.3``.
-
 # Integration
 Exact solution between spikes, evaluated only at presynaptic spikes (no per-step work for
 silent neurons). The update is done in `update_traces!`, which `train!` calls *before*
@@ -107,9 +100,9 @@ value (1 for a new synapse).
 - `Wmax::FT = 1pF`, `Wmin::FT = 0pF`: unused by the update (kept for compatibility).
 
 # References
-Tsodyks, M. V. & Markram, H. (1997). PNAS 94, 719-723; Markram, H., Wang, Y. & Tsodyks, M.
-(1998). PNAS 95, 5323-5328; Mongillo, G., Barak, O. & Tsodyks, M. (2008). Science 319,
-1543-1546 (the formulation named in the code).
+Tsodyks, M. V. & Markram, H. (1997). PNAS 94, 719-723, doi:10.1073/pnas.94.2.719; Markram, H., Wang, Y. & Tsodyks, M.
+(1998). PNAS 95, 5323-5328, doi:10.1073/pnas.95.9.5323; Mongillo, G., Barak, O. & Tsodyks, M. (2008). Science 319,
+1543-1546, doi:10.1126/science.1150769 (the formulation named in the code).
 
 # Example
 ```julia

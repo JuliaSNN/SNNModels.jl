@@ -36,12 +36,7 @@ are clamped (all weights once at the first step).
 
 Plasticity runs only under `train!`; `sim!` leaves the weights untouched.
 
-!!! warning "Behaviour change in SNNModels 1.8.2"
-    Up to SNNModels 1.8 the traces were incremented by `A_pre`/`A_post` and multiplied by
-    them again, so the effective amplitudes were ``A^2`` and the sign was lost (a negative
-    `A_post` potentiated). Now the amplitude is applied once and the default `A_post` is
-    `-1e-4` (LTD). Parameter sets tuned against the old version must be rescaled: an old
-    `A = 5e-2` corresponds to a new amplitude of `2.5e-3`.
+The amplitude `A_pre`/`A_post` is applied once, with its sign; the default `A_post` is `-1e-4` (LTD).
 
 # Example
 ```julia

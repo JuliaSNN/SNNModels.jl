@@ -36,6 +36,12 @@ shown above), `τ_plus`, `τ_minus`, `τ_x`, `τ_y` (trace time constants, ms), 
 `Wmin = 0pF`, `nearest = false` (interaction of the traces). State: `STDPTripletVariables`. Event-driven with the ordering of `STDP_kernels.jl`
 (same-step pre/post spikes do not interact), applied only under `train!`.
 
+# Integration
+Per step, in this order: (1) the weights of the synapses of the neurons that fired are updated from the traces read before
+this step's spikes (presynaptic spikes first, then postsynaptic spikes); (2) the traces of the neurons that fired are
+incremented (or set to 1 if `nearest = true`); (3) all traces decay exactly by ``e^{-dt/\tau}``. The decay is applied lazily
+through a stored scale factor (see `STDPTripletVariables`).
+
 # Example
 ```julia
 using SpikingNeuralNetworks

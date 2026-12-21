@@ -48,7 +48,7 @@ to `[Wmin, Wmax]` of the touched weights (all weights once at the first step).
 
 # References
 Festa, D., Cusseddu, C. & Gjorgjieva, J., "Structured stabilization in recurrent neural
-circuits through inhibitory synaptic plasticity" (2024), as cited in the code.
+circuits through inhibitory synaptic plasticity" (2024), bioRxiv, doi:10.1101/2024.10.12.618014.
 
 # Example
 ```julia
@@ -107,7 +107,7 @@ clamp of the touched weights. Only under `train!`.
 
 # References
 Festa, D., Cusseddu, C. & Gjorgjieva, J., "Structured stabilization in recurrent neural
-circuits through inhibitory synaptic plasticity" (2024), as cited in the code.
+circuits through inhibitory synaptic plasticity" (2024), bioRxiv, doi:10.1101/2024.10.12.618014.
 """
 STDPAntiSymmetric
 

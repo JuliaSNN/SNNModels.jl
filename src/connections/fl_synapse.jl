@@ -65,9 +65,7 @@ P \leftarrow P - C\, q\, q^\top
   ``P`` is `N_post x N_post` and multiplies ``r^{pre}``, so the connection only works for
   `pre.N == post.N` (recurrent use).
 - `sim!` applies `forward!` every step; `train!` also applies the RLS `plasticity!`. Set `c.f`
-  before each step (e.g. with a stimulus or a loop of one-step `train!` calls). Up to SNNModels
-  1.8.4 `FLSynapseParameter` was not a subtype of `AbstractConnectionParameter` and
-  `sim!`/`train!` raised a `MethodError`.
+  before each step (e.g. with a stimulus or a loop of one-step `train!` calls).
 
 # References
 Sussillo D, Abbott LF (2009). Generating coherent patterns of activity from chaotic neural

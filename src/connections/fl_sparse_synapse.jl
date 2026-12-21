@@ -37,11 +37,6 @@ only on the sparsity pattern of ``W`` and initialised to ``\alpha`` on the diago
 Update: as `FLSynapse`, with ``q`` and ``P`` restricted to the stored synapses. `p` must be in
 `(0, 1]` (an `ArgumentError` is raised otherwise).
 
-!!! note "Changed after SNNModels 1.8.4"
-    Up to SNNModels 1.8.4 the constructor always failed (`2rand(post.N) - 1`), `forward!` and
-    `plasticity!` used `colptr` without unpacking it, and the parameter type was not a subtype
-    of `AbstractConnectionParameter`.
-
 # References
 Sussillo D, Abbott LF (2009). Neuron 63:544-557 (linked in the code).
 """

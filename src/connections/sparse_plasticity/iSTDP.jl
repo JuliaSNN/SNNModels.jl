@@ -46,14 +46,6 @@ a pre and a post spike in the same step do interact. The decay is lazy (see `iST
 
 Plasticity is applied only when the network is run with `train!`; `sim!` never calls it.
 
-!!! warning "Bug fixed in SNNModels 1.8.2"
-    In SNNModels 1.5.0 - 1.8.1 (and SpikingNeuralNetworks.jl from v1.0.0, commit 680a30c) the
-    potentiation applied at a postsynaptic spike used a `@turbo` loop that reassigned its loop
-    variable. LoopVectorization ignored the reassignment, so the update hit the synapses stored
-    at CSC positions `rowptr[i]:rowptr[i+1]-1` (synapses onto unrelated postsynaptic neurons)
-    instead of the incoming synapses of the spiking neuron `i`. The depression term was correct.
-    Simulations that used `iSTDPRate` with those versions must be rerun.
-
 # Example
 ```julia
 using SpikingNeuralNetworks
@@ -95,8 +87,6 @@ decreases it otherwise. Reference for the variant: not given in the code.
 ```
 with ``V_i`` the postsynaptic potential (`v_post`) and clamping to `[Wmin, Wmax]`.
 At the first `plasticity!` call the trace `tpost` is set to the postsynaptic potential.
-(Up to SNNModels 1.8.4 it started at 0 mV, so for the first few `τy` it was above `v0` whatever
-the potential, which potentiated inhibition at the start of every simulation.)
 
 Fields: `η = 0.001pA` (learning rate), `v0 = -50mV` (reference potential),
 `τy = 200ms` (trace time constant), `Wmax = 243pF`, `Wmin = 0.01pF`.
@@ -109,9 +99,7 @@ trace of `v_post`):
   `W[s] += η * tpre[j]`.
 - every weight touched is clamped to `[Wmin, Wmax]`.
 
-Plasticity is applied only under `train!`. This rule was not affected by the `iSTDPRate` bug
-fixed in SNNModels 1.8.2 (its postsynaptic loop never used `@turbo`); it now uses the same plain
-`@simd` loops.
+Plasticity is applied only under `train!`. The loops are plain `@simd` loops, as in `iSTDPRate`.
 
 See also: [Plasticity: conventions and implementation notes](https://juliasnn.github.io/SpikingNeuralNetworks.jl/dev/catalogue/plasticity_conventions/).
 """
