@@ -36,12 +36,7 @@ are clamped (all weights once at the first step).
 
 Plasticity runs only under `train!`; `sim!` leaves the weights untouched.
 
-!!! warning "Behaviour change in SNNModels 1.8.2"
-    Up to SNNModels 1.8 the traces were incremented by `A_pre`/`A_post` and multiplied by
-    them again, so the effective amplitudes were ``A^2`` and the sign was lost (a negative
-    `A_post` potentiated). Now the amplitude is applied once and the default `A_post` is
-    `-1e-4` (LTD). Parameter sets tuned against the old version must be rescaled: an old
-    `A = 5e-2` corresponds to a new amplitude of `2.5e-3`.
+The amplitude `A_pre`/`A_post` is applied once, with its sign; the default `A_post` is `-1e-4` (LTD).
 
 # Example
 ```julia
@@ -88,8 +83,10 @@ Unlike `STDPGerstner` the sign of the trace terms is carried by `κ`, `γ`, `α`
 separate amplitude, and `η` multiplies both. With the defaults both pairings potentiate.
 Applied only under `train!`. State: `STDPVariables`.
 
-Reference: named "Confavreux et al. 2025" in the code; the full reference is not given in the
-code.
+Reference: Confavreux B, Harrington Z, Kania M, Ramesh P, Krouglova AN, Bozelos P, Macke JH,
+Saxe AM, Goncalves PJH, Vogels TP (2025). Memory by a thousand rules: Automated discovery of
+functional multi-type plasticity rules reveals variety and degeneracy at the heart of learning.
+bioRxiv, doi:10.1101/2025.05.28.656584.
 
 # Example
 ```julia

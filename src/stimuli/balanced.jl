@@ -34,7 +34,10 @@ and every neuron draws its own Poisson count at that rate. Note the rule ``R(x)`
 - `same_input::Bool = false`: use a single excitatory rate process shared by all neurons
   instead of one per neuron.
 
-Reference not given in the code.
+# References
+Quaresima, A., Fitz, H., Hagoort, P. & Duarte, R., "Nonlinear Dendritic Integration Supports
+Up-Down States in Single Neurons", J. Neurosci. 45(26):e1701242025 (2025),
+doi:10.1523/JNEUROSCI.1701-24.2025.
 """
 BalancedParameter
 
@@ -59,13 +62,6 @@ inhibitory target variables (`target` is the compartment for multicompartment mo
 
 `param` may also be a number, the baseline rate `r0` (library units, e.g. `2kHz`), used with
 the other defaults of `BalancedParameter`.
-
-!!! note "Changed after SNNModels 1.8.4"
-    Up to 1.8.4: the default `same_input = false` threw `UndefVarError: randcache`;
-    `same_input = true` added all excitatory draws to neuron 1; the per-neuron branch added `N`
-    Poisson draws per step to each neuron (rate multiplied by `N`); `Stimulus(param, post, sym)`
-    used `sym` as both the excitatory and the inhibitory target; a numeric `param` referred to
-    the undefined `BSParam`.
 
 # Fields
 - `id::String`; `param::BalancedParameter`; `name::String = "Balanced"`

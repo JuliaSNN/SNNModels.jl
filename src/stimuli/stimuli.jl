@@ -59,8 +59,7 @@ Change a parameter of a stimulus at runtime.
   `rates`) is updated in place (`getfield(stim.param, var) .= value`); a scalar field of a
   mutable parameter (`PoissonFixed.rate`, `PoissonInterval.rate`, `PoissonLayer.rate`) is
   replaced (`setproperty!`); a scalar field of an immutable parameter raises an
-  `ArgumentError`. (Up to SNNModels 1.8.4 the scalar case threw a broadcast error; the
-  Poisson parameter types were immutable.)
+  `ArgumentError`.
 - Otherwise a warning is emitted and nothing changes.
 
 # Example

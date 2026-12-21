@@ -137,7 +137,7 @@ from the cable properties `physiology` (`Physiology`).
 `l` is either a length (cm, e.g. `200um`) or a tuple `(lmin, lmax)`, in which case the length
 is drawn uniformly from `lmin:1um:lmax` (independently for each of the `N` neurons in the
 first form). Lengths above `1000um` raise an error: this is a guard against a length given without its
-unit (`400` is 400 cm), not a physical limit; up to SNNModels 2.0 the bound was `500um`, which excluded the
+unit (`400` is 400 cm), not a physical limit; the bound admits the
 550 um dendrites of the Tripod paper (Fig. 3). For `l > 0` it returns
 `(gm = G_mem(Rd, d, l), gax = G_axial(Ri, d, l), C = C_mem(Cd, d, l), l, d)`; for `l <= 0` it
 returns a disconnected compartment `(gm = 1, gax = 0, C = 1, l = -1, d)`.
@@ -172,7 +172,7 @@ end
 
 create_dendrite(; l, kwargs...) = create_dendrite(l; kwargs...)
 
-# Sanity bound on a dendrite length: catches a length written without its unit (`400` is 400 cm). The bound was 500um before 2.1.0.
+# Sanity bound on a dendrite length: catches a length written without its unit (`400` is 400 cm).
 const _MAX_DENDRITE_LENGTH = 1000um
 _check_length(l) = l > _MAX_DENDRITE_LENGTH &&
     error("Dendrite length must be at most 1000um (got $(l) cm); write lengths with their unit, e.g. 400um")
@@ -246,15 +246,14 @@ distal_distal = [400um, 400um]
 """
     proximal_proximal = [150um, 150um]
 
-Tripod `ds` of the paper configuration "proximal-proximal": two dendrites of 150 um (`d1`, `d2`). Before SNNModels 2.1
-`proximal_proximal` was the random preset now named `random_proximal_proximal`.
+Tripod `ds` of the paper configuration "proximal-proximal": two dendrites of 150 um (`d1`, `d2`).
+The random preset is `random_proximal_proximal`.
 """
 proximal_proximal = [150um, 150um]
 """
     proximal_distal = [150um, 400um]
 
-Tripod `ds` with `d1` proximal (150 um) and `d2` distal (400 um). Before SNNModels 2.1 `proximal_distal` was the random
-preset now named `random_proximal_distal`. The published Tripod code names its default configuration
+Tripod `ds` with `d1` proximal (150 um) and `d2` distal (400 um). The random preset is `random_proximal_distal`. The published Tripod code names its default configuration
 `distal_proximal` (`d1` 400 um, `d2` 150 um, `H_distal_proximal`), which is `distal_proximal` here.
 """
 proximal_distal = [150um, 400um]
@@ -276,13 +275,13 @@ soma_only = [0um, 0um]
 """
     random_proximal_distal = [(150um, 400um), (150um, 400um)]
 
-Two dendrites with lengths drawn in 150-400 μm (Tripod `ds`). Named `proximal_distal` up to SNNModels 2.0.
+Two dendrites with lengths drawn in 150-400 μm (Tripod `ds`).
 """
 random_proximal_distal = [(150um, 400um), (150um, 400um)]
 """
     random_proximal_proximal = [(150um, 300um), (150um, 300um)]
 
-Two dendrites with lengths drawn in 150-300 μm (Tripod `ds`). Named `proximal_proximal` up to SNNModels 2.0.
+Two dendrites with lengths drawn in 150-300 μm (Tripod `ds`).
 """
 random_proximal_proximal = [(150um, 300um), (150um, 300um)]
 """

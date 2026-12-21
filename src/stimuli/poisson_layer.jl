@@ -23,8 +23,7 @@ of rate `rate`, i.e. a total input rate of ``K`` times `rate` with increments ``
 - `N::Int32 = 1`: number of neurons in the layer.
 - `active::Vector{Bool} = [true]`: when `false` (`set_active!`), the layer does not fire.
 
-The positional form is `PoissonLayer(rate; N = 1)`. (Up to SNNModels 1.8.4 `active` was not
-read and the positional form required `N`.)
+The positional form is `PoissonLayer(rate; N = 1)`.
 
 # Example
 ```julia

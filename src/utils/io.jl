@@ -324,8 +324,7 @@ Return `load_model(path, name, info)` if that file exists; otherwise call `f(inf
 result with `save_model` and return it.
 
 The model is saved in the folder that `load_model(path, name, info)` reads, so a second call
-loads it. (Up to SNNModels 1.8.4 `name` was replaced by `savename(name, info)` before saving,
-so the model was written to another folder and never found.)
+loads it.
 
 # Arguments
 - `f::Function`: Function to run if model doesn't exist (receives `info` as argument)
@@ -484,8 +483,7 @@ save_model
 
 Create the `:model` file (records cleared) from an existing `:data` file, using the layout of
 `SNNsave`: `SNNfolder(path, name, info)/SNNfile(:data, count, suffix)` and
-`.../SNNfile(:model, count, suffix)`. (Up to SNNModels 1.8.4 it checked
-`joinpath(path, savename(name, info, "data.jld2"))`, which `SNNsave` never writes.)
+`.../SNNfile(:model, count, suffix)`.
 
 # Arguments
 - `path`: Directory path
@@ -686,8 +684,7 @@ repository).
 - The path of the written file.
 
 # Details
-- Entries named `study` or `models` are skipped. (Up to SNNModels 1.8.4 only `models` was
-  skipped, because of operator precedence.)
+- Entries named `study` or `models` are skipped.
 """
 function write_config(path::String, info; config, name = "", commit_dir = nothing, kwargs...)
     timestamp = get_timestamp()
@@ -759,8 +756,7 @@ each match) and append their full paths to `files`.
 - `files`: Optional vector to append results to (default: creates new vector)
 - `my_filter`: Filter function `(file, type) -> Bool`; the default matches the files written by
   `SNNsave` (`SNNfile` names `"\$(type)-....jld2"`, e.g. `model-.jld2`, `data-2-trial.jld2`) and
-  the older `"...\$(type).jld2"` names. (Up to SNNModels 1.8.4 the default matched only names
-  ending in `"\$(type).jld2"`, so it missed the files of `SNNsave`.)
+  the older `"...\$(type).jld2"` names.
 - `type`: File type to match (default: :model)
 - `name`: accepted and ignored.
 

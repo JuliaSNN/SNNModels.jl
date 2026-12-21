@@ -7,8 +7,6 @@ sparse storage with `update_sparse_matrix!(c, W)`.
 
 The per-synapse arrays are kept consistent (see `update_sparse_matrix!`): existing synapses keep
 their short-term efficacy `ρ` and delay, a new synapse gets `ρ = 1` and the mean delay.
-(Up to SNNModels 1.8.4 `ρ` and the delays kept their old length, so `forward!` read out of
-bounds after a synapse was created.)
 """
 function connect!(c, j, i, μ = randn(Float32))
     W = matrix(c)
@@ -259,7 +257,7 @@ Switch / read the plasticity of a connection. For a sparse synapse with plastici
 (as `set_LTP!` and `set_STP!`), and `has_plasticity` returns whether a long-term or
 short-term rule is present and active. For other connections the `active` field of
 `param` is used if it exists; otherwise `set_plasticity!` is a no-op and `has_plasticity`
-returns `false`. (Up to SNNModels 1.8.4 both raised a `FieldError` for `SpikingSynapse`.)
+returns `false`.
 """
 function set_plasticity!(synapse::AbstractConnection, bool::Bool)
     if hasfield(typeof(synapse), :LTPVars)
@@ -338,7 +336,7 @@ w = SNN.SNNModels.sparse_matrix(100, 40; p = 0.1, μ = 2.0, σ = 0.5, rule = :Be
 size(w)   # (40, 100): Npost x Npre
 ```
 
-The dense generator of SNNModels before 1.8.2 (another random stream, same statistics) is available as
+The earlier dense generator (another random stream, same statistics) is available as
 `SNNModels.sparse_matrix_dense_legacy`.
 """
 function sparse_matrix(

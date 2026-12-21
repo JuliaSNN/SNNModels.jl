@@ -37,8 +37,7 @@ to ``\alpha`` on stored diagonal entries.
 synapse: ``P_{ij} \leftarrow P_{ij} - C q_i q_j`` and
 ``W_{ij} \leftarrow W_{ij} + C (f_i - g_i) q_j``.
 
-`p` must be in `(0, 1]` (an `ArgumentError` is raised otherwise). Up to SNNModels 1.8.4 the
-parameter type had no supertype, so `sim!`/`train!` did not dispatch on it.
+`p` must be in `(0, 1]` (an `ArgumentError` is raised otherwise).
 
 # References
 Rajan K, Harvey CD, Tank DW (2016). Neuron 90:128-142 (PubMed 26971945, linked in the code).

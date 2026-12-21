@@ -18,9 +18,6 @@ Parameters of random structural turnover: every `τ`, each synapse is moved with
 - `threshold::Float32 = 0.1`: probability that a synapse is rewired at a turnover event.
 - `μ::Float32 = 3.0`: mean of the new weights, drawn from ``\mathcal{N}(\mu, \sqrt{\mu})``
   truncated to positive values.
-
-Up to SNNModels 1.8.4 there was no `plasticity!(c::Turnover, ::RandomTurnover, dt, T)` method
-(`train!` raised a `MethodError`) and `threshold` was unused.
 """
 RandomTurnover
 
@@ -222,10 +219,9 @@ Rewire, in place, the synapses of a sparse connection `C` (e.g. `SpikingSynapse`
 - `p_values = nothing`: one value per synapse (CSC order of `C.W`); if `nothing`, drawn
   uniformly in [0, 1], so that a fraction `p_rewire` of synapses is rewired on average.
 - `p_new = (post, pre) -> 1.0`: function giving the sampling weight of each candidate new
-  postsynaptic neuron (default: uniform). (Up to SNNModels 1.8.4 the default was the
-  one-argument `x -> rand()`, which raised a `MethodError`.)
+  postsynaptic neuron (default: uniform).
 - `μ = 3.0`: new weights are drawn from ``\mathcal{N}(\mu, \sqrt{\mu})`` truncated to positive
-  values (up to 1.8.4 negative weights could be drawn).
+  values.
 
 # Procedure
 1. For every presynaptic neuron, the candidate targets are the postsynaptic neurons it does
@@ -233,7 +229,7 @@ Rewire, in place, the synapses of a sparse connection `C` (e.g. `SpikingSynapse`
 2. The synapses to rewire are selected with `p_values[s] <= p_rewire`.
 3. For each presynaptic neuron, as many new targets as rewired synapses are sampled without
    replacement (if there are fewer free targets than selected synapses, only as many
-   synapses as free targets are rewired; up to 1.8.4 this case raised an error); the
+   synapses as free targets are rewired); the
    postsynaptic index `C.I[s]` and the weight `C.W[s]` are replaced, and the short-term
    efficacy `ρ[s]` of a rewired synapse is reset to 1.
 4. `update_sparse_matrix!(C)` rebuilds `colptr`, `rowptr`, `J` and `index` and reorders the

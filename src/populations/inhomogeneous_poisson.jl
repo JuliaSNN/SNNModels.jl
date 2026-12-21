@@ -39,6 +39,13 @@ with ``\tau_{rate}`` = `rate_timescale`; ``\rho_i`` (field `r`) is initialised t
 The noise uses `randcache_β` (one uniform number per neuron and step). The spikes are sampled
 sparsely, as in `PoissonPopulation`.
 
+# Integration
+Per neuron and step: the noise is advanced with `η = (η - ξ)(1 - dt/τ) + ξ`, with ``\xi = u - 1/2``, `u` uniform in
+[0, 1]; ``\nu_i`` is evaluated from the new ``\eta_i`` and the current ``\rho_i`` and clipped at 0; ``\rho_i`` takes a forward-Euler
+step with the clipped ``\nu_i``; the spike probability is the exact ``1 - e^{-\nu_i dt}`` (not the Bernoulli
+approximation ``\nu_i dt``). The spikes are then sampled sparsely: by thinning at the largest probability of the step, or, when
+that probability is at least 3 % (`_POP_DENSE_SPIKE_P`), with one uniform draw per neuron.
+
 # Fields
 - `id`, `param`, `name = "InhomogeneousPoisson"`, `N::Int32 = 100`, `fire::Vector{Bool}`.
 - `r::VFT`: rate offsets ``\rho_i``; `noise::VFT`: ``\eta_i``. `VFT = Vector{Float64}` with

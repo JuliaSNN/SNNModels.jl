@@ -22,8 +22,7 @@ auxiliary rise variable ``h_r``. A spike of weight ``w`` arriving on the recepto
 With this choice a unit weight gives ``g_r(t) = e^{-t/\tau_d} - e^{-t/\tau_r}``, whose peak is
 ``1/\mathrm{norm\_synapse}(\tau_r, \tau_d)``; since ``g_{syn} = g_0\,\mathrm{norm\_synapse}(\tau_r,\tau_d)``
 the peak conductance of a unit weight is exactly ``g_0`` (nS), for any `dt` (the integration below is exact between spikes; the
-sampled peak on the time grid is at most slightly below ``g_0``). Before 2.2.0 the peak was ``c(dt)\,g_0`` with
-``c = \alpha\,dt / (1 - e^{-\alpha\,dt}) > 1`` (about 1.23 for AMPA at `dt = 0.125` ms); see the CHANGELOG for the migration rule. The synaptic current is
+sampled peak on the time grid is at most slightly below ``g_0``). The synaptic current is
 ```math
 I_{syn} = \sum_r g_{syn,r}\, g_r\,(V - E_{rev,r})\, B_r(V), \qquad
 B_r(V) = \begin{cases} 1 & \text{if } nmda_r = 0 \\
@@ -36,8 +35,7 @@ Exact integration of the linear system over one step, receptor by receptor (the 
 `h += α w`; `g = e_d g + K h`; `h = e_r h`, with `e_d = exp(-dt/τd)`, `e_r = exp(-dt/τr)` and
 `K = (e_d - e_r)/α` (`K = dt e_d` when `α = 0`). The coefficients are evaluated in `Float64` from `dt` at every call, outside the
 loop over neurons, and rounded to the precision of the population. A unit weight gives, at every grid point, the exact kernel
-`e^{-t/τd} - e^{-t/τr}` up to rounding. With `exact = false` (legacy, used by `PaperScheme`/`TripodPaper` and by releases up to
-2.1) the update is the exponential-Euler one, `h += α w`; `g = E(-dt/τd) (g + dt h)`; `h = E(-dt/τr) h`, where `E` is the
+`e^{-t/τd} - e^{-t/τr}` up to rounding. With `exact = false` (used by `PaperScheme`/`TripodPaper`) the update is the exponential-Euler one, `h += α w`; `g = E(-dt/τd) (g + dt h)`; `h = E(-dt/τr) h`, where `E` is the
 power-law approximation ``(1 + x/64)^{64}`` of the exponential (`exp64`), or the one selected by `decay`; its sampled kernel is
 `c(dt)` times the exact one, `c = α dt / (1 - e^{-α dt})`, so the peak conductance is `c g_0` instead of `g_0`.
 The receptor buffers are then zeroed. The current is evaluated by the dendritic and point models with
@@ -51,10 +49,10 @@ Euler-predicted potential at the second stage), for the point-neuron models the 
   ``k = -0.077`` 1/mV, ``[\mathrm{Mg}] = 1`` mM).
 - `glu_receptors::VIT = [1, 2]`: indices in `syn` driven by the `glu` input.
 - `gaba_receptors::VIT = [3, 4]`: indices in `syn` driven by the `gaba` input.
-- `decay::Int = 64`: exponential used in the conductance update: `64` (default, as in every release up to 2.0), `32`
+- `decay::Int = 64`: exponential used in the conductance update: `64` (default), `32`
   (`exp32o`, the `exp32` of the published Tripod code, which maps inputs below -10 to 0), `256`, or `0` (exact `exp`).
   Used only when `exact = false`. Not available in `MultiReceptorSynapse`.
-- `exact::Bool = true`: exact integration of the kinetics (peak conductance `g0` for any `dt`). `false` selects the legacy
+- `exact::Bool = true`: exact integration of the kinetics (peak conductance `g0` for any `dt`). `false` selects the
   exponential-Euler update (peak `c(dt) g0`), kept for `TripodPaper`; do not use it elsewhere.
 
 Type parameters: `VIT = Vector{Int}`, `ST = Vector{Receptor{Float32}}`,
@@ -143,8 +141,7 @@ auxiliary rise variable ``h_r``. A spike of weight ``w`` arriving on the recepto
 With this choice a unit weight gives ``g_r(t) = e^{-t/\tau_d} - e^{-t/\tau_r}``, whose peak is
 ``1/\mathrm{norm\_synapse}(\tau_r, \tau_d)``; since ``g_{syn} = g_0\,\mathrm{norm\_synapse}(\tau_r,\tau_d)``
 the peak conductance of a unit weight is exactly ``g_0`` (nS), for any `dt` (the integration below is exact between spikes; the
-sampled peak on the time grid is at most slightly below ``g_0``). Before 2.2.0 the peak was ``c(dt)\,g_0`` with
-``c = \alpha\,dt / (1 - e^{-\alpha\,dt}) > 1`` (about 1.23 for AMPA at `dt = 0.125` ms); see the CHANGELOG for the migration rule. The synaptic current is
+sampled peak on the time grid is at most slightly below ``g_0``). The synaptic current is
 ```math
 I_{syn} = \sum_r g_{syn,r}\, g_r\,(V - E_{rev,r})\, B_r(V), \qquad
 B_r(V) = \begin{cases} 1 & \text{if } nmda_r = 0 \\

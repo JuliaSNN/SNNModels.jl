@@ -361,7 +361,6 @@ with the listed fields replaced. `base` itself is not modified. Each assignment 
 are rebuilt through their keyword constructor.
 
 The single-assignment form `@update base a.b = v` is equivalent to a block with one line.
-(Up to SNNModels 1.8.4 it threw `UndefVarError: current_config` at macro expansion.)
 
 # Example
 ```julia
@@ -533,8 +532,7 @@ end
 
 In-place counterpart of `@update`: computes the updated configuration and rebinds the variable
 `base` to it (`base = update_with_merge(...)`). The single-assignment form
-`@update! base a.b = v` also works (up to SNNModels 1.8.4 it did not escape `base` and failed
-with an `UndefVarError`).
+`@update! base a.b = v` also works.
 
 # Example
 ```julia

@@ -219,9 +219,9 @@ For each field name passed as keyword argument, the values are drawn with
 `rand`); the other fields are filled with the value they have in `param`. The result is built
 by calling the constructor of the same parameter type with `FT = Vector{Float32}`.
 
-Only models whose `update_neuron!` indexes the parameters per neuron accept the result: in
-SNNModels 1.8.4 this is `AdEx` (method for `AdExParameter{Vector{Float32}}`). `IF` does not
-support vector-valued parameters.
+Only models whose `update_neuron!` indexes the parameters per neuron accept the result, for
+example `AdEx` (method for `AdExParameter{Vector{Float32}}`). `IF` does not support
+vector-valued parameters.
 
 # Example
 ```julia

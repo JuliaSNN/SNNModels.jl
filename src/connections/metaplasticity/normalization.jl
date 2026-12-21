@@ -78,11 +78,7 @@ At construction ``W^0_i = \sum_{s \in \text{in}(i)} W_s`` (sum over all synapses
 Neurons without inputs (``n_i = 0``), and for `MultiplicativeNorm` neurons with ``W^1_i = 0``,
 are left unchanged. The period is `max(1, round(Int, τ / dt))` steps.
 
-!!! note "Changed after SNNModels 1.8.4"
-    Up to 1.8.4 `AdditiveNorm` used the offset ``(W^0_i - W^1_i)/W^1_i``, so the sum became
-    ``W^1_i + n_i (W^0_i - W^1_i)/W^1_i`` instead of ``W^0_i``; `τ < dt/2` divided by zero, and
-    the keyword constructor without `param` failed (`MultiplicativeNorm()` has no default `τ`;
-    `param` is now a required keyword).
+The keyword `param` of the constructor is required (`MultiplicativeNorm()` has no default `τ`).
 
 The normalization runs at its position in the connection list, after the `forward!` and
 `plasticity!` of the connections listed before it.
@@ -105,7 +101,13 @@ results are bit-identical for any number of threads. Synapses with fewer than
   `records`.
 
 # References
-Reference not given in the code.
+Synaptic scaling is the biological phenomenon this normalization is related to; the equations above are those implemented here, not a formula taken from these papers.
+Turrigiano, G. G., Leslie, K. R., Desai, N. S., Rutherford, L. C., & Nelson, S. B. (1998). Activity-dependent scaling of
+quantal amplitude in neocortical neurons. Nature 391:892-896. doi:10.1038/36103.
+Turrigiano, G. G. (1999). Homeostatic plasticity in neuronal networks: the more things change, the more they stay the same.
+Trends Neurosci. 22:221-227. doi:10.1016/S0166-2236(98)01341-1.
+Turrigiano, G. G. (2008). The self-tuning neuron: synaptic scaling of excitatory synapses. Cell 135:422-435.
+doi:10.1016/j.cell.2008.10.008.
 
 See also: [Plasticity: conventions and implementation notes](https://juliasnn.github.io/SpikingNeuralNetworks.jl/dev/catalogue/plasticity_conventions/).
 """

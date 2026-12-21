@@ -118,8 +118,8 @@ abstract type PlasticityParameter end
 """
     AbstractConnectivity
 
-Abstract placeholder type for connectivity specifications. No concrete subtype is defined in
-SNNModels 1.8.4; connectivity is passed as `conn::Union{NamedTuple,AbstractMatrix}` (see
+Abstract placeholder type for connectivity specifications. No concrete subtype is defined;
+connectivity is passed as `conn::Union{NamedTuple,AbstractMatrix}` (see
 `sparse_matrix`).
 """
 abstract type AbstractConnectivity end
