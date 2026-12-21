@@ -1,9 +1,16 @@
 # SNNModels changelog
 
-## Unreleased
+## 2.6.1 - 2026-12-21
+
+Patch release: docstring and reference clean-up (issue #84) and new tests. No change of behaviour or of results.
+
+### Tests
+
+- `test/pop/adex_firing_patterns.jl`: behavioural test of the AdEx firing patterns of Gerstner et al., *Neuronal Dynamics*, Chapter 6.2 (tonic, adapting, initial burst, bursting, delayed, irregular, transient). The irregular and transient patterns need parameters that differ from the book's Table 6.1 (irregular: `u_r = -47.5 mV`; transient: a step of 52 to 56 pA for the table row); the deviations are documented in the test and in the SpikingNeuralNetworks tutorial. The book's transient row at 65 pA stays as `@test_broken`.
 
 ### Documentation
 
+- `STDPConfavreux2025` and `Confavreux2025Synapse` cite Confavreux et al. (2025, bioRxiv, doi:10.1101/2025.05.28.656584); `BalancedParameter` cites Quaresima et al. (2025, J. Neurosci. 45(26):e1701242025); `STDPSymmetric` and `STDPAntiSymmetric` document the notation of Festa et al. against the code.
 - Version-history and bug notes were removed from the docstrings in `src/` (issue #84); the docstrings describe the current behaviour only. The notes below were not recorded elsewhere in this changelog (the 2.1.0 to 2.2.0 notes, the soma clamp, the GABA defaults, the `PostSpike` defaults, the dendrite length bound, the dendrite presets, the receptor peak, `IZ`, `HH` and `Wmax` are already in their release sections; the 1.8.2 to 1.8.4 notes on `iSTDPRate`, `STDPGerstner`, `sparse_matrix` and the `CurrentStimulus` subset are in `README.md`). They describe the behaviour of 1.9.0 against 1.8.4, unless stated.
 - `Tripod` and `TripodPaper` cite the published article (J. Physiol. 601:3265, doi:10.1113/JP283399) next to the preprint; the dendritic and somatic AMPA parameters cite Duarte and Morrison (2019, PLoS Comput. Biol. 15:e1006781) next to the 2017 preprint; `AggregateScaling` and `SynapseNormalization` cite the synaptic-scaling papers of Turrigiano; DOIs were added to the references of `AdEx`, `IZ`, `HH`, `MorrisLecar`, `WilsonCowan`, the short-term plasticity rules (`STP.jl`) and `STDPSymmetric`/`STDPAntiSymmetric`.
 - `AdExParameter.ΔT`: a negative value removes the exponential term in `AdEx` only; `Tripod`, `BallAndStick` and `Multipod` always evaluate it, so `ΔT` must be positive there (documentation of the existing behaviour, no code change).
