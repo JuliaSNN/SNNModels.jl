@@ -8,7 +8,8 @@ Those files hold `GLIFParameter{FT,Vector{FT}}`, `AlphaCurrentSynapse{Vector{FT}
 The current types carry other type parameters (one per parameter field, the coefficient store of
 the step), so JLD2 cannot instantiate the stored ones and would return placeholders. `upgrade_typemap` is a JLD2 function typemap: for the
 the stored types it names the concrete current type (`JLD2.Upgrade`), and the `rconvert` methods below build it from the stored fields
-(every parameter scalar, so the coefficient stores are the constant ones). All other types go through `JLD2.default_typemap`.
+(every parameter scalar, so the coefficient stores are the constant ones). `ChunkPtr` (cache of the threaded kernels, gate of the step) is read as
+an empty one whatever its stored layout, so files of every version load. All other types go through `JLD2.default_typemap`.
 
 The files written now carry the entry `FORMAT_KEY` (value `FORMAT_VERSION`); `check_format_version` rejects a newer one with a readable message.
 =#
@@ -47,7 +48,9 @@ end
 
 # the current type for a stored type (`path`, `params`), or nothing if the stored type is not an old one
 function _upgrade_target(path::String, params::Vector)
-    if path == "SNNModels.GLIFParameter" && length(params) == 2 && params[2] isa Type
+    if path == "SNNModels.ChunkPtr" && isempty(params)
+        return ChunkPtr       # the cache of the threaded kernels and the gate of the step: written by every version, always read empty
+    elseif path == "SNNModels.GLIFParameter" && length(params) == 2 && params[2] isa Type
         return _upgrade_targets(_stored_precision(params[2]), (:r1,)).param
     elseif path == "SNNModels.AlphaCurrentSynapse" && length(params) == 2 && params[2] <: Tuple
         return _upgrade_targets(_stored_precision(params[1]), ntuple(i -> Symbol(:r, i), fieldcount(params[2]))).synapse
@@ -72,6 +75,9 @@ function _upgrade_target(path::String, params::Vector)
 end
 
 # --- rebuilding the current types from the stored fields (JLD2 calls `rconvert(T, fields)`) ---
+
+# the sub-row pointers refer to the arrays of the saved session and the gate restarts: an empty `ChunkPtr` is rebuilt on first use
+JLD2.rconvert(::Type{ChunkPtr}, ::NamedTuple) = ChunkPtr()
 
 JLD2.rconvert(::Type{T}, nt::NamedTuple) where {FT,T<:GLIFParameter{FT}} = GLIFParameter(; FT, nt...)
 JLD2.rconvert(::Type{T}, nt::NamedTuple{(:τ, :names)}) where {T<:AlphaCurrentSynapse} =

@@ -178,6 +178,7 @@ end
 @testset "Threading" verbose = true begin
     _ts("threading",           "threading.jl")
     _ts("threading_synapses",  "threading_synapses.jl")
+    _ts("threading_gate",      "threading_gate.jl")
 end
 
 # ── Timing report ─────────────────────────────────────────────────────────────

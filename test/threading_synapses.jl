@@ -196,6 +196,7 @@ function _direct_run(density, delay, ltp, setting, minops)
     for step in 1:40
         pre.fire .= rand(rng, 700) .< density
         post.fire .= rand(rng, 1100) .< density
+        SM._is_plastic(c) && SM._step_gate!(c)        # the decision of the step, as `prepare_spikes!` takes it
         SM.forward!(c, c.param, 0.1f0, SM.Time())
         any(c.LTPVars.active) && SM.plasticity!(c, c.param, 0.1f0, SM.Time())
         append!(h, reinterpret(UInt8, copy(post.receptors.glu)))

@@ -27,6 +27,10 @@ rules (`iSTDPParameter` subtypes), the voltage-based rules `vSTDPParameter` (eve
 `vSTDPDenseParameter` (clock-driven), and `NoLTP` (no plasticity, default).
 """
 abstract type LTPParameter <: PlasticityParameter end
+
+# `false` for the rules whose weight passes always run serially (vSTDP, iSTDPPotential); the gate of the synapse (`gate_step!`) counts
+# no operations for them
+_rule_threads(::LTPParameter) = true
 abstract type STPVariables <: PlasticityVariables end
 """
     STPParameter <: PlasticityParameter

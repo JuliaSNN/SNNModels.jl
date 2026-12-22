@@ -148,6 +148,7 @@ vSTDPParameter
     active::VBT = [true]
 end
 needs_transpose(::vSTDPParameter) = false   # event vSTDP reads colptr, I, W only
+_rule_threads(::vSTDPParameter) = false     # the per-step kernel is serial
 
 """
     vSTDPVariables(; Npre, Npost)
@@ -513,6 +514,8 @@ vSTDPDenseVariables
     active::VBT = [true]
     initialized::VBT = [false] # u, v are set to v_post at the first plasticity! call
 end
+
+_rule_threads(::vSTDPDenseParameter) = false     # the per-step kernel is serial
 
 function plasticityvariables(param::T, Npre, Npost) where {T<:vSTDPDenseParameter}
     return vSTDPDenseVariables(Npre = Npre, Npost = Npost, VFT = _vft(param))
