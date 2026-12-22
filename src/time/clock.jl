@@ -42,7 +42,8 @@ end
     _step_count(duration, dt64, what = "duration") -> Int
 
 Number of steps of `dt64` ms in a run of `duration` ms, the same for `sim!` and `train!`: the nearest integer to `duration / dt64` when
-they agree within one Float32 spacing of `duration` (a Float64 duration often comes from a product with a Float32 number, as the unit constants), else the last whole step; 0 for a negative duration. Throws an
+they agree within one Float32 spacing of `duration` (a Float64 duration often comes from a product with a Float32 number, as the unit
+constants), else the last whole step; 0 for a negative duration. Throws an
 `ArgumentError` that names the quantity (`what`) if it is not finite or if the number of steps does not fit an `Int`.
 """
 function _step_count(duration::Real, dt64::Float64, what::String = "duration")

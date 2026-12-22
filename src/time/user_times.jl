@@ -85,7 +85,8 @@ _ms64_axis(x::AbstractVector) = x
 Say, once per session and message, that times were rounded to Float32 by more than 0.05 ms, and how to avoid it.
 """
 @noinline _warn_float32_times(what::String, alternatives::String) =
-    @warn "$what: the times are rounded, Float32 numbers are 0.06 ms apart from 9 min, 0.125 ms from 17 min and 0.25 ms from 35 min. $alternatives" maxlog = 1 _id = Symbol(what)
+    @warn "$what: the times are rounded, Float32 numbers are 0.06 ms apart from 9 min, " *
+        "0.125 ms from 17 min and 0.25 ms from 35 min. $alternatives" maxlog = 1 _id = Symbol(what)
 
 # Whether the time `t` given by the user may have lost the step it was meant for by a conversion to Float32: neighbouring Float32 numbers
 # are more than `spacing` (ms) apart. A whole number of ms is taken as intended where Float32 holds all of them (below 2^24 ms).

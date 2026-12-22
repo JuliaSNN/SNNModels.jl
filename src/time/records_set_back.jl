@@ -4,7 +4,7 @@ Records when the clock goes back
 
 Purpose: the recorded data keep their age when the clock goes back (the principle is in set_back.jl): spike times, first and last sample
 times, and the windows and spikes of the perturbation stores are shifted. The spike buffer stays sorted, and the samples of a variable
-stay evenly spaced if the clock went back at a sampling step.
+stay evenly spaced if the clock went back at a sampling step (else see `_check_sampling_phase`).
 
 Inputs: the records of a component, and the clock at the start of the step.
 Outputs: shifted times in the records. The time of the last recorded step is kept in `records[:meta][:last_call]`.
@@ -126,7 +126,8 @@ _sampling_period(records, meta, key::Symbol, dt::Float64) =
     get(meta[:mode], key, :legacy) === :dense ? meta[:period][key] : max(1, round(Int, 1.0f0 / records[:sr][key] / Float32(dt)))
 
 # The samples of a variable are taken when the step counter is a multiple of its period, and its time axis is even. Both hold after the
-# clock went back if the age of the last sample is the phase of the counter; if not, one interval of the axis differs from the others.
+# clock went back if the age of the last sample is the phase of the counter. If not, one interval between samples differs from the others,
+# once per reset, while the axis stays even from the first to the last sample: the errors add up.
 function _check_sampling_phase(obj, meta, start::ClockReading)
     meta isa AbstractDict && haskey(meta, :mode) || return nothing
     records = obj.records
@@ -136,8 +137,9 @@ function _check_sampling_phase(obj, meta, start::ClockReading)
         isnan(last_sample) && continue
         phase = mod(start.step, _sampling_period(records, meta, key, start.dt)) * start.dt
         abs(start.time - last_sample - phase) <= 1e-3 * start.dt && continue
-        @warn "The clock went back between two samples of :$key in $(_owner_name(obj)): one interval of its time axis is irregular, and the times " *
-            "given to the samples are off by up to one sampling period. Reset the clock at a multiple of the sampling period, or use " *
+        @warn "The clock went back between two samples of :$key in $(_owner_name(obj)): the samples are not evenly spaced there, and the " *
+            "times given to them are off by up to one sampling period. The errors of repeated resets add up (this warning is shown once). " *
+            "Reset the clock at a multiple of the sampling period, or use " *
             "`clear_records!` to start a new recording." maxlog = 1 _id = Symbol("sampling phase of ", key, " in ", _owner_name(obj))
     end
     return nothing

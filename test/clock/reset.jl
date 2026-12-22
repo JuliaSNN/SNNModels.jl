@@ -306,6 +306,21 @@ end
     end
 end
 
+@testset "A component registered under several names is shifted once" begin
+    pre, post = Identity(N = 2, name = "pre"), IF(N = 2, name = "post")
+    monitor!(post, [:v])
+    syn = SpikingSynapse(pre, post, :ge; conn = ones(2, 2), STPParam = MarkramSTPParameter())
+    stim = SpikeTimeStimulusIdentity(pre, :g; param = SpikeTimeParameter([10.0, 20.0], [1, 2]))
+    group = StimulusGroup(; param = stim.param, elements = AbstractStimulus[stim])
+    model = (pop = (; pre, post, again = post), syn = (; syn, again = syn), stim = (; stim, group), time = Time(), name = "twice")
+    train!([pre, post], [syn], [stim]; time = model.time, duration = 100.0)
+    spikes = copy(syn.STPVars.last_spike)
+    @test all(isfinite, spikes)
+    reset_time!(model)
+    @test syn.STPVars.last_spike == spikes .- 100
+    @test post.records[:start_time][:v] == -100 && post.records[:end_time][:v] == 0
+end
+
 @testset "Spike lists of models and groups; a list shifted by the user" begin
     E = Tripod(N = 2, name = "E")
     param = SpikeTimeParameter([1.0, 2.0], [1, 2])
@@ -389,6 +404,7 @@ end
         end
         messages = [r.message for r in logger.logs if occursin("between two samples", r.message)]
         @test length(messages) == 1 && occursin(":$key", messages[1]) && occursin("clear_records!", messages[1])
+        @test occursin("add up", messages[1])
         @test E.records[:end_time][key] == 1
     end
 end

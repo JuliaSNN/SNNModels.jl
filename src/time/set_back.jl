@@ -70,14 +70,16 @@ at time `s - r <= 0` afterwards.
 
 - Short-term plasticity (event-driven rules): the times of the last spikes are shifted, so the recovery between the last spike before
   the reset and the first one after it is that of a run without a reset. Same for the informational spike times of the STDP rules.
-- Records: spike times, first and last sample times and perturbation windows are shifted and the recording goes on; the data from before the reset lie
-  at negative times. The sample at time 0 is not taken twice. If the reset does not fall on a sampling step of a variable, its time axis
-  has one irregular interval, with a warning. Use `clear_records!` to start a new recording.
-- `SpikeTimeStimulus`: its spike times are model times, so the list applies again, from its start. To
-  skip spikes set `next_index` after `reset_time!(model)`; see [`SpikeTimeStimulus`](@ref) for `reset_time!(T)`. The intervals of `PoissonInterval` and the
-  time given to a `PoissonVariable` are model times too and have no stored state.
-- Periodic rules (normalisation, `AggregateScaling`, turnover, sampling of records) follow the step counter, which restarts at 0: the next event comes one
-  full period after the reset.
+- Records: spike times, first and last sample times and perturbation windows are shifted and the recording goes on; the data from
+  before the reset lie at negative times. The sample at time 0 is not taken twice. A reset between two samples of a variable leaves one
+  irregular interval in its samples. The time axis given to them is even, so it is off by up to one sampling period for each such reset, and
+  the errors of several resets add up. A warning, once per variable, says so. Reset at multiples of the sampling period, or use
+  `clear_records!` to start a new recording.
+- `SpikeTimeStimulus`: its spike times are model times, so the list applies again, from its start. To skip spikes set `next_index` after
+  `reset_time!(model)`; see [`SpikeTimeStimulus`](@ref) for `reset_time!(T)`. The intervals of `PoissonInterval` and the time given to a
+  `PoissonVariable` are model times too and have no stored state.
+- Periodic rules (normalisation, `AggregateScaling`, turnover, sampling of records) follow the step counter, which restarts at 0: the
+  next event comes one full period after the reset.
 
 `reset_time!(T)` changes the clock only. The components notice it at their next step in `sim!`/`train!` and shift their times in the
 same way, as they do when `T.t[1]` is set to an earlier time (then a spike list goes on with the first spike after that time) or when
@@ -111,13 +113,15 @@ function _follow_all!(components, now::ClockReading)
     return nothing
 end
 
-# populations, connections and stimuli of a model; groups are replaced by their elements
+# Populations, connections and stimuli of a model, each object once even if it is registered under several names (its times must not be
+# shifted twice). Groups are replaced by their elements; placeholders of a file that could not be rebuilt are left out.
 function _model_components(model::NamedTuple)
     components = AbstractComponent[]
+    add!(c) = c isa AbstractComponent && !any(known -> known === c, components) && push!(components, c)
     for field in (:pop, :syn, :stim)
         haskey(model, field) || continue
         for c in getfield(model, field)
-            c isa AbstractGroup ? append!(components, c.elements) : (c isa AbstractComponent && push!(components, c))
+            c isa AbstractGroup ? foreach(add!, c.elements) : add!(c)
         end
     end
     return components
