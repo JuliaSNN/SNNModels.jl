@@ -73,7 +73,7 @@ end
 # ---- construction ---------------------------------------------------------------------------------------------------------------
 
 """
-    partition(model::NamedTuple, nparts; dt, exchange = :in_step, D = :auto, streams = :replay, align = 16)
+    partition(model::NamedTuple, nparts; dt, exchange = :in_step, D = :auto, streams = :replay, align = 16, assignment = nothing)
     partition(P, C, S, nparts; dt, time = Time(), kwargs...) -> PartitionedModel
 
 Split a network into `nparts` partitions, to be run on as many threads with `sim!(pm, duration)` or `train!(pm, duration)`.
@@ -96,13 +96,29 @@ follows the same rules as with several partitions (see "Random numbers").
 - `D = :auto`: exchange period (steps) of `:block`, at most the smallest delay (the default).
 - `streams = :replay`: the random input equals that of the serial run. `:independent`: private noise is drawn by each partition for its own
   neurons only, which is cheaper, but its values differ from the serial run (see "Random numbers").
-- `align = 16`: the interior bounds of the slices are multiples of `align` neurons (halved for small populations).
+- `align = 16`: the interior bounds of the slices are multiples of `align` neurons (halved for small populations). Not used with an `assignment`.
+- `assignment = nothing`: every partition owns a contiguous slice of every population. Otherwise, the partition of every neuron: one vector of numbers
+  in `1:nparts` per population, in the order of the populations, or a `NamedTuple` with a vector per name of population for a model made by
+  [`compose`](@ref), which sorts the populations by name. Every partition needs at least one neuron of every population (see "Neurons of the partitions").
 - `time`: clock of the model.
+
+# Neurons of the partitions
+An `assignment` places the neurons, for example those that are close in space or connected with short delays, without changing their numbers: the
+connections, the records, `merged_weights` and `gather!` use those of the original populations. If the slices of a population do not follow one
+another in ascending order, its spikes are merged at every step, so that each neuron adds its input in the order of the serial run; the merge is
+repeated in every partition. The rows of a dense record that belong to different partitions then share cache lines. `pm.slices[i][p]` are the
+neurons of population `i` in partition `p`.
 
 # Agreement with the serial run
 With `streams = :replay`, in `:in_step` mode, and in `:block` mode without plasticity, the results equal those of `sim!` / `train!` on
-the original model bit for bit, if every slice starts on a multiple of 16 neurons and has at least 32 neurons. With shorter slices, for
-which a warning is given, some models differ by rounding errors.
+the original model bit for bit, if every slice starts on a multiple of 16 neurons and has at least 32 neurons. For an `assignment` the
+condition is: at least 32 neurons per partition, in multiples of 16; if the size of the population is not a multiple of 16, its last neurons
+beyond the last multiple are in the same partition, in addition to a multiple of 16.
+
+Otherwise a warning names the populations. The compiler rounds the last bit of a neuron in some loops according to its place in the slice:
+in the library, those of `SingleExpSynapse`, `CurrentSynapse` and `vSTDPParameter`, whose results may then differ from the serial run by rounding
+errors. The other models of the library give the results of the serial run for any slices. An update of yours that is compiled with `@fastmath`
+is subject to the same condition. The condition assumes vectors of at most 16 `Float32` (512 bits) and a processor with fused multiply-add.
 
 # Random numbers
 The stream of the model starts from the stream of the calling task at the call of `partition`, so `Random.seed!` before the call sets it.
@@ -145,11 +161,12 @@ sim!(pm, 1s)                      # needs `julia -t 4`, or `workers = 1`
 ```
 """
 function partition(P::AbstractVector, C::AbstractVector, S::AbstractVector, nparts::Integer;
-                   dt, exchange::Symbol = :in_step, D = :auto, streams::Symbol = :replay, align::Integer = 16,
+                   dt, exchange::Symbol = :in_step, D = :auto, streams::Symbol = :replay, align::Integer = 16, assignment = nothing,
                    time = Time{_model_float(P)}())
     dt = float_type(typeof(time))(dt)
     _check_streams(streams)
     _check_exchange(exchange)
+    assigned = assignment === nothing ? nothing : _assigned_neurons(P, nparts, assignment)
     nparts == 1 && return _unsplit_model(P, C, S, dt, exchange, streams, time)
     _check_partition_request(P, C, S)
     D = _exchange_period(C, exchange, D, dt)
@@ -157,7 +174,7 @@ function partition(P::AbstractVector, C::AbstractVector, S::AbstractVector, npar
     pops = AbstractPopulation[p for p in P]
     conns = AbstractConnection[c for c in C]
     stims = AbstractStimulus[s for s in S if !(s isa EmptyStimulus)]
-    slices = [_slices(Int(p.N), nparts, align) for p in pops]
+    slices = assigned === nothing ? Vector{NeuronList}[_slices(Int(p.N), nparts, align) for p in pops] : assigned
     _warn_inexact_slices(pops, slices)
 
     layouts = PartitionLayout[_population_layout_of(p) for p in pops]
@@ -167,40 +184,43 @@ function partition(P::AbstractVector, C::AbstractVector, S::AbstractVector, npar
     index = Dict(p.id => i for (i, p) in enumerate(pops))
     sources = sort!(unique!(Int[index[c.targets[:pre]] for c in conns if _is_transmitting(c)]))
     foreach(i -> _check_spikes(pops[i], layouts[i]), sources)
-    outboxes = [[Outbox(length(r), D, first(r) - 1) for r in slices[i]] for i in sources]
+    outboxes = [[Outbox(r, D) for r in slices[i]] for i in sources]
+    in_order = Bool[_in_order(slices[i]) for i in sources]
 
     # the constructors draw identifiers from the stream of the caller: it is saved first and restored at the end
     rng = copy(Random.default_rng())
     shift = exchange === :block ? D : 0
     parts, turnovers = try
-        network = (; pops, conns, stims, slices, layouts, conn_layouts, index, sources, state = _network_state(pops, conns, time),
+        network = (; pops, conns, stims, slices, layouts, conn_layouts, index, sources, in_order, state = _network_state(pops, conns, time),
                    delays = Dict(c.id => _delay_for_slices(c, dt, shift) for c in conns if _is_transmitting(c)))
         built = [_build_partition(network, p, dt, time, rng, streams) for p in 1:nparts]
         (built, _whole_turnovers(conns, slices, index, dt))
     finally
         copy!(Random.default_rng(), rng)
     end
-    return PartitionedModel(Int(nparts), exchange, streams, D, dt, parts, pops, conns, stims, slices, sources, outboxes, turnovers, layouts,
-                            conn_layouts, time, 0)
+    return PartitionedModel(Int(nparts), exchange, streams, D, dt, parts, pops, conns, stims, slices, sources, outboxes, in_order, turnovers,
+                            layouts, conn_layouts, time, 0)
 end
 
-function partition(model::NamedTuple, nparts::Integer; dt, kwargs...)
+function partition(model::NamedTuple, nparts::Integer; dt, assignment = nothing, kwargs...)
     pop, syn, stim = _args_model((), model)
-    return partition(pop, syn, stim, nparts; dt, time = model.time, kwargs...)
+    return partition(pop, syn, stim, nparts; dt, time = model.time, assignment = _by_position(assignment, keys(model.pop)), kwargs...)
 end
 
 # Model with one partition: the original objects, run by the serial loop.
 function _unsplit_model(P, C, S, dt::FT, exchange::Symbol, streams::Symbol, time) where {FT}
     _check_serial_threading()
     pops, conns, stims = AbstractPopulation[P...], AbstractConnection[C...], AbstractStimulus[S...]
-    whole = Partition{FT}(1, pops, conns, stims, Identity[], time, copy(Random.default_rng()), [], [], Int[])
-    return PartitionedModel(1, exchange, streams, 1, dt, [whole], pops, conns, stims, [[1:Int(p.N)] for p in pops], Int[],
-                            Vector{Outbox}[], WholeTurnover[], PartitionLayout[], PartitionLayout[], time, 0)
+    whole = Partition{FT}(1, pops, conns, stims, Identity[], time, copy(Random.default_rng()), [], [], Int[],
+                          MergeBuffer(0, 0))
+    return PartitionedModel(1, exchange, streams, 1, dt, [whole], pops, conns, stims,
+                            Vector{NeuronList}[[1:Int(p.N)] for p in pops], Int[], Vector{Outbox}[], Bool[], WholeTurnover[],
+                            PartitionLayout[], PartitionLayout[], time, 0)
 end
 
 # Partition `p` of `network` (see `partition`: the parts of the model, the slices and what the partitions are cut from).
 function _build_partition(network, p::Int, dt::FT, time, rng, streams::Symbol) where {FT}
-    (; pops, stims, slices, layouts, index, sources, state) = network
+    (; pops, stims, slices, layouts, index, sources, in_order, state) = network
 
     P = AbstractPopulation[_slice_population(pop, slices[i][p], layouts[i]) for (i, pop) in enumerate(pops)]
     logs = [_mirror_monitors!(P[i], pop, layouts[i], slices[i][p]) for (i, pop) in enumerate(pops)]
@@ -222,7 +242,9 @@ function _build_partition(network, p::Int, dt::FT, time, rng, streams::Symbol) w
 
     clock = Time{FT}(; t = copy(time.t), tt = copy(time.tt), dt)
     unchecked_draws = findall(_draws_unknown, layouts)
-    return Partition{FT}(p, P, C, S, proxies, clock, copy(rng), noise, firelogs, unchecked_draws)
+    merged_sources = [Int(pops[i].N) for (i, ordered) in zip(sources, in_order) if !ordered]
+    merging = MergeBuffer(maximum(merged_sources; init = 0), length(slices[1]))
+    return Partition{FT}(p, P, C, S, proxies, clock, copy(rng), noise, firelogs, unchecked_draws, merging)
 end
 
 # Connections of partition `p`, in the order of the model. The synapses are built first: the metaplasticity objects refer to them.

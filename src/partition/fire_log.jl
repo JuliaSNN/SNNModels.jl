@@ -6,14 +6,14 @@ Outputs   `FireLog`, `_log_spikes!`, `_clear_log!`.
 =#
 
 """
-    FireLog(offset)
+    FireLog(slice)
 
-Spikes of a slice whose neurons are `offset + 1, offset + 2, ...` of the population. `neurons` holds their global indices, step after step and
+Spikes of the neurons `slice` of a population. `neurons` holds the neurons that fired, as numbers of the whole population, step after step and
 ascending within a step; `steps`, `times` and `last` have one entry per step with spikes: the step counter, the time (ms) and the position in
 `neurons` of its last spike. `start_time` and `end_time` are the times of the first and last step logged (`NaN`: none).
 """
 mutable struct FireLog
-    const offset::Int
+    const slice::NeuronList
     const neurons::Vector{Int32}
     const steps::Vector{Int32}
     const times::Vector{Float32}
@@ -21,7 +21,7 @@ mutable struct FireLog
     start_time::Float32
     end_time::Float32
 end
-FireLog(offset::Integer) = FireLog(Int(offset), Int32[], Int32[], Float32[], Int[], NaN32, NaN32)
+FireLog(slice::NeuronList) = FireLog(slice, Int32[], Int32[], Float32[], Int[], NaN32, NaN32)
 
 function _clear_log!(log::FireLog)
     foreach(empty!, (log.neurons, log.steps, log.times, log.last))
@@ -39,9 +39,7 @@ function _log_spikes!(log::FireLog, p::AbstractPopulation, T::Time)
     isempty(spikes) && return nothing
     n = length(log.neurons)
     resize!(log.neurons, n + length(spikes))
-    @inbounds for q in eachindex(spikes)
-        log.neurons[n+q] = spikes[q] + log.offset
-    end
+    _write_neurons!(log.neurons, n, spikes, length(spikes), log.slice)
     push!(log.steps, T.tt[1])
     push!(log.times, time)
     push!(log.last, length(log.neurons))

@@ -3,7 +3,7 @@ Test networks, serial and partitioned runs, and the exact comparison of the two.
 
 Inputs    seeds, sizes and rules of the test networks.
 Outputs   `ei_network`, `tripod_network` (networks), `run_serial!`, `run_partitions!` (runs), `differences` (names of the quantities that
-          differ between two runs), `test_exact` (the tests that a partitioned run equals the serial one).
+          differ between two runs), `test_exact` (the tests that a partitioned run equals the serial one), `OWNERS` (assignments of neurons).
 =#
 using Test, Random, Statistics
 using SNNModels
@@ -75,6 +75,30 @@ function tripod_network(; kwargs...)
     return net
 end
 
+# ---- assignments of the neurons to the partitions ------------------------------------------------------------------------------
+# `kind(N, nparts)` gives the partition of every neuron. Random ones come from a generator of their own: the stream of the model does not move.
+
+contiguous_owners(lengths) = reduce(vcat, [fill(k, n) for (k, n) in enumerate(lengths)])
+descending_owners(N, nparts) = nparts + 1 .- cld.((1:N) .* nparts, N)            # contiguous, but the last partition has the first neurons
+interleaved_owners(N, nparts) = mod1.(1:N, nparts)
+function random_owners(N, nparts)
+    rng = Xoshiro(N + 1000nparts)
+    # one neuron per partition at least, the others anywhere: the lists have different lengths
+    return shuffle(rng, vcat(1:nparts, rand(rng, 1:nparts, N - nparts)))
+end
+# Random, and with the rounding of the serial run (`_is_exact_slice`): multiples of 16 neurons, and the rest of the population in one partition. For
+# populations of fewer than 32 neurons per partition such lists do not exist: random ones.
+function random_exact_owners(N, nparts)
+    N < 32nparts && return random_owners(N, nparts)
+    nblocks = N ÷ 16
+    blocks = repeat(shuffle(Xoshiro(N + nparts), mod1.(1:nblocks, nparts)); inner = 16)
+    return vcat(shuffle(Xoshiro(N + 2nparts), blocks), fill(nparts, N % 16))
+end
+const OWNERS = (; random_owners, interleaved_owners, descending_owners)
+
+assign(net, nparts, ::Nothing) = nothing
+assign(net, nparts, kind) = [kind(Int(p.N), nparts) for p in net.P]
+
 # ---- runs -----------------------------------------------------------------------------------------------------------------------
 
 # as many workers as the session has threads for: with one thread the partitions run one after the other on it
@@ -126,13 +150,22 @@ function record_differences(A, B)
     return out
 end
 
+# Array of a whole population from the rows of its slices, `neurons[p]` being the neurons of partition `p`.
+function stacked(slices, neurons)
+    whole = similar(first(slices), sum(length, neurons), size(first(slices))[2:end]...)
+    for (slice, list) in zip(slices, neurons), (k, i) in enumerate(list)
+        selectdim(whole, 1, i) .= selectdim(slice, 1, k)
+    end
+    return whole
+end
+
 # every per-neuron array of a population against the stacked slices
-state_differences!(out, name, x, slices, N) = out
-state_differences!(out, name, x::AbstractArray, slices, N) =
-    ndims(x) in (1, 2) && size(x, 1) == N ? note!(out, name, x, reduce(vcat, slices)) : out
-function state_differences!(out, name, x::Union{NamedTuple,PSM.Dendrite,PSM.AbstractSynapseVariable}, slices, N)
+state_differences!(out, name, x, slices, neurons) = out
+state_differences!(out, name, x::AbstractArray, slices, neurons) =
+    ndims(x) in (1, 2) && size(x, 1) == sum(length, neurons) ? note!(out, name, x, stacked(slices, neurons)) : out
+function state_differences!(out, name, x::Union{NamedTuple,PSM.Dendrite,PSM.AbstractSynapseVariable}, slices, neurons)
     for f in propertynames(x)
-        state_differences!(out, "$name.$f", getfield(x, f), [getfield(s, f) for s in slices], N)
+        state_differences!(out, "$name.$f", getfield(x, f), [getfield(s, f) for s in slices], neurons)
     end
     return out
 end
@@ -141,7 +174,7 @@ function population_differences(net, pm)
     out = String[]
     for (i, p) in enumerate(net.P), f in fieldnames(typeof(p))
         f in (:id, :name, :records, :spikes, :param, :N, :randcache) && continue
-        state_differences!(out, "$(p.name).$f", getfield(p, f), [getfield(part.P[i], f) for part in pm.parts], Int(p.N))
+        state_differences!(out, "$(p.name).$f", getfield(p, f), [getfield(part.P[i], f) for part in pm.parts], pm.slices[i])
     end
     return out
 end
@@ -169,10 +202,10 @@ function connection_differences(net, pm)
             synapses = [part.C[k] for part in pm.parts]
             post = findfirst(p -> p.id == c.targets[:post], net.P)
             pieces = PSM.Pieces(length(c.fireI), pm.slices[post], synapses)
-            note!(out, "$(c.name) I", c.I, PSM._merge_targets(synapses, pm.slices[post]))
+            note!(out, "$(c.name) I", c.I, PSM._merge_targets(synapses, pm.slices[post], pieces.order))
             note!(out, "$(c.name) colptr", c.colptr, PSM._merge_colptr(synapses))
             note!(out, "$(c.name) W", PSM.plasticity_value(c, :W), merged_weights(pm, k))
-            note!(out, "$(c.name) stored W", c.W, PSM._merge_columns(synapses, [q.W for q in synapses]))
+            note!(out, "$(c.name) stored W", c.W, PSM._merge_columns(synapses, [q.W for q in synapses], pieces.order))
             note!(out, "$(c.name) ρ", c.ρ, PSM._merge_parts(PSM.PerSynapse(), [q.ρ for q in synapses], pieces))
             # in `:block` mode the delays of the partitions are shortened by the exchange period
             c.param isa PSM.SpikingSynapseDelayParameter && pm.exchange === :in_step &&
@@ -181,8 +214,9 @@ function connection_differences(net, pm)
             rule_differences!(out, c, synapses, pm.slices[post], :LTPVars)
             rule_differences!(out, c, synapses, pm.slices[post], :STPVars)
         elseif c isa Union{SynapseNormalization,AggregateScaling}
+            post = findfirst(p -> p.id == c.targets[:post], net.P)
             for f in (c isa AggregateScaling ? (:Wt, :WT, :y, :μ) : (:W0, :W1, :μ))
-                note!(out, "$(nameof(typeof(c))) $f", getfield(c, f), reduce(vcat, [getfield(part.C[k], f) for part in pm.parts]))
+                note!(out, "$(nameof(typeof(c))) $f", getfield(c, f), stacked([getfield(part.C[k], f) for part in pm.parts], pm.slices[post]))
             end
         end
     end
@@ -193,18 +227,18 @@ end
 differences(A, B, pm) = vcat(record_differences(A, B), population_differences(A, pm), connection_differences(A, pm))
 
 # Partitioned == serial for every number of partitions: also more partitions than workers and a run in two chunks. Returns the serial
-# network. The network must be active: at least one spike of its first population.
+# network. The network must be active: at least one spike of its first population. `owners`: kind of assignment (default: contiguous slices).
 const PARTITION_COUNTS = (1, 2, 3, 8)
-function test_exact(build; plastic = false, exchange = :in_step, counts = PARTITION_COUNTS, chunks = [100.0f0], split = [40.0f0, 60.0f0])
+function test_exact(build; plastic = false, exchange = :in_step, owners = nothing, counts = PARTITION_COUNTS, chunks = [100.0f0], split = [40.0f0, 60.0f0])
     A = run_serial!(build(); chunks, plastic)
     @test haskey(A.P[1].records, :fire) && !isempty(fire_events(A.P[1])[1])
     for nparts in counts
         B = build()
-        pm = run_partitions!(B, nparts; chunks, plastic, exchange)
+        pm = run_partitions!(B, nparts; chunks, plastic, exchange, assignment = assign(B, nparts, owners))
         @test isempty(differences(A, B, pm))
     end
     A2, B = run_serial!(build(); chunks = split, plastic), build()
-    pm = run_partitions!(B, 5; workers = available_workers(2), chunks = split, plastic, exchange)
+    pm = run_partitions!(B, 5; workers = available_workers(2), chunks = split, plastic, exchange, assignment = assign(B, 5, owners))
     @test isempty(differences(A2, B, pm))
     return A
 end

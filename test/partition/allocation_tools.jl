@@ -24,8 +24,8 @@ function bytes_of_steps(loop!)
     return bytes(LOOP_STEPS + 1) - bytes(1)
 end
 
-function partitioned_bytes(net, plastic; streams = :replay, exchange = :in_step)
-    pm = partition(net.P, net.C, net.S, 3; dt = PDT, streams, exchange)
+function partitioned_bytes(net, plastic; streams = :replay, exchange = :in_step, owners = nothing)
+    pm = partition(net.P, net.C, net.S, 3; dt = PDT, streams, exchange, assignment = assign(net, 3, owners))
     run_partitioned!(pm, 480; plastic, workers = 1)
     foreach(part -> reserve_spike_lists!(part.C), pm.parts)
     PSM._open_records!(pm, 2LOOP_STEPS * pm.D, 2LOOP_STEPS * pm.D * PDT)

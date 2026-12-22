@@ -6,8 +6,9 @@ Outputs   the records of the original populations. `_mirror_monitors!` sets the 
           `_close_records!` surround a run, `merge_records!` moves the spikes.
 
 Dense variables: the buffer of the original population is sized before the loop, and every partition writes the rows of its own neurons
-directly into it: nothing is copied after the run. Two partitions write to a common cache line only at the bound of their slices.
-`:fire`: every partition appends its spikes to a list of its own (`FireLog`); the lists, each sorted by step, are merged after the run.
+directly into it: nothing is copied after the run. Two partitions with contiguous slices write to a common cache line only at the bound of their
+slices; with scattered neurons they do in every sample.
+`:fire`: every partition appends its spikes to a list of its own (`FireLog`); the lists, each sorted by step and neuron, are merged after the run.
 Spikes that wait for a merge belong to the record: they are dropped if the record is cleared.
 The cost of both is proportional to the samples and spikes of the run, not to those recorded before.
 =#
@@ -17,10 +18,10 @@ The cost of both is proportional to the samples and spikes of the run, not to th
 """
     _mirror_monitors!(q, p, layout, r) -> FireLog or nothing
 
-Set on the slice `q` = rows `r` of the population `p` the monitors of the dense variables of `p`; returns the log of its spikes if `p` records
+Set on the slice `q` = neurons `r` of the population `p` the monitors of the dense variables of `p`; returns the log of its spikes if `p` records
 them. A monitor that cannot be split by neurons is an `ArgumentError`.
 """
-function _mirror_monitors!(q::AbstractPopulation, p::AbstractPopulation, layout::PartitionLayout, r::UnitRange{Int})
+function _mirror_monitors!(q::AbstractPopulation, p::AbstractPopulation, layout::PartitionLayout, r::NeuronList)
     haskey(p.records, :data) || return nothing
     foreach(key -> _check_monitor(p, key, layout), p.records[:data])
     for key in _dense_keys(p)
@@ -29,7 +30,7 @@ function _mirror_monitors!(q::AbstractPopulation, p::AbstractPopulation, layout:
         sr = p.records[:sr][key]
         nested === nothing ? monitor!(q, [key]; sr) : monitor!(q, [nested[2]], nested[1]; sr)
     end
-    return :fire in p.records[:data] ? FireLog(first(r) - 1) : nothing
+    return :fire in p.records[:data] ? FireLog(r) : nothing
 end
 
 _dense_keys(p) = filter(!=(:fire), p.records[:data])
@@ -195,28 +196,34 @@ function merge_records!(pm::PartitionedModel)
     for (i, pop) in enumerate(pm.pops)
         logs = FireLog[log for part in pm.parts for (k, log) in part.firelogs if k == i]
         isempty(logs) && continue
-        :fire in get(pop.records, :data, ()) && _append_spikes!(pop, logs)
+        :fire in get(pop.records, :data, ()) && _append_spikes!(pop, logs, _in_order(pm.slices[i]))
         foreach(_clear_log!, logs)
     end
     return nothing
 end
 
-# Linear merge: the logs are sorted by step, and within a step the slices follow one another in the order of the neurons.
-function _append_spikes!(pop::AbstractPopulation, logs::Vector{FireLog})
+# Merge of the logs, which are sorted by step and, within a step, by neuron. `in_order`: the slices follow one another in the population, so the
+# spikes of a step do too; otherwise they are merged by neuron. The spikes of one step have the same time.
+function _append_spikes!(pop::AbstractPopulation, logs::Vector{FireLog}, in_order::Bool)
     meta = pop.records[:meta]
     total = sum(log -> length(log.neurons), logs)
     total == 0 && return nothing
 
     times, neurons, n = _fire_slots!(pop.records[:fire], meta, meta[:allocated], total)
     next = ones(Int, length(logs))                       # position in `steps` of the first step of each log not yet merged
+    buffer = MergeBuffer(in_order ? 0 : pop.N, length(logs))
     merged = 0
     while merged < total
         step = minimum(k -> next[k] > length(logs[k].steps) ? typemax(Int32) : logs[k].steps[next[k]], eachindex(logs))
+        start = n + merged + 1
         for (k, log) in enumerate(logs)
-            (next[k] <= length(log.steps) && log.steps[next[k]] == step) || continue
-            merged += _copy_step!(times, neurons, n + merged, log, next[k])
-            next[k] += 1
+            if next[k] <= length(log.steps) && log.steps[next[k]] == step
+                merged += _copy_step!(times, neurons, n + merged, log, next[k])
+                next[k] += 1
+            end
+            buffer.ends[k] = n + merged                  # no entry if the log has no spike in this step
         end
+        in_order || _merge_runs!(neurons, buffer.spare, start, buffer.ends, length(logs))
     end
     meta[:allocated][:fire] -= total
     return nothing

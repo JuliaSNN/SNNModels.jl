@@ -68,6 +68,12 @@ gains(N) = GainParameter(; gains = Float32.(0.8 .+ (1:N) .% 7 ./ 7))
     @test [part.P[1].param.gains for part in pm.parts] == [gains(300).gains[r] for r in pm.slices[1]]
     @test all(part -> part.P[1].param.table == [1, 2, 4], pm.parts)
 
+    # scattered neurons
+    test_exact(() -> leaky_network(gains); counts = (3,), owners = random_owners)
+    net = leaky_network(gains)
+    pm = partition(net..., 3; dt = PDT, assignment = assign(net, 3, random_owners))
+    @test [part.P[1].param.gains for part in pm.parts] == [gains(300).gains[r] for r in pm.slices[1]]
+
     # as many gains as entries of the common table
     @test split_population(Leaky(; N = 3, param = GainParameter(gains = Float32[1, 2, 3])), 3).parts[2].P[1].param.table == [1, 2, 4]
 end

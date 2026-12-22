@@ -169,14 +169,16 @@ end
     Pieces(N, neurons, synapses)
 
 All the partitions of a component: `neurons[p]` are the neurons of partition `p` among `N`; `synapses` the slices of a synapse, from which
-the order of its storage is known (empty for the other components).
+the order of its storage is known (empty for the other components), and `order` that of `_column_order`.
 """
 struct Pieces{V<:AbstractVector,S<:AbstractVector}
     N::Int
     neurons::V
     synapses::S
+    order::Union{Nothing,Vector{Int}}
 end
-Pieces(N::Integer, neurons) = Pieces(Int(N), neurons, SpikingSynapse[])
+Pieces(N::Integer, neurons) = Pieces(Int(N), neurons, SpikingSynapse[], nothing)
+Pieces(N::Integer, neurons, synapses) = Pieces(Int(N), neurons, synapses, _column_order(synapses, neurons))
 
 """
     _gather_fields!(x, slices, layout, pieces)
@@ -216,15 +218,17 @@ _gather_array!(role, owner, f, x::AbstractArray, parts, pieces) = _store!(owner,
 
 # Rows are written directly into an array that has the size of the whole.
 function _gather_array!(role::PerNeuronRole, owner, f, x::AbstractArray, parts, pieces)
-    size(x) == _whole_size(role, parts, pieces) ? _write_rows!(role, x, parts, pieces) :
-                                                  _store!(owner, f, x, _merge_parts(role, parts, pieces))
+    in_place = _is_stored(role, parts, pieces) && size(x) == _whole_size(role, parts, pieces)
+    in_place ? _write_rows!(role, x, parts, pieces) : _store!(owner, f, x, _merge_parts(role, parts, pieces))
     return nothing
 end
 
-# Size of the whole array; a quantity that the partitions do not store has the size that it has in one of them.
+# A quantity that is not stored is an empty array without rows; no partition is empty.
+_is_stored(role::PerNeuronRole, parts, pieces::Pieces) = _neuron_dim(role, first(parts)) == length(first(pieces.neurons))
+
+# Size of the whole array.
 function _whole_size(role::PerNeuronRole, parts, pieces::Pieces)
     part = first(parts)
-    _neuron_dim(role, part) == length(first(pieces.neurons)) || return size(part)
     return role isa PerNeuron ? (pieces.N, size(part)[2:end]...) : (size(part)[1:end-1]..., pieces.N)
 end
 
@@ -241,7 +245,7 @@ end
 Array of the whole component from those of its partitions. Arrays that are not stored are empty in all of them, and stay so.
 """
 function _merge_parts(role::PerNeuronRole, parts, pieces::Pieces)
-    all(isempty, parts) && return copy(first(parts))
+    _is_stored(role, parts, pieces) || return copy(first(parts))
     return _write_rows!(role, similar(first(parts), _whole_size(role, parts, pieces)), parts, pieces)
 end
 
@@ -252,7 +256,7 @@ function _merge_parts(::PerNeuronSlots, parts, pieces::Pieces)
 end
 
 _merge_parts(::PerSynapse, parts, pieces::Pieces) =
-    all(isempty, parts) ? copy(first(parts)) : _merge_columns(pieces.synapses, parts)
+    all(isempty, parts) ? copy(first(parts)) : _merge_columns(pieces.synapses, parts, pieces.order)
 
 # A single entry is the value of all the synapses (see `_slice_field`).
 function _merge_parts(::PerSynapseOrCommon, parts, pieces::Pieces)

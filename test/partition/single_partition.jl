@@ -96,7 +96,7 @@ end
     @test_throws ArgumentError partition(B.P, B.C, B.S, 2; dt = PDT)
     pm = partition(B.P, B.C, B.S, 1; dt = PDT)
     train!(pm, 40.0f0)
-    @test isempty(population_differences(A, (; parts = [(; P = B.P)])))
+    @test isempty(population_differences(A, pm))
     @test isempty(record_differences(A, B))
     @test A.C[1].W == B.C[1].W
     @test same(dense_samples(A.C[1], :W), dense_samples(B.C[1], :W))

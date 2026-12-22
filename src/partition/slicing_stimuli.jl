@@ -64,11 +64,11 @@ end
 """
     _slice_stimulus(s, param, pop, post, r, rng) -> AbstractStimulus
 
-Stimulus of the slice `post` = rows `r` of the target population `pop` of `s`, with the parameters `param` (a copy of `s.param`).
+Stimulus of the slice `post` = neurons `r` of the target population `pop` of `s`, with the parameters `param` (a copy of `s.param`).
 Private noise is drawn from `rng`: a stream of the partition, or the task-local one, which holds the common stream during a step. The draws
 of a layer are common: it accepts the task-local stream only.
 """
-function _slice_stimulus(s::PoissonStimulusLayer, param, pop, post, r::UnitRange{Int}, ::Random.TaskLocalRNG)
+function _slice_stimulus(s::PoissonStimulusLayer, param, pop, post, r::NeuronList, ::Random.TaskLocalRNG)
     weights, _ = _restrict_csc(s.colptr, s.I, s.W, r)
     sym, comp = _target_symbols(post, s.targets[:sym])
     q = PoissonStimulusLayer(post, sym, comp; conn = weights, param, name = s.name)
@@ -76,7 +76,7 @@ function _slice_stimulus(s::PoissonStimulusLayer, param, pop, post, r::UnitRange
     return q
 end
 
-function _slice_stimulus(s::SpikeTimeStimulus, param, pop, post, r::UnitRange{Int}, ::Random.TaskLocalRNG)
+function _slice_stimulus(s::SpikeTimeStimulus, param, pop, post, r::NeuronList, ::Random.TaskLocalRNG)
     weights, _ = _restrict_csc(s.colptr, s.I, s.W, r)
     sym, comp = _target_symbols(post, s.targets[:sym])
     q = SpikeTimeStimulus(post, sym, comp; conn = weights, N = s.N, param, name = s.name)
@@ -84,7 +84,7 @@ function _slice_stimulus(s::SpikeTimeStimulus, param, pop, post, r::UnitRange{In
     return q
 end
 
-_slice_stimulus(s, param, pop, post, r::UnitRange{Int}, rng) = throw(ArgumentError(
+_slice_stimulus(s, param, pop, post, r::NeuronList, rng) = throw(ArgumentError(
     "partition: the draws of the stimulus $(_owner_name(s)) are declared `PrivateDraws`, but they reach more than one neuron: declare them " *
     "`CommonDraws` (see `partition_layout`)"))
 

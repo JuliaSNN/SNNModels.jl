@@ -21,7 +21,7 @@ struct WholeTurnover
     connection::Int
     synapse::Int
     period::Int
-    slices::Vector{UnitRange{Int}}
+    slices::Vector{NeuronList}
     rule::Turnover
     rng::Random.Xoshiro
 end
@@ -115,48 +115,29 @@ end
 
 # Write into the arrays of `whole` the synapses of the partitions: structure, weights, efficacies and delays. Their number is constant, so
 # the arrays keep their size.
-function _assemble!(whole::SpikingSynapse, synapses, slices)
-    @inbounds for j in eachindex(whole.colptr)
-        whole.colptr[j] = 1 + sum(c -> c.colptr[j] - 1, synapses)
-    end
-    n = Int(whole.colptr[end]) - 1
-    _merge_columns!(resize!(whole.W, n), synapses, c -> c.W)
-    _merge_columns!(resize!(whole.I, n), synapses, c -> c.I, k -> Int32(first(slices[k]) - 1))
+function _assemble!(whole::SpikingSynapse, synapses, neurons)
+    order = _column_order(synapses, neurons)
+    copyto!(whole.colptr, _merge_colptr(synapses))
+    _merge_targets!(whole.I, synapses, neurons, order)
+    _merge_columns!(whole.W, synapses, [c.W for c in synapses], order)
 
     stored = !all(c -> isempty(c.ρ), synapses)
-    _merge_columns!(resize!(whole.ρ, stored ? n : 0), synapses, c -> c.ρ)
+    stored ? _merge_columns!(whole.ρ, synapses, [c.ρ for c in synapses], order) : empty!(whole.ρ)
     if whole.param isa SpikingSynapseDelayParameter
         delays = whole.param.delaytime
         common = findfirst(c -> length(c.param.delaytime) == 1, synapses)      # one entry: the delay of all synapses
-        common === nothing ? _merge_columns!(resize!(delays, n), synapses, c -> c.param.delaytime) :
+        common === nothing ? _merge_columns!(delays, synapses, [c.param.delaytime for c in synapses], order) :
                              _assign!(delays, synapses[common].param.delaytime)
     end
     return whole
 end
 
-# `_merge_columns` into `merged`, with the integer `shift(k)` added to the indices of the `k`-th slice.
-function _merge_columns!(merged::AbstractVector, synapses, array::F, shift::G = Returns(nothing)) where {F,G}
-    isempty(merged) && return merged
-    n = 0
-    @inbounds for j in 1:(length(first(synapses).colptr)-1), (k, c) in enumerate(synapses)
-        x, x0 = array(c), shift(k)
-        for s in c.colptr[j]:(c.colptr[j+1]-1)
-            merged[n+=1] = _shifted(x[s], x0)
-        end
-    end
-    return merged
-end
-
-# Values are copied, not added to a zero, which would change the bits of a subnormal number while they are flushed to zero.
-@inline _shifted(x, ::Nothing) = x
-@inline _shifted(x, shift::Integer) = x + shift
-
-# Replace the synapses of the slice `c` by the rows `r` of `whole`, in the arrays of `c`. The objects that refer to `c` stay valid, and the
-# increments in flight stay in its ring buffer, which belongs to the postsynaptic neurons and does not change size.
-function _cut_again!(c::SpikingSynapse, whole::SpikingSynapse, r::UnitRange{Int})
+# Replace the synapses of the slice `c` by those of `whole` that end on the neurons `r`, in the arrays of `c`. The objects that refer to `c`
+# stay valid, and the increments in flight stay in its ring buffer, which belongs to the postsynaptic neurons and does not change size.
+function _cut_again!(c::SpikingSynapse, whole::SpikingSynapse, r::NeuronList)
     transposed = has_transpose(c) || needs_transpose(c)
-    n = count(in(r), whole.I)
-    _cut_columns!(resize!(c.I, n), c.colptr, whole, r, whole.I, 1 - first(r))
+    n = count(i -> i in r, whole.I)
+    _cut_columns!(resize!(c.I, n), c.colptr, whole, r, whole.I, i -> _local_index(r, i))
     _cut_columns!(resize!(c.W, n), c.colptr, whole, r, whole.W)
     _cut_columns!(resize!(c.ρ, isempty(whole.ρ) ? 0 : n), c.colptr, whole, r, whole.ρ)
     if c.param isa SpikingSynapseDelayParameter
@@ -174,14 +155,14 @@ function _cut_again!(c::SpikingSynapse, whole::SpikingSynapse, r::UnitRange{Int}
     return c
 end
 
-# Copy into `dest` the entries of the per-synapse array `x` of `whole` whose target is in `r`, plus `shift`, and set the column pointers.
-function _cut_columns!(dest, colptr, whole, r::UnitRange{Int}, x, shift = nothing)
+# Copy into `dest` the entries of the per-synapse array `x` of `whole` whose target is in `r`, changed by `convert`, and set the column pointers.
+function _cut_columns!(dest, colptr, whole, r::NeuronList, x, convert::F = identity) where {F}
     isempty(dest) && isempty(x) && return dest                      # an array that is not stored
     n = 0
     colptr[1] = 1
     @inbounds for j in 1:(length(colptr)-1)
         for s in whole.colptr[j]:(whole.colptr[j+1]-1)
-            whole.I[s] in r && (dest[n+=1] = _shifted(x[s], shift))
+            whole.I[s] in r && (dest[n+=1] = convert(x[s]))
         end
         colptr[j+1] = n + 1
     end
@@ -190,7 +171,7 @@ end
 
 # In-place form of the slice of a `PerSynapseOrCommon` field: one value is common to all synapses, and is stored twice for a slice with
 # one synapse out of several delays.
-function _cut_delays!(dest, colptr, whole, r::UnitRange{Int}, x, n::Int)
+function _cut_delays!(dest, colptr, whole, r::NeuronList, x, n::Int)
     length(x) <= 1 && return _assign!(dest, x)
     _cut_columns!(resize!(dest, n), colptr, whole, r, x)
     n == 1 && push!(dest, dest[1])

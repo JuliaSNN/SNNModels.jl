@@ -11,23 +11,31 @@ Outputs   `merged_weights` (weights of one connection), `gather!` (the original 
 Current weights of the `k`-th connection of the model, in the order of the weights of the unsliced synapse (columns by presynaptic neuron,
 ascending postsynaptic index within a column).
 """
-merged_weights(pm::PartitionedModel, k::Integer) = _merge_per_synapse(pm.parts, k, c -> plasticity_value(c, :W))
+function merged_weights(pm::PartitionedModel, k::Integer)
+    synapses, neurons = _slices_of_synapse(pm, k)
+    return _merge_columns(synapses, [plasticity_value(c, :W) for c in synapses], _column_order(synapses, neurons))
+end
+
+# Slices of the `k`-th connection, a synapse, and the neurons of every partition in its postsynaptic population.
+_slices_of_synapse(pm::PartitionedModel, k::Integer) = [part.C[k] for part in pm.parts], pm.slices[_target_position(pm, pm.conns[k])]
 
 # ---- connections ----------------------------------------------------------------------------------------------------------------
 
 function _gather_connection!(c::SpikingSynapse, pm::PartitionedModel, k::Integer)
-    synapses, slices = SpikingSynapse[part.C[k] for part in pm.parts], pm.slices[_target_position(pm, c)]
-    any(t -> t.synapse == k, pm.turnovers) && _gather_structure!(c, synapses, slices)
-    _gather_fields!(c, synapses, pm.conn_layouts[k], Pieces(length(c.fireI), slices, synapses))
+    synapses, neurons = _slices_of_synapse(pm, k)
+    pieces = Pieces(length(c.fireI), neurons, synapses)
+    any(t -> t.synapse == k, pm.turnovers) && _gather_structure!(c, pieces)
+    _gather_fields!(c, synapses, pm.conn_layouts[k], pieces)
     return nothing
 end
 
 _target_position(pm::PartitionedModel, c) = findfirst(p -> p.id == c.targets[:post], pm.pops)
 
 # Structure of a synapse that was rewired. The object `c` and its rules stay the same.
-function _gather_structure!(c::SpikingSynapse, synapses, slices)
-    colptr, I = _merge_colptr(synapses), _merge_targets(synapses, slices)
-    W = _merge_columns(synapses, [q.W for q in synapses])
+function _gather_structure!(c::SpikingSynapse, pieces::Pieces)
+    (; synapses, neurons, order) = pieces
+    colptr, I = _merge_colptr(synapses), _merge_targets(synapses, neurons, order)
+    W = _merge_columns(synapses, [q.W for q in synapses], order)
     _set_sparse_storage!(c, _rowptr_int32(I, length(c.rowptr) - 1), colptr, I, _column_index(colptr), W)
     invalidate_chunk_ptr!(c.chunkptr)
     return nothing

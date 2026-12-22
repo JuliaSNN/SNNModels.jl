@@ -13,8 +13,8 @@ Outputs   `LocalPoissonStimulus`, `LocalCurrentStimulus` with their `stimulate!`
 =#
 
 # Positions, in the list `neurons` of a stimulus, of the numbers that a partition with the neurons `r` draws.
-_drawn_positions(neurons, r::UnitRange{Int}, ::Random.TaskLocalRNG) = eachindex(neurons)
-_drawn_positions(neurons, r::UnitRange{Int}, ::Random.Xoshiro) = findall(in(r), neurons)
+_drawn_positions(neurons, r::NeuronList, ::Random.TaskLocalRNG) = eachindex(neurons)
+_drawn_positions(neurons, r::NeuronList, ::Random.Xoshiro) = findall(i -> i in r, neurons)
 
 # ---- Poisson input --------------------------------------------------------------------------------------------------------------
 
@@ -35,10 +35,10 @@ struct LocalPoissonStimulus{VFT<:AbstractVector,RT<:Random.AbstractRNG} <: Abstr
     records::Dict
 end
 
-function _slice_stimulus(s::PoissonStimulus, param, pop, post, r::UnitRange{Int}, rng)
+function _slice_stimulus(s::PoissonStimulus, param, pop, post, r::NeuronList, rng)
     targets = Dict{Symbol,Any}(:pre => :PoissonStim, :post => post.id)
     g, _ = synaptic_target(targets, post, _target_symbols(post, s.targets[:sym])...)
-    local_index = Int[i in r ? i - first(r) + 1 : 0 for i in s.neurons[_drawn_positions(s.neurons, r, rng)]]
+    local_index = Int[i in r ? _local_index(r, i) : 0 for i in s.neurons[_drawn_positions(s.neurons, r, rng)]]
     return LocalPoissonStimulus(randstring(12), s.name, param, local_index, g, rng, targets, Dict())
 end
 
@@ -78,7 +78,7 @@ struct LocalCurrentStimulus{VFT<:AbstractVector,RT<:Random.AbstractRNG} <: Abstr
     records::Dict
 end
 
-function _slice_stimulus(s::CurrentStimulus, param, pop, post, r::UnitRange{Int}, rng)
+function _slice_stimulus(s::CurrentStimulus, param, pop, post, r::NeuronList, rng)
     # the stimulus stores the vector it writes, not its name
     field = findfirst(f -> getfield(pop, f) === s.I, fieldnames(typeof(pop)))
     field === nothing && throw(ArgumentError(
@@ -86,8 +86,8 @@ function _slice_stimulus(s::CurrentStimulus, param, pop, post, r::UnitRange{Int}
 
     # `positions` count along the numbers that are drawn, not along the list of the original stimulus
     drawn = s.neurons[_drawn_positions(s.neurons, r, rng)]
-    positions = findall(in(r), drawn)
-    neurons = Int[drawn[k] - first(r) + 1 for k in positions]
+    positions = findall(i -> i in r, drawn)
+    neurons = Int[_local_index(r, drawn[k]) for k in positions]
 
     local_param = CurrentNoise(; I_base = param.I_base[r], I_dist = param.I_dist, α = param.α[r])
     targets = Dict{Symbol,Any}(s.targets..., :post => post.id)

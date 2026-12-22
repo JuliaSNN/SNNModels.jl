@@ -32,6 +32,7 @@ const CONTINUED = (
     "dense voltage rule, delayed potential" => () -> ei_network(; delay = 8, ltp = vSTDPDenseParameter(delay_uv = 0.7f0)),
     "receptors with an explicit rise" =>
         () -> ei_network(; excitatory = N -> AdEx(; N, name = "E", synapse = PSM.ReceptorSynapse()), exc = :glu, inh = :gaba, μ_layer = 8.0),
+    "receptors in a matrix" => () -> ei_network(; excitatory = N -> GLIF(; N, name = "E"), exc = :r1, inh = :r1, μ_layer = 150.0),
     "Tripod" => tripod_network,
     "turnover" => () -> ei_network(; delay = :het, ltp = vSTDPParameter(A_LTP = 1.0f-2, θ_LTP = -60.0f0), stp = MarkramSTPParameterEvent(),
                                    meta = EE -> [MetaPlasticity(RandomTurnover(τ = 7.0f0, threshold = 0.2f0, μ = 1.0f0), EE), normalised(EE)...]),
@@ -52,17 +53,24 @@ end
     A = run_serial!(build(); chunks = [40.0f0, 60.0f0], plastic = true)
     B, clock = build(), Time()
     run_serial!(B; chunks = [40.0f0], plastic = true, time = clock)
-    for nparts in (3,)
-        pm = run_partitions!(B, nparts; chunks = [60.0f0], plastic = true, time = clock)
-        @test isempty(differences(A, B, pm))
-        @test get_time(clock) ≈ 100
-    end
+    pm = run_partitions!(B, 3; chunks = [60.0f0], plastic = true, time = clock)
+    @test isempty(differences(A, B, pm))
+    @test get_time(clock) ≈ 100
 end
 
-@testset "gather! and continue serially: $name" for (name, build) in CONTINUED
+@testset "partition of a model that has run, scattered neurons: $name" for (name, build) in CONTINUED
+    A = run_serial!(build(); chunks = [40.0f0, 60.0f0], plastic = true)
+    B, clock = build(), Time()
+    run_serial!(B; chunks = [40.0f0], plastic = true, time = clock)
+    pm = run_partitions!(B, 3; chunks = [60.0f0], plastic = true, time = clock, assignment = assign(B, 3, random_exact_owners))
+    @test isempty(differences(A, B, pm))
+end
+
+@testset "gather! and continue serially: $name, $(owners === nothing ? "contiguous" : "scattered") neurons" for (name, build) in CONTINUED,
+                                                                                    owners in (nothing, random_exact_owners)
     A = run_serial!(build(); chunks = [40.0f0, 30.0f0, 30.0f0], plastic = true)
     B, clock = build(), Time()
-    pm = run_partitions!(B, 3; chunks = [40.0f0, 30.0f0], plastic = true, time = clock)
+    pm = run_partitions!(B, 3; chunks = [40.0f0, 30.0f0], plastic = true, time = clock, assignment = assign(B, 3, owners))
     gather!(pm)
     run_serial!(B; chunks = [30.0f0], plastic = true, time = clock)
     @test isempty(serial_differences(A, B))
@@ -79,6 +87,16 @@ end
     @test_throws "in flight" partition(net.P, net.C, net.S, 2; dt = PDT, exchange = :block, time = clock)
     fresh = ei_network(; delay = 8)
     @test_throws "in flight" gather!(partition(fresh.P, fresh.C, fresh.S, 2; dt = PDT, exchange = :block))
+end
+
+@testset "partitioned again with other lists" begin
+    build() = ei_network(; delay = :het, ltp = STDPGerstner(), stimuli = mixed_input)
+    A = run_serial!(build(); chunks = [30.0f0, 30.0f0, 40.0f0], plastic = true)
+    B, clock = build(), Time()
+    for (owners, duration) in ((random_owners, 30.0f0), (nothing, 30.0f0), (descending_owners, 40.0f0))
+        gather!(run_partitions!(B, 3; chunks = [duration], plastic = true, time = clock, assignment = assign(B, 3, owners)))
+    end
+    @test isempty(serial_differences(A, B))
 end
 
 @testset "steps of a run" begin

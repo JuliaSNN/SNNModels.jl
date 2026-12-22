@@ -1,5 +1,5 @@
 #=
-Slices of the connections. A partition stores the synapses that end on its own neurons (the rows `r` of the weight matrix), so every
+Slices of the connections. A partition stores the synapses that end on its own neurons (the rows of the weight matrix in the list `r`), so every
 weight and every postsynaptic trace has one writer. The metaplasticity objects act on the incoming weights of each neuron and are sliced
 like the synapses they refer to.
 
@@ -63,12 +63,12 @@ end
 """
     _restrict_csc(colptr, I, W, r) -> (matrix, keep)
 
-Rows `r` of the CSC matrix `(colptr, I, W)` as a `length(r) x Npre` matrix. The entries of a column keep their order; `keep` holds the
+Rows in the ascending list `r` of the CSC matrix `(colptr, I, W)` as a `length(r) x Npre` matrix. The entries of a column keep their order; `keep` holds the
 positions, in the full storage, of the entries that remain.
 """
-function _restrict_csc(colptr, I, W, r::UnitRange{Int})
+function _restrict_csc(colptr, I, W, r::NeuronList)
     Npre = length(colptr) - 1
-    keep = findall(in(r), I)
+    keep = findall(i -> i in r, I)
 
     local_colptr = Vector{Int}(undef, Npre + 1)
     local_colptr[1] = 1
@@ -79,7 +79,7 @@ function _restrict_csc(colptr, I, W, r::UnitRange{Int})
         end
         local_colptr[j+1] = n + 1
     end
-    rows = [Int(I[s]) - first(r) + 1 for s in keep]
+    rows = Int[_local_index(r, I[s]) for s in keep]
     return SparseMatrixCSC(length(r), Npre, local_colptr, rows, W[keep]), keep
 end
 
@@ -95,12 +95,12 @@ end
 """
     _slice_synapse(c, layout, proxy, post, r, delay) -> SpikingSynapse
 
-Synapse from `proxy` onto the slice `post` (rows `r`) with the weights, efficacies, rules and rule state of `c`, whose layout is `layout`. `delay` is
+Synapse from `proxy` onto the slice `post` (neurons `r`) with the weights, efficacies, rules and rule state of `c`, whose layout is `layout`. `delay` is
 the delay parameter of `c` prepared for the partitions, or `nothing` (see `_delay_for_slices`).
 
 The structure of the slice and its references to the two populations come from the constructor, the other fields from the layout.
 """
-function _slice_synapse(c::SpikingSynapse, layout::PartitionLayout, proxy::Identity, post, r::UnitRange{Int}, delay)
+function _slice_synapse(c::SpikingSynapse, layout::PartitionLayout, proxy::Identity, post, r::NeuronList, delay)
     weights, keep = _restrict_csc(c.colptr, c.I, c.W, r)
     cut = Cut(length(c.fireI), r; synapses = keep, nsynapses = length(c.W))
     slice(f, x = getfield(c, f)) = _slice_field(layout.roles[f], x, cut, "synapse $(c.name).$f")

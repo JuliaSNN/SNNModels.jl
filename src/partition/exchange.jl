@@ -7,31 +7,29 @@ Outputs   `Outbox`; the proxy of a source population (`Identity` with a fed spik
 =#
 
 """
-    Outbox(Nlocal, D, offset)
+    Outbox(neurons, D)
 
 Spikes emitted by one partition for one source population, in two buffers used in turn (one is written while the other is read).
-`ids[b]` holds the global neuron indices of `D` steps, in step order; `last[b][k]+1 : last[b][k+1]` are the entries of the `k`-th
-step. `offset` is the global index of the first neuron of the slice, minus 1.
+`ids[b]` holds the neurons that fired in `D` steps, as numbers of the whole population, in step order and ascending within a step;
+`last[b][k]+1 : last[b][k+1]` are the entries of the `k`-th step. `neurons`: neurons of the partition in the population.
 """
 mutable struct Outbox                     # mutable: passed by reference to a dynamically dispatched function, without a copy per step
     const ids::NTuple{2,Vector{Int32}}
     const last::NTuple{2,Vector{Int32}}
-    const offset::Int
+    const neurons::NeuronList
 end
 
-function Outbox(Nlocal::Integer, D::Integer, offset::Integer)
-    ids() = Vector{Int32}(undef, max(Nlocal * D, 1))      # at most one spike per neuron and step
+function Outbox(neurons::NeuronList, D::Integer)
+    ids() = Vector{Int32}(undef, length(neurons) * D)     # at most one spike per neuron and step
     last() = zeros(Int32, D + 1 + 32)                     # 32 spare entries: the arrays of two partitions share no cache line
-    return Outbox((ids(), ids()), (last(), last()), Int(offset))
+    return Outbox((ids(), ids()), (last(), last()), neurons)
 end
 
 # Post the first `nspikes` entries of the local list `idx` as step `k` of buffer `b`.
 @inline function _post_spikes!(outbox::Outbox, b::Int, k::Int, idx::Vector{Int32}, nspikes::Int)
     ids, last = outbox.ids[b], outbox.last[b]
     n = Int(last[k])
-    @inbounds for q in 1:nspikes
-        ids[n+q] = idx[q] + outbox.offset
-    end
+    _write_neurons!(ids, n, idx, nspikes, outbox.neurons)
     last[k+1] = n + nspikes
     return nothing
 end
@@ -62,8 +60,8 @@ function _clear_proxy!(proxy::Identity)
     return nothing
 end
 
-# Spikes of step `k` of buffer `b` of all partitions. The slices are contiguous and read in order: the list is ascending, as in a
-# serial run.
+# Spikes of step `k` of buffer `b` of all partitions, one partition after the other. The list is ascending, as in a serial run, if the slices
+# follow one another in the population; otherwise `_sort_proxy!` sorts it.
 function _feed_proxy!(proxy::Identity, outboxes::Vector{Outbox}, b::Int, k::Int)
     _clear_proxy!(proxy)
     fire, idx = proxy.fire, proxy.spikes.idx
@@ -79,5 +77,18 @@ function _feed_proxy!(proxy::Identity, outboxes::Vector{Outbox}, b::Int, k::Int)
         end
     end
     proxy.spikes.n = n
+    return nothing
+end
+
+# Put the spikes that `_feed_proxy!` has just written in ascending order: those of each partition are an ascending run. The synapses then add the
+# spikes to a neuron in the order of the serial run, which the rounding of the sums depends on.
+function _sort_proxy!(proxy::Identity, outboxes::Vector{Outbox}, b::Int, k::Int, buffer::MergeBuffer)
+    n = 0
+    @inbounds for (p, outbox) in enumerate(outboxes)
+        last = outbox.last[b]
+        n += last[k+1] - last[k]
+        buffer.ends[p] = n
+    end
+    _merge_runs!(proxy.spikes.idx, buffer.spare, 1, buffer.ends, length(outboxes))
     return nothing
 end

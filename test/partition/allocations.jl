@@ -47,16 +47,23 @@ const RULES = (
     for plastic in (false, true)
         @test (plastic, serial_bytes(build(), plastic)) == (plastic, 0)
         @test (plastic, partitioned_bytes(build(), plastic)) == (plastic, 0)
+        @test (plastic, partitioned_bytes(build(), plastic; owners = random_owners)) == (plastic, 0)
     end
-    rule == "random input" && @test partitioned_bytes(build(), true; streams = :independent) == 0
+    if rule == "random input"
+        @test partitioned_bytes(build(), true; streams = :independent) == 0
+        @test partitioned_bytes(build(), true; streams = :independent, owners = random_owners) == 0
+    end
 end
 
 @testset "bytes per step of $model" for model in (IF, AdEx, ExtendedIF, GLIF, HH, IZ, MorrisLecar, Tripod, BallAndStick, Multipod)
     for plastic in (false, true)
         @test partitioned_bytes(network([model(; N = 96)]), plastic) == 0
+        @test partitioned_bytes(network([model(; N = 96)]), plastic; owners = random_owners) == 0
     end
 end
 
 @testset "bytes per step with an exchange period" begin
-    @test partitioned_bytes(ei_network(; delay = 8, stimuli = random_input), false; exchange = :block) == 0
+    for owners in (nothing, random_owners)
+        @test partitioned_bytes(ei_network(; delay = 8, stimuli = random_input), false; exchange = :block, owners) == 0
+    end
 end

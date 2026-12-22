@@ -2,8 +2,8 @@
 Partitioned simulation of one network on several cores.
 
 Purpose   `partition(model, nparts; dt)` splits a network into `nparts` smaller models that run at the same time and exchange their
-          spikes. Partition p owns a contiguous slice of every population and all the synapses that end on it, so every postsynaptic
-          variable and every weight has one writer.
+          spikes. Partition p owns some neurons of every population, a contiguous slice or any ascending list, and all the synapses that end
+          on them, so every postsynaptic variable and every weight has one writer.
 Inputs    the populations, connections and stimuli of a model (`compose`), and the time step.
 Outputs   a `PartitionedModel`, run with `sim!` / `train!`. Records are merged into the original populations; `gather!` writes the
           final state back into the original model. With one partition the serial loop runs on the original model.
@@ -26,6 +26,8 @@ draws of the serial step in the serial order, so the copies stay equal and the r
 =#
 
 include("barrier.jl")               # spin barrier between the workers, thread pinning
+include("neurons.jl")               # neurons of the partitions: contiguous slices and scattered lists
+include("merging.jl")               # spikes and per-synapse arrays of the partitions in the order of the whole
 include("exchange.jl")              # outboxes of the partitions and proxies of the source populations
 include("layout/roles.jl")          # roles of a field, `PartitionLayout`, `partition_layout`
 include("layout/inference.jl")      # roles of the fields that are not declared
@@ -35,12 +37,11 @@ include("layout/synapse_models.jl") # ... of the synaptic models
 include("layout/connections.jl")    # ... of the connections and of the plasticity rules
 include("layout/stimuli.jl")        # ... of the stimuli
 include("layout/guards.jl")         # checks during a run of what was inferred
-include("slicing.jl")               # slice bounds, slices of the populations
+include("slicing.jl")               # slices of the populations
 include("slicing_connections.jl")   # slices of the synapses and of the post-side metaplasticity
 include("streams.jl")               # private streams of the partitions
 include("slicing_stimuli.jl")       # slices of the stimuli
 include("private_stimuli.jl")       # stimuli with private noise per neuron
-include("merging.jl")               # per-synapse arrays of the partitions in the order of the whole synapse
 include("turnover.jl")              # structural turnover of the whole synapse
 include("fire_log.jl")              # spikes of a slice for the `:fire` record
 include("model.jl")                 # `Partition`, `PartitionedModel`

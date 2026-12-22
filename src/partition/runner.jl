@@ -95,8 +95,9 @@ function _phase_b_with_turnover!(pm::PartitionedModel, mine, barrier::PartitionB
 end
 
 function _feed_proxies!(part::Partition, pm::PartitionedModel, b::Int, k::Int)
-    for (proxy, outboxes) in zip(part.proxies, pm.outboxes)
+    for (proxy, outboxes, in_order) in zip(part.proxies, pm.outboxes, pm.in_order)
         _feed_proxy!(proxy, outboxes, b, k)
+        in_order || _sort_proxy!(proxy, outboxes, b, k, part.merging)
     end
     return nothing
 end
