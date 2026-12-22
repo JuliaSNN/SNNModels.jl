@@ -5,6 +5,9 @@ using SNNModels
 const PSM = SNNModels
 const PDT = 0.1f0                     # time step of all partition tests (ms)
 
+# the partitions replace the threaded loops: another test file may have left them on
+set_neurons_per_thread!(0)
+
 # ---- networks -------------------------------------------------------------------------------------------------------------------
 # A network is a NamedTuple (P, C, S) of populations, connections and stimuli; the connections of `ei_network` are EE, EI, IE, II.
 
