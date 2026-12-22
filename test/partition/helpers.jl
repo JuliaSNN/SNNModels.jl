@@ -103,7 +103,8 @@ same(a::AbstractArray, b::AbstractArray) = size(a) == size(b) && all(isequal.(a,
 note!(out, name, a, b) = (same(a, b) || push!(out, name); out)
 
 # written part of the `:fire` events and of a dense record
-fire_events(p) = (n = 1:PSM._written_events(p); (p.records[:fire][:times_buf][n], p.records[:fire][:neurons_buf][n]))
+written_events(p) = length(p.records[:fire][:times_buf]) - p.records[:meta][:allocated][:fire]
+fire_events(p) = (n = 1:written_events(p); (p.records[:fire][:times_buf][n], p.records[:fire][:neurons_buf][n]))
 function dense_samples(p, key)
     record = p.records[key]
     return selectdim(record, ndims(record), 1:(size(record, ndims(record))-get(p.records[:meta][:allocated], key, 0)))

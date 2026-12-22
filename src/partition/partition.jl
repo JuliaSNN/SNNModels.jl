@@ -6,7 +6,7 @@ Purpose   `partition(model, nparts; dt)` splits a network into `nparts` smaller 
           variable and every weight has one writer.
 Inputs    the populations, connections and stimuli of a model (`compose`), and the time step.
 Outputs   a `PartitionedModel`, run with `sim!` / `train!`. Records are merged into the original populations; `gather!` writes the
-          final state back into the original model.
+          final state back into the original model. With one partition the serial loop runs on the original model.
 
 Every presynaptic population is represented in a partition by a proxy (`Identity` with a fed spike list of the full size): a synapse
 `proxy -> local slice` is an ordinary `SpikingSynapse`, and the integrate, forward and plasticity functions run unchanged on the slices.
@@ -31,9 +31,11 @@ include("slicing_stimuli.jl")       # slices of the stimuli
 include("private_stimuli.jl")       # stimuli with private noise per neuron
 include("merging.jl")               # per-synapse arrays of the partitions in the order of the whole synapse
 include("turnover.jl")              # structural turnover of the whole synapse
-include("model.jl")                 # `Partition`, `PartitionedModel`, `partition`
+include("fire_log.jl")              # spikes of a slice for the `:fire` record
+include("model.jl")                 # `Partition`, `PartitionedModel`
+include("records.jl")               # records of a run: rows of the original buffers, logs of the spikes, `merge_records!`
+include("build.jl")                 # `partition`: checks and construction
 include("runner.jl")                # `run_partitioned!`, `sim!`, `train!`
-include("records.jl")               # monitors of the slices, `merge_records!`
 include("gather.jl")                # state of the partitions written back: `merged_weights`, `gather!`
 
 export gather!, merged_weights, partition, PartitionedModel, run_partitioned!, merge_records!, min_delay_steps

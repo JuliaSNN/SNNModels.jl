@@ -191,6 +191,9 @@ end
     _ts("independent_streams",    "partition/independent_streams.jl")
     _ts("partition_turnover",     "partition/turnover.jl")
     _ts("partition_continuation", "partition/continuation.jl")
+    _ts("partition_single",       "partition/single_partition.jl")
+    _ts("partition_records",      "partition/records.jl")
+    _ts("partition_allocations",  "partition/allocations.jl")
 end
 
 # ── Timing report ─────────────────────────────────────────────────────────────

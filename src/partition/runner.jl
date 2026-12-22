@@ -6,7 +6,8 @@ Outputs   `run_partitioned!`, `sim!`, `train!`: they advance the partitions and 
 =#
 
 # ---- one step of one partition --------------------------------------------------------------------------------------------------
-# Every component runs behind a function barrier: the vectors of a partition have abstract element types (see `_run!`).
+# Every component runs behind a function barrier: the vectors of a partition have abstract element types (see `_run!`). The barrier takes
+# the component and its parameter, both read here: a parameter field of abstract type read behind the barrier would be copied at every step.
 
 function _step_population!(p::AbstractPopulation, param, dtr, T, plastic::Bool)
     dt = _step_dt(p, dtr[])
@@ -17,7 +18,7 @@ function _step_population!(p::AbstractPopulation, param, dtr, T, plastic::Bool)
     return nothing
 end
 
-_step_connection!(c, dtr, T, plastic::Bool) =
+_step_connection!(@nospecialize(c), dtr, T, plastic::Bool) =
     plastic ? _train_component!(c, getfield(c, :param), dtr, T) : _sim_component!(c, getfield(c, :param), dtr, T)
 
 # The stimuli draw from the task-local stream: it is replaced by the common stream of the partition. Private streams are in the stimuli.
@@ -34,7 +35,7 @@ end
 # Phase A: clock, stimuli, populations; the spikes go to step `k` of outbox buffer `b`.
 function _phase_a!(part::Partition, pm::PartitionedModel, b::Int, k::Int, dtr, plastic::Bool)
     T = part.time
-    record_zero!(part.P, part.C, part.S, T)
+    get_time(T) > 0 || _record_partition!(part, T)            # the sample at time 0, before the first step
     update_time!(T, dtr[])
 
     _run_stimuli!(part, dtr)
@@ -44,10 +45,7 @@ function _phase_a!(part::Partition, pm::PartitionedModel, b::Int, k::Int, dtr, p
     for (source, outboxes) in zip(pm.sources, pm.outboxes)
         _post_population_spikes!(part.P[source], outboxes[part.id], b, k)
     end
-    for p in part.P
-        record!(p, T)
-        nothing                       # keeps the value of `record!` from being boxed
-    end
+    _record_partition!(part, T)
     return nothing
 end
 
@@ -173,12 +171,13 @@ end
     run_partitioned!(pm, nsteps; plastic = false, workers = pm.nparts, pin = true, merge = true, seed = nothing)
 
 Run a partitioned model for `duration` (ms), without (`sim!`) or with (`train!`, `plastic = true`) plasticity. Returns the wall time of
-the simulation loop in seconds. A run continues where the previous one stopped.
+the simulation loop in seconds. A run continues where the previous one stopped. A model with one partition is run by the serial loop.
 
 # Keywords
 - `workers = pm.nparts`: number of threads; with fewer workers than partitions, a worker runs several partitions.
 - `pin = true`: pin every worker to one core during the run (Linux, more than one worker).
-- `merge = true`: move the records into the original populations at the end (see [`merge_records!`](@ref)).
+- `merge = true`: append the recorded spikes to the records of the original populations at the end. With `false` they stay in the
+  partitions until [`merge_records!`](@ref) or the end of a later run; the other recorded variables are written in place in both cases.
 - `seed`: re-seed the random stream of the model, and the private streams of `streams = :independent` with it, as `Random.seed!(seed)`
   before `partition` does.
 """
@@ -187,17 +186,37 @@ function run_partitioned!(pm::PartitionedModel, nsteps::Integer; plastic::Bool =
                           neurons_per_thread = nothing)
     _check_run(pm, nsteps, workers, perturbation!, pbar, neurons_per_thread)
     seed === nothing || foreach(part -> _seed_streams!(part, Int(seed)), pm.parts)
-    for part in pm.parts
-        _allocate_records!(part.P, part.C, part.S, Float32(pm.dt), Float32(duration))
-    end
 
     # the stimuli run on the streams of the partitions: the stream of the caller is put back at the end
     caller_rng = copy(Random.default_rng())
-    elapsed = try
-        _run_workers!(pm, Int(nsteps), Int(workers), plastic, pin)
+    try
+        pm.nparts == 1 && return _run_unsplit!(pm, Int(nsteps), duration, plastic)
+        return _run_split!(pm, Int(nsteps), duration, Int(workers), plastic, pin, merge)
     finally
         copy!(Random.default_rng(), caller_rng)
     end
+end
+
+# Serial loop on the original model, with the stream of the partitioned model. Returns the wall time of the loop.
+function _run_unsplit!(pm::PartitionedModel, nsteps::Int, duration, plastic::Bool)
+    whole = only(pm.parts)
+    (; P, C, S, time, rng) = whole
+    _allocate_records!(P, C, S, Float32(pm.dt), Float32(duration))
+
+    copy!(Random.default_rng(), rng)
+    start = time_ns()
+    with_flush_subnormals(true) do
+        _run_loop!(plastic ? _train_step! : _sim_step!, P, C, S, pm.dt, Ref(pm.dt), 1:nsteps, time, nothing, get_time(time))
+    end
+    elapsed = (time_ns() - start) * 1e-9
+    copy!(rng, Random.default_rng())
+    return elapsed
+end
+
+function _run_split!(pm::PartitionedModel, nsteps::Int, duration, workers::Int, plastic::Bool, pin::Bool, merge::Bool)
+    _open_records!(pm, nsteps, duration)
+    elapsed = _run_workers!(pm, nsteps, workers, plastic, pin)
+    _close_records!(pm)
 
     pm.nblocks += nsteps ÷ pm.D
     update_time!(pm.time, pm.parts[1].time)

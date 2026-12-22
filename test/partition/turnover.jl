@@ -54,6 +54,20 @@ end
     @test count(>(250), targets(A)) > 2count(>(250), targets(build()))
 end
 
+@testset "weights are copied bit for bit" begin
+    # a subnormal weight and a negative zero go through an event, during which subnormal results are flushed to zero
+    build() = begin
+        net = ei_network(; meta = EE -> [turnover(EE; τ = 0.1f0, threshold = 0.05f0)])
+        net.C[1].W .= ifelse.(isodd.(eachindex(net.C[1].W)), 1.0f-40, -0.0f0)
+        net
+    end
+    A = run_serial!(build(); chunks = [1.0f0], plastic = true)
+    B = build()
+    pm = run_partitions!(B, 3; chunks = [1.0f0], plastic = true)
+    @test reinterpret(UInt32, merged_weights(pm, 1)) == reinterpret(UInt32, A.C[1].W)
+    @test count(==(reinterpret(UInt32, 1.0f-40)), reinterpret(UInt32, A.C[1].W)) > 100
+end
+
 @testset "partitions without synapses" begin
     # Few synapses with different delays, whose neurons fire often: the only synapses of a partition and the largest of its delays
     # move to another partition while spikes are in flight.

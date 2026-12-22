@@ -177,8 +177,14 @@ partitions. To continue on the same streams, run `pm` again instead.
 
 Not supported with `exchange = :block` for a model with synapses (`ArgumentError`): the partitions hold spikes that the serial model has
 delivered to its delay buffers.
+
+With one partition the model already has this state: only the random stream is set.
 """
 function gather!(pm::PartitionedModel)
+    if pm.nparts == 1                                     # the runs act on the original objects
+        copy!(Random.default_rng(), only(pm.parts).rng)
+        return pm
+    end
     pm.exchange === :block && !isempty(pm.sources) && throw(ArgumentError(
         "gather!: with exchange = :block the spikes in flight are held in the exchange buffers; use exchange = :in_step"))
 

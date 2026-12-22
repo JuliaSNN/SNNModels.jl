@@ -129,6 +129,14 @@ end
     end
 end
 
+@testset "a slice has its own copy of a mutable parameter" begin
+    for (p, field) in ((AdEx(N = 64), :param), (Tripod(N = 64), :adex))
+        original, copied = getfield(p, field), getfield(PSM._slice_population(p, 1:32), field)
+        @test copied !== original
+        @test all(isequal(getfield(copied, f), getfield(original, f)) for f in fieldnames(typeof(original)))
+    end
+end
+
 @testset "as many receptors, currents or parameter sets as neurons" begin
     # small tables whose length is by chance the number of neurons are not values per neuron
     E = GLIF(; N = 3, param = GLIFParameter(5), synapse = AlphaCurrentSynapse(τ = [2.0, 3.0, 4.0]))

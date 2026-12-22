@@ -120,7 +120,8 @@ end
 function _slice_value(x::Union{AbstractGeneralizedIFParameter,AbstractSynapseParameter}, s::RowSlice, what::String)
     T = typeof(x)
     fields = ntuple(i -> _slice_parameter(x, Val(fieldname(T, i)), getfield(x, i), s, "$what.$(fieldname(T, i))"), fieldcount(T))
-    all(i -> fields[i] === getfield(x, i), 1:fieldcount(T)) && return x
+    # a mutable parameter is copied: a later change of the original does not reach the partitions
+    !ismutable(x) && all(i -> fields[i] === getfield(x, i), 1:fieldcount(T)) && return x
     return T(fields...)
 end
 
