@@ -22,9 +22,25 @@
 - **Partitioned simulation** (`partition`, `run_partitioned!`, `merge_records!`, `merged_weights`, `gather!`, `min_delay_steps`; `src/partition/`): a network is split into partitions that own a slice of every population and the synapses that end on it, and run on one thread each. `sim!(pm, duration)` and `train!(pm, duration)` run them. With the default exchange inside every step (`:in_step`) the results equal the serial run bit for bit if every slice starts on a multiple of 16 neurons (the default `align = 16`) and has at least 32 neurons; `:block` exchanges the spikes once per smallest delay. Random input (`PoissonStimulus`, `PoissonStimulusLayer`, `CurrentNoise`) and `RandomTurnover` make the draws of the serial run, so the results do not depend on the number of partitions. `gather!` writes the state back, and the model can be continued serially. Unsupported components raise an `ArgumentError` that names them. `neurons_per_thread` is unchanged. Records are written by the partitions into the buffers of the original populations and the spikes are merged once per run, at a cost that does not depend on the samples of earlier runs. `partition(model, 1; dt)` runs the serial loop on the original model.
 - **Random streams of a partitioned run**: `partition(...; streams = :replay)` (default) makes the draws of the serial run in every partition, for exact comparison with it. `streams = :independent` draws the noise that is private to a neuron (`PoissonStimulus`, `CurrentNoise`) in its partition only, from one stream per partition and stimulus derived from the stream of the model: the cost of the noise is divided among the partitions. Draws common to the neurons (`PoissonLayer`, `RandomTurnover`, a random rate of `PoissonVariable`) stay the same in all partitions. The results are then reproducible for a seed and a number of partitions, and have the statistics of the serial run but not its spikes. Test: `test/partition/independent_streams.jl`.
 
-## 2.6.1 - 2026-12-21
+## 2.6.1 - 2026-12-22
 
-Patch release: docstring and reference clean-up (issue #84) and new tests. No change of behaviour or of results.
+Patch release: faster threaded synapses, docstring and reference clean-up (issue #84) and new tests. No change of results.
+Version 2.6.0 was not registered: updating from 2.5.0 brings the changes of both sections.
+
+### Breaking changes (from 2.5.0)
+
+- **`Poisson` is no longer exported.** Use `PoissonPopulation`, or `SNNModels.Poisson` (same type, deprecated).
+- **`SpikingNeuralNetworks` 2.1.0 and earlier**: `SNN.Poisson(...)` raises an `UndefVarError` with this version. Use `SNN.SNNModels.PoissonPopulation`, or `SpikingNeuralNetworks` 2.2.0, which
+  provides both names. The package itself loads.
+- **Saved files**: a model with a `PoissonPopulation` saved with this version cannot be read by 2.5.0 and earlier. Older files load here.
+
+### Improved
+
+- **Threaded synapses start at 3000 operations per step** (`SNNModels.SYN_MIN_OPS[]`, was 8000; spikes times fan-out). With the old value the spike delivery of most networks stayed on one core.
+  Only runs with `neurons_per_thread > 0` are affected; results are bit-identical for any value. With 4 threads the value 3000 gives the plastic networks their gain (AdEx with STDP, 50 000 neurons: 1360 ms per simulated second at 8000, 986 at 3000)
+  and no measured network loses more than about 4 % against 8000; a threshold of 1000 is faster for LIF at 50 000 neurons (506, 496 and 369 ms at 8000, 3000 and 1000) but slower for small dense populations (8 populations: 1132, 1178 and 1327 ms; serial 1026 ms).
+  Networks of 10 000 neurons and fewer gain little, and threading often does not pay there. `SNNModels.SYN_MIN_OPS[] = 8000` restores the old threshold.
+- **`set_optimal_neurons_per_thread!` also chooses the synapse threshold.** The keyword `syn_min_ops = [1000, 3000, 8000]` lists the candidates (a single value keeps the threshold fixed), timed jointly with the `neurons_per_thread` candidates; every returned row has the new field `syn_min_ops`. Candidates are timed interleaved after a warm-up (`warmup`, in steps), and threading off and the larger threshold are preferred unless another candidate is faster by more than 3 %. `train = true` times `train!` instead of `sim!`, which includes the plasticity kernels. With `set = false`, or on an error, both settings keep their previous values.
 
 ### Tests
 
