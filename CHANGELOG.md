@@ -1,6 +1,6 @@
 # SNNModels changelog
 
-## Unreleased
+## 2.6.3 - 2026-12-22
 
 Correctness release: the simulation time and the step counter are exact for any run length. Results at `dt = 0.125` ms below 2097 s (35 min) are bit-identical
 to 2.6.2, except for `Float64` spike lists with times off the grid of time steps (see "Changed types"); other long runs change, see below. Models that reset their clock and models with `AggregateScaling` change at any length. There is no option to
