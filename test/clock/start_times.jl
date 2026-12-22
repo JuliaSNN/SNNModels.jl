@@ -147,12 +147,12 @@ end
         E = _recorded_run(start, dt)
 
         @testset "spikes, start $start" begin
-            exact, relative = spiketimes(Float64, E), spiketimes(E; origin = start)
+            exact, relative = spiketimes(E), spiketimes(Float32, E; origin = start)
             reference_trains = spiketimes(Float64, reference)
-            @test exact isa Vector{Vector{Float64}} && relative isa Spiketimes
+            @test exact isa Spiketimes && relative isa Vector{Vector{Float32}}
             steps(trains, origin) = [round.(Int, (st .- origin) ./ dt) for st in trains]
             @test steps(exact, start) == steps(reference_trains, 0)
-            @test all(map((a, b) -> _same(a, b, dt; atol = 1e-5), relative, spiketimes(reference)))
+            @test all(map((a, b) -> _same(a, b, dt; atol = 1e-5), relative, spiketimes(Float32, reference)))
             # strict bounds, compared with the exact times; also for the spikes of a window relative to its start
             lo, hi = 100.5, 301.5
             window = spiketimes(E; interval = (start + lo, start + hi), origin = start + lo)
@@ -194,7 +194,7 @@ end
             @test bins(E, start) == bins(reference, 0.0)
             @test bins(E, start)[:, 2:end] |> sum == count(t -> 0 < t < 4000 * dt - 1e-3, reduce(vcat, spiketimes(Float64, reference)))
             @test all(isapprox.(isi(E), isi(reference); atol = 1e-5))
-            @test isi(E) isa Vector{Vector{Float32}}
+            @test isi(E) isa Vector{Vector{Float64}}
             @test ISI_CV2(E) ≈ ISI_CV2(reference) rtol = 1e-4
             @test ISI_CV(E) ≈ ISI_CV(reference) rtol = 1e-4
             @test SNNModels.CV(E) ≈ SNNModels.CV(reference) rtol = 1e-4
@@ -214,12 +214,12 @@ end
     E = _recorded_run(86_400_000.0, 0.1f0)
     logger = Test.TestLogger(respect_maxlog = true)
     SNNModels.Logging.with_logger(logger) do
-        spiketimes(E); spiketimes(E)
-        spiketimes(Float64, E); spiketimes(E; origin = 86_400_000.0)
+        spiketimes(Float32, E); spiketimes(Float32, E)
+        spiketimes(E); spiketimes(Float64, E); spiketimes(Float32, E; origin = 86_400_000.0)     # nothing is rounded
     end
     messages = [r.message for r in logger.logs]
     @test length(messages) == 1
-    @test occursin("spiketimes(Float64, p)", messages[1]) && occursin("origin", messages[1])
+    @test occursin("`spiketimes(p)`", messages[1]) && occursin("origin", messages[1])
 end
 
 # ── perturbation_test ────────────────────────────────────────────────────────

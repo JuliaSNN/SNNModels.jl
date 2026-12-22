@@ -27,15 +27,16 @@ abstract type AbstractGroup <: AbstractComponent end
 """
     Spiketimes
 
-Type alias for `Vector{Vector{Float32}}`: one vector of spike times (ms) per neuron.
+Type alias for `Vector{Vector{Float64}}`: one vector of spike times (ms) per neuron. `Spiketimes(trains)` converts trains of another
+precision. The functions on spike trains also take `Vector{Vector{Float32}}`, e.g. from `spiketimes(Float32, p)`.
 
 # Example
 ```julia
 using SpikingNeuralNetworks
-st = SNN.Spiketimes([[1.0f0, 5.0f0], Float32[]])   # neuron 1 fires at 1 and 5 ms, neuron 2 never
+st = SNN.Spiketimes([[1.0, 5.0], Float64[]])   # neuron 1 fires at 1 and 5 ms, neuron 2 never
 ```
 """
-Spiketimes = Vector{Vector{Float32}}
+const Spiketimes = Vector{Vector{Float64}}
 
 # Type of the fields that sum increments over the whole run without a decay in proportion to the sum: Float64 whatever the precision of the
 # model, since in Float32 an increment below half the spacing of the sum is lost

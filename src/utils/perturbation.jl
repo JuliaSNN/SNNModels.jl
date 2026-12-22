@@ -182,7 +182,7 @@ function _flush_component!(orig_obj, pert_obj, condition::String)
         cond_store isa AbstractDict && (cond_store = nothing)
 
         if key === :fire
-            st = spiketimes(Float64, pert_obj)
+            st = spiketimes(pert_obj)
             isnothing(cond_store) && (var_store[condition] = cond_store = PerturbationSpikeStore(length(st)))
             _push_window!(cond_store, st, tstart, tend)
         else
@@ -257,7 +257,7 @@ Spike windows (variable `:fire`) of one condition of an object with `N` neurons.
 - `N::Int`: neurons.
 - `times::Vector{Float64}`, `neuron::Vector{Int32}`: all spikes of all windows, parallel arrays.
   Inside a window the spikes are sorted by neuron, then by time (the order of
-  `spiketimes(Float64, pert_obj)` flattened neuron by neuron).
+  `spiketimes(pert_obj)` flattened neuron by neuron).
 - `offsets::Vector{Int}`: `length(store) + 1` entries, `offsets[1] = 1`; window `j` is the spikes
   `offsets[j] : offsets[j+1]-1` of `times`/`neuron` (an empty store has `offsets == [1]`).
 - `tstart`, `tend`, `ids`, `next_id`: as in [`PerturbationStore`](@ref).
@@ -369,7 +369,7 @@ function _unflatten_spikes(nt, N)
     for k in eachindex(nt.times)
         push!(st[nt.neuron[k]], nt.times[k])
     end
-    return _float32_trains(st)
+    return st
 end
 
 # Delete window with number n; returns true if it existed.
@@ -510,8 +510,8 @@ function _not_compactable(cs::AbstractDict, var::Symbol)
             return "window n = $k has no \"interval\"/\"data\" entries"
         d = e["data"]
         if var === :fire
-            (d isa AbstractVector && all(x -> x isa AbstractVector{Float32}, d)) ||
-                return "window n = $k is not a Spiketimes (Vector of Float32 vectors)"
+            (d isa AbstractVector && all(x -> x isa AbstractVector{<:Union{Float32,Float64}}, d)) ||
+                return "window n = $k is not a vector of spike trains (Float32 or Float64 vectors)"
             length(d) == length(cs[k1]["data"]) ||
                 return "window n = $k has $(length(d)) neurons, window n = $k1 has $(length(cs[k1]["data"]))"
         else
@@ -545,7 +545,7 @@ function _build_compact(cs::AbstractDict, var::Symbol)
 end
 
 _bits(x::AbstractArray{Float32}) = reinterpret(UInt32, vec(collect(x)))
-# times: Float32 in the legacy windows, Float64 in the store (an exact conversion)
+# times: Float32 or Float64 in the legacy windows, Float64 in the store (an exact conversion)
 _time_bits(x) = reinterpret(UInt64, Float64.(x))
 
 # Bitwise comparison of a compact store with the legacy dictionaries it replaces.
@@ -678,14 +678,14 @@ function _perturbation_record_dense(obj, variable::Symbol, condition::String, in
 end
 
 function _perturbation_record_fire(obj, condition::String, interval::AbstractRange)
-    result = spiketimes(Float64, obj; interval)   # exact times while splicing, `Spiketimes` returned
+    result = spiketimes(obj; interval)
 
     pert       = get(obj.records, :perturbation, nothing)
-    isnothing(pert) && return _float32_trains(result), interval
+    isnothing(pert) && return result, interval
     var_store  = get(pert, :fire, nothing)
-    isnothing(var_store) && return _float32_trains(result), interval
+    isnothing(var_store) && return result, interval
     cond_store = get(var_store, condition, nothing)
-    isnothing(cond_store) && return _float32_trains(result), interval
+    isnothing(cond_store) && return result, interval
     _check_not_legacy(obj, :fire, condition, cond_store)
 
     for k in _window_keys(cond_store)
@@ -704,7 +704,7 @@ function _perturbation_record_fire(obj, condition::String, interval::AbstractRan
             sort!(result[n])
         end
     end
-    return _float32_trains(result), interval
+    return result, interval
 end
 
 """

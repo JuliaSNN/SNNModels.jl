@@ -110,7 +110,7 @@ abstract type AbstractStimulusGroup <: AbstractGroup end
 Component = Union{AbstractPopulation, AbstractConnection, AbstractStimulus}
 NetworkModel = NamedTuple  # alias; compose returns this
 
-Spiketimes = Vector{Vector{Float32}}  # one inner vec per neuron
+const Spiketimes = Vector{Vector{Float64}}  # one inner vec per neuron; Float32 trains: spiketimes(Float32, p), accepted by all functions
 VBT = Vector{Bool}
 VIT = Vector{Int}
 
@@ -614,7 +614,7 @@ SNNsave(model, path, ...)
 ### Spikes (`analysis/spikes.jl`)
 
 ```julia
-spiketimes(p; interval, origin)     # Float32; spiketimes(Float64, p; interval): exact times
+spiketimes(p; interval, origin)     # exact times (Float64); spiketimes(Float32, p; interval, origin): rounded
 # → Spiketimes from p.records[:fire]; optionally filtered to interval
 
 firing_rate(spiketimes; interval, kernel=alpha_kernel, interpolate=true,
@@ -644,7 +644,7 @@ interval_standard_spikes!(spiketimes, interval)  # in-place normalize to [0,1] r
 STTC(A, B, Δt, interval)
 # pair → scalar; sorts A and B; calls _tile_fraction + _sttc_pair
 
-STTC(spiketrains::Vector{Vector{Float32}}, Δt, interval)
+STTC(spiketrains::Spiketimes, Δt, interval)
 # N×N matrix; sorts once, pre-computes T[i]; Threads.@threads over pairs
 
 # Internals:

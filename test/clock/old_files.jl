@@ -122,6 +122,24 @@ end
     end
 end
 
+@testset "Spike trains saved in Float32" begin
+    # a user's file with the `spiketimes` of a version that returned Float32
+    trains = Vector{Float32}[[10.5, 20.25, 35], [12, 40.125]]
+    mktempdir() do dir
+        file = joinpath(dir, "trains.jld2")
+        jldsave(file; trains)
+        loaded = JLD2.load(file, "trains")
+        @test loaded == trains && Spiketimes(loaded) isa Vector{Vector{Float64}}
+        for x in (loaded, Spiketimes(loaded))
+            @test isi(x) == [[9.75, 14.75], [28.125]]
+            @test merge_spiketimes(x) == [10.5, 12, 20.25, 35, 40.125]
+            @test vec(sum(first(bin_spiketimes(x; interval = 0:10:50)), dims = 2)) == [3, 2]
+            @test SpikeTimeParameter(x).spiketimes == merge_spiketimes(x)
+        end
+        @test firing_rate(loaded; interval = 0.0:1.0:50.0, time_average = true) == firing_rate(Spiketimes(loaded); interval = 0.0:1.0:50.0, time_average = true)
+    end
+end
+
 @testset "Legacy spike layout with Float32 times" begin
     # one entry per step with spikes, as recorded without `monitor!` buffers: `:time` and `:neurons`, no `:meta`
     E = IF(N = 3)
@@ -133,5 +151,5 @@ end
     SNNModels.record_fire!([true, false, false], E.records[:fire], Time(600_000.1; dt = 0.1f0), Dict{Symbol,Vector{Int}}())
     @test E.records[:fire][:time] == [Float64(10.3f0), 20.5, 600_000.1]
     @test spiketimes(Float64, E)[1] == [Float64(10.3f0), 600_000.1]
-    @test spiketimes(E; interval = (600_000, 600_001), origin = 600_000)[1] == [0.1f0]
+    @test spiketimes(E; interval = (600_000, 600_001), origin = 600_000)[1] ≈ [0.1] atol = 1e-9     # Float64 difference
 end

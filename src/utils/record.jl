@@ -765,7 +765,7 @@ here.
 - `verbose = false`: warn about keys already monitored or not found.
 
 # Storage
-- `:fire` is stored as a list of `(time, neuron)` events (`Float64` ms and `Int32`, 12 bytes per spike); read it with `spiketimes(obj)`,
+- `:fire` is stored as a list of `(time, neuron)` events (`Float64` ms and `Int32`, 12 bytes per spike); read it with `spiketimes(obj)` (exact times),
   `firing_rate`, or `record(obj, :fire; interval)`.
 - `Float32` scalars, `Vector{Float32}` (also with indices), and `Matrix{Float32}` /
   `Array{Float32,3}` without indices are stored in a dense array with time as the last

@@ -269,7 +269,7 @@ a train without spikes in the interval = 0), computed with threads over rows.
 - `interval`: recording interval; if `nothing`, it spans from the first spike minus `Δt` to the
   last spike plus `Δt`.
 
-The population methods use the exact spike times.
+A population gives the result of its `spiketimes(p)`.
 """
 function STTC(spiketrains::Vector{Vector{FT}}, Δt, interval = nothing) where {FT<:AbstractFloat}
     n  = length(spiketrains)
@@ -301,7 +301,7 @@ function STTC(spiketrains::Vector{Vector{FT}}, Δt, interval = nothing) where {F
 end
 
 function STTC(pop::T; ΔT, interval) where {T<:AbstractPopulation}
-    STTC(_exact_trains(pop), ΔT, interval)
+    STTC(spiketimes(pop), ΔT, interval)
 end
 
 STTC(pop::T, ΔT::R, interval::V) where {T<:AbstractPopulation,R<:Real,V<:AbstractVector} =

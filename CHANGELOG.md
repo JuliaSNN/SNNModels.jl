@@ -60,8 +60,14 @@ No limit of a counter or of a time is passed silently any more.
 - The delivery of a `SpikeTimeStimulus` reads the times of its list: writing to `stim.next_spike` (to skip or postpone a spike) has no effect any more, set `stim.next_index` or change the list.
 - `t` in `perturbation!` and in the `rate` function of `PoissonVariable` being `Float64`, a comparison with a `Float32` threshold can change by one step: `0.3f0` is 0.300000012, so `t >= 0.3f0` holds from 0.4 ms at `dt = 0.1` ms. Use `Float64` thresholds.
 - `last_spike` of the short-term plasticity, `last_pre`/`last_post` of the STDP rules, recorded spike times, `start_time`/`end_time` of the records and the times of the perturbation stores (layout version 2) are `Float64`. A recorded spike takes 12 bytes instead of 8.
-- `spiketimes(p)` still returns `Spiketimes` (`Float32`), with a warning when this rounds by more than 0.05 ms. New: `spiketimes(Float64, p; interval)` returns the exact times and the keyword `origin` gives times relative to a reference. The statistics on populations use the exact times, and those on
-  spike trains accept `Float64` trains. New population methods of `ISI_CV`.
+- **Spike times are `Float64` everywhere.** `Spiketimes` is now a constant alias of `Vector{Vector{Float64}}` (was `Vector{Vector{Float32}}`), and `spiketimes(p)`, `spiketimes_split`, `merge_spiketimes`, `isi`, `spikes_in_interval(s)`,
+  `interval_standard_spikes`, `sample_spikes`, `sample_inputs`, `infer_spikes`, `infer_spiketimes`, `perturbation_record(p, :fire, ...)` and the `:fire` windows of a perturbation store return `Float64` times, exact for any run length: 8 instead of 4 bytes per spike.
+  At `dt = 0.125` ms below 2097 s they are the same numbers as in 2.6.2.
+  - *What to change*: a user function restricted to `Vector{Vector{Float32}}` should take `Spiketimes` (or `AbstractVector{<:AbstractVector{<:Real}}`), or be called with `spiketimes(Float32, p)`, which rounds (with a warning above 0.05 ms).
+  - Every function on spike trains takes `Float32` and `Float64` trains. Functions that work in place (`shift_spikes!`, `relative_time!`, `interval_standard_spikes!`) keep the type of their argument.
+  - A statistic of a population is the statistic of its `spiketimes(p)`. Statistics are computed in `Float64`: at `dt = 0.125` ms
+    rates, bins, ISI, CV2, Fano factor and correlograms are unchanged, CV changes by less than 4e-7 (relative) and `STTC` by less than 1e-6. `CV`, `ISI_CV` and `STTC` of two trains return `Float64`. The random numbers drawn by the generators are the same.
+  - New keyword `origin` of `spiketimes`: times relative to a reference. New population methods of `ISI_CV`.
 - Time axes (`interpolated_record`, `record`, `get_measure_interval`, `perturbation_record`) are `Float64`.
 - **File format 3.** Files written by this version are refused by 2.5.0 to 2.6.2 with a readable message; earlier versions do not check and cannot read them. Files of earlier versions load here and continue; the clock starts from the stored time and step counter, which are not corrected.
 
@@ -69,6 +75,7 @@ No limit of a counter or of a time is passed silently any more.
 
 - `test/clock/`: exact time after 10^7 steps, past 2^21 ms and 24 h; periodic operations around 2^24, 2^25 and 2^26 steps; the same simulation started at 0, 600, 2100 and 86 400 s; chunks against one run; files of 2.5.0 and 2.6.1 (`test/data/clock/`);
   a reset against a run without one (plasticity, records, spike lists); limits of the counters, sums and times.
+- `test/analysis/train_precision_test.jl`: statistics of a population against those of its trains, at 0 and at 24 h; types of the returned times; random numbers of the generators.
 - `test/utils/modelcopy_records_test.jl`: copies of models with every kind of record.
 
 ## 2.6.2 - 2026-12-22
