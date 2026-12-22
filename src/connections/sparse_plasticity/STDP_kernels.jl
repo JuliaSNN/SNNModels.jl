@@ -286,7 +286,9 @@ because the updates read only traces that the passes do not modify; each weight 
 serially, so results are bit-identical for any chunking. Trace updates stay serial.
 =#
 _chunkptr(::AbstractSparseSynapse) = nothing
-@inline _syn_chunk_ptr(::Nothing, args...) = nothing
+# the weight passes take the side that the gate of the synapse decided for this step (`gate_step!`), as the delivery does
+@inline _gate_chunk_ptr(::Nothing, Npost, colptr, I) = nothing
+@inline _gate_chunk_ptr(cp::ChunkPtr, Npost, colptr, I) = _plastic_chunk_ptr(cp, Npost, colptr, I)
 
 @inline function _pre_spike_pass_c!(f::F, W, I, ptr, ch, spikes, Wmin, Wmax) where {F}
     @inbounds for j in spikes
@@ -348,7 +350,7 @@ Clamped pre-spike pass, then clamped post-spike pass, threaded by postsynaptic r
 @inline function _stdp_passes!(c, f_pre::F1, f_post::F2, spikes_pre, spikes_post, Wmin, Wmax) where {F1,F2}
     @unpack rowptr, colptr, I, J, index, W = c
     Npost = length(c.fireI)
-    ptr = _syn_chunk_ptr(_chunkptr(c), Npost, colptr, I, spikes_pre, _spike_ops(spikes_post, rowptr))
+    ptr = _gate_chunk_ptr(_chunkptr(c), Npost, colptr, I)
     if ptr === nothing
         _pre_spike_pass!(f_pre, W, colptr, I, spikes_pre, Wmin, Wmax)
         _post_spike_pass!(f_post, W, rowptr, index, J, spikes_post, Wmin, Wmax)
@@ -369,7 +371,7 @@ end
 @inline function _add_passes!(c, f_pre::F1, f_post::F2, spikes_pre, spikes_post, Wmin, Wmax) where {F1,F2}
     @unpack rowptr, colptr, I, J, index, W = c
     Npost = length(c.fireI)
-    ptr = _syn_chunk_ptr(_chunkptr(c), Npost, colptr, I, spikes_pre, _spike_ops(spikes_post, rowptr))
+    ptr = _gate_chunk_ptr(_chunkptr(c), Npost, colptr, I)
     if ptr === nothing
         _pre_spike_add!(f_pre, W, colptr, I, spikes_pre)
         _post_spike_add!(f_post, W, rowptr, index, J, spikes_post)
@@ -393,7 +395,7 @@ One clamped pass alone (rules with trace updates between the two passes, e.g. `i
 @inline function _pre_pass!(c, f::F, spikes_pre, Wmin, Wmax) where {F}
     @unpack colptr, I, W = c
     Npost = length(c.fireI)
-    ptr = _syn_chunk_ptr(_chunkptr(c), Npost, colptr, I, spikes_pre)
+    ptr = _gate_chunk_ptr(_chunkptr(c), Npost, colptr, I)
     if ptr === nothing
         _pre_spike_pass!(f, W, colptr, I, spikes_pre, Wmin, Wmax)
     else
@@ -406,7 +408,7 @@ end
 @inline function _post_pass!(c, f::F, spikes_post, Wmin, Wmax) where {F}
     @unpack rowptr, colptr, I, J, index, W = c
     Npost = length(c.fireI)
-    ptr = _syn_chunk_ptr(_chunkptr(c), Npost, colptr, I, (), _spike_ops(spikes_post, rowptr))
+    ptr = _gate_chunk_ptr(_chunkptr(c), Npost, colptr, I)
     if ptr === nothing
         _post_spike_pass!(f, W, rowptr, index, J, spikes_post, Wmin, Wmax)
     else

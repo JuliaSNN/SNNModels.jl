@@ -232,7 +232,7 @@ _relax_event(y, last_spike, target, τ, t::Real) =
 function _set_efficacy!(c, spikes, _ρ)
     @unpack colptr, I, ρ = c
     Npost = length(c.fireI)
-    ptr = _syn_chunk_ptr(_chunkptr(c), Npost, colptr, I, spikes)
+    ptr = _gate_chunk_ptr(_chunkptr(c), Npost, colptr, I)
     if ptr === nothing
         @inbounds for j in spikes
             @simd for s = colptr[j]:(colptr[j+1]-1)
