@@ -2,7 +2,8 @@
 Slices of the stimuli: the input of the neurons `r` of the target population.
 
 A layer (`PoissonStimulusLayer`, `SpikeTimeStimulus`) is run whole in every partition, with the weights onto the local neurons only: its
-spikes are common to all partitions. A stimulus with private noise per neuron is replaced by its replayed form (`replay_stimuli.jl`).
+spikes are common to all partitions, and it draws from the common stream (`streams.jl`). A stimulus with private noise per neuron is
+replaced by its form for a partition (`private_stimuli.jl`).
 The parameters are copied: a stimulus may change them during a run (e.g. `PoissonVariable.variables`).
 =#
 
@@ -11,20 +12,13 @@ The parameters are copied: a stimulus may change them during a run (e.g. `Poisso
 # Throw an `ArgumentError` naming the stimulus if the partition runner cannot run it.
 function _check_stimulus(s)
     s isa EmptyStimulus && return nothing
-    _is_supported(s, getfield(s, :param)) || throw(ArgumentError(
+    _stimulus_draws(s, getfield(s, :param)) === nothing && throw(ArgumentError(
         "partition: stimulus $(nameof(typeof(s))) with the parameter $(nameof(typeof(s.param))) is not supported by the partition runner " *
         "(supported: PoissonStimulus, CurrentStimulus, PoissonStimulusLayer and SpikeTimeStimulus with the parameter types of the library)"))
     isempty(get(s.records, :data, ())) || throw(ArgumentError(
         "partition: monitors on the stimulus $(s.name) ($(nameof(typeof(s)))) are not supported"))
     return nothing
 end
-
-# A parameter type of the user may have its own `stimulate!`, with draws that are not known here: only the built-in ones are accepted.
-_is_supported(s, param) = false
-_is_supported(::PoissonStimulus, ::Union{PoissonFixed,PoissonInterval,PoissonVariable}) = true
-_is_supported(::CurrentStimulus, ::CurrentNoise) = true
-_is_supported(::PoissonStimulusLayer, ::Union{PoissonLayer,PoissonLayerHet}) = true
-_is_supported(::SpikeTimeStimulus, ::SpikeTimeStimulusParameter) = true
 
 # ---- private copies of the parameters -------------------------------------------------------------------------------------------
 
@@ -65,11 +59,13 @@ end
 # ---- slices ---------------------------------------------------------------------------------------------------------------------
 
 """
-    _slice_stimulus(s, param, pop, post, r) -> AbstractStimulus
+    _slice_stimulus(s, param, pop, post, r, rng) -> AbstractStimulus
 
 Stimulus of the slice `post` = rows `r` of the target population `pop` of `s`, with the parameters `param` (a copy of `s.param`).
+Private noise is drawn from `rng`: a stream of the partition, or the task-local one, which holds the common stream during a step. The draws
+of a layer are common: it accepts the task-local stream only.
 """
-function _slice_stimulus(s::PoissonStimulusLayer, param, pop, post, r::UnitRange{Int})
+function _slice_stimulus(s::PoissonStimulusLayer, param, pop, post, r::UnitRange{Int}, ::Random.TaskLocalRNG)
     weights, _ = _restrict_csc(s.colptr, s.I, s.W, r)
     sym, comp = _target_symbols(post, s.targets[:sym])
     q = PoissonStimulusLayer(post, sym, comp; conn = weights, param, name = s.name)
@@ -77,7 +73,7 @@ function _slice_stimulus(s::PoissonStimulusLayer, param, pop, post, r::UnitRange
     return q
 end
 
-function _slice_stimulus(s::SpikeTimeStimulus, param, pop, post, r::UnitRange{Int})
+function _slice_stimulus(s::SpikeTimeStimulus, param, pop, post, r::UnitRange{Int}, ::Random.TaskLocalRNG)
     weights, _ = _restrict_csc(s.colptr, s.I, s.W, r)
     sym, comp = _target_symbols(post, s.targets[:sym])
     q = SpikeTimeStimulus(post, sym, comp; conn = weights, N = s.N, param, name = s.name)

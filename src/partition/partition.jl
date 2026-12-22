@@ -17,16 +17,18 @@ Two exchange modes (keyword `exchange`):
 - `:block`. The partitions meet every `D` steps, `D` <= smallest delay. The spikes of step t are read at step t + D, by synapses whose
   delay is shortened by `D`, so they arrive on time. A plasticity rule sees the presynaptic spikes `D` steps late.
 
-Random numbers: every partition holds a copy of the stream of the model and consumes all the draws of the serial step in the serial
-order, so the copies stay equal and the results do not depend on the number of partitions.
+Random numbers: every partition holds a copy of the stream of the model. By default (keyword `streams = :replay`) it consumes all the
+draws of the serial step in the serial order, so the copies stay equal and the results do not depend on the number of partitions. With
+`streams = :independent` the noise that is private to a neuron is drawn by its partition only, from another stream (`streams.jl`).
 =#
 
 include("barrier.jl")               # spin barrier between the workers, thread pinning
 include("exchange.jl")              # outboxes of the partitions and proxies of the source populations
 include("slicing.jl")               # slice bounds, slices of the populations
 include("slicing_connections.jl")   # slices of the synapses and of the post-side metaplasticity
+include("streams.jl")               # common and private draws, private streams of the partitions
 include("slicing_stimuli.jl")       # slices of the stimuli
-include("replay_stimuli.jl")        # stimuli with private noise per neuron
+include("private_stimuli.jl")       # stimuli with private noise per neuron
 include("merging.jl")               # per-synapse arrays of the partitions in the order of the whole synapse
 include("turnover.jl")              # structural turnover of the whole synapse
 include("model.jl")                 # `Partition`, `PartitionedModel`, `partition`

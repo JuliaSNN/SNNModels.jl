@@ -269,15 +269,15 @@ function get_poisson_rate(param::PoissonInterval, time::Time)
 end
 
 """
-    _zt_poisson(λ)
+    _zt_poisson(λ, rng = Random.default_rng())
 
-Draw `k ~ Poisson(λ)` conditioned on `k >= 1`: by inversion of the truncated cdf for `λ < 1`, by
+Draw `k ~ Poisson(λ)` conditioned on `k >= 1` from the stream `rng`: by inversion of the truncated cdf for `λ < 1`, by
 rejection of `Poisson(λ)` draws otherwise.
 """
-@inline function _zt_poisson(λ::Float64)
+@inline function _zt_poisson(λ::Float64, rng::Random.AbstractRNG = Random.default_rng())
     if λ < 1.0
         pk = λ / expm1(λ)
-        u = rand()
+        u = rand(rng)
         u < pk && return 1
         k = 1
         cdf = pk
@@ -291,7 +291,7 @@ rejection of `Poisson(λ)` draws otherwise.
     else
         d = Distributions.Poisson(λ)
         while true
-            k = rand(d)
+            k = rand(rng, d)
             k > 0 && return k
         end
     end
@@ -332,14 +332,14 @@ _poisson_mean(param::PoissonStimulusParameter, time::Time, dt) =
     param.active[1] ? Float64(get_poisson_rate(param, time) * dt) : 0.0
 
 # One step of `n` independent Poisson counts of mean `λ > 0`: calls `deliver!(k, count)` for every `k` in `1:n` with a non-zero count, in
-# ascending order. The numbers drawn do not depend on `deliver!`.
-@inline function _draw_poisson_counts!(deliver!::F, n::Int, λ::Float64) where {F}
+# ascending order. The numbers are drawn from `rng` and do not depend on `deliver!`.
+@inline function _draw_poisson_counts!(deliver!::F, n::Int, λ::Float64, rng::Random.AbstractRNG = Random.default_rng()) where {F}
     k = 0
     while true
-        gap = -log1p(-rand()) / λ        # neurons skipped before the next one with a spike
+        gap = -log1p(-rand(rng)) / λ        # neurons skipped before the next one with a spike
         k + 1.0 + gap >= n + 1.0 && return nothing
         k += 1 + floor(Int, gap)
-        deliver!(k, _zt_poisson(λ))
+        deliver!(k, _zt_poisson(λ, rng))
     end
 end
 

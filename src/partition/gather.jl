@@ -165,8 +165,12 @@ _is_updated_in_place(x::AbstractArray, y::AbstractArray) = typeof(x) === typeof(
     gather!(pm::PartitionedModel) -> pm
 
 Write the state of the partitions into the original model: neuron state, structure and weights of the synapses, spikes in flight,
-plasticity variables, state of the stimuli and clock. The random stream of the caller is set to that of the model. The model can then be
-continued with `sim!` / `train!`, with the results of a serial run, saved, or partitioned again.
+plasticity variables, state of the stimuli and clock. The model can then be continued with `sim!` / `train!`, saved, or partitioned again.
+
+The random stream of the caller is set to that of the model. With `streams = :replay` it is the stream of the serial run, and so are the
+results of a continuation. With `streams = :independent`, if the model has private noise, it is a new stream derived from all the streams
+of the partitions: the noise of a continuation is independent of the past noise and reproducible for the same seed and number of
+partitions. To continue on the same streams, run `pm` again instead.
 
 Not supported with `exchange = :block` for a model with synapses (`ArgumentError`): the partitions hold spikes that the serial model has
 delivered to its delay buffers.
@@ -184,6 +188,6 @@ function gather!(pm::PartitionedModel)
     foreach(_gather_stimulus!, pm.stims, pm.parts[1].S)
 
     update_time!(pm.time, pm.parts[1].time)
-    copy!(Random.default_rng(), pm.parts[1].rng)
+    copy!(Random.default_rng(), _stream_after(pm.parts))
     return pm
 end

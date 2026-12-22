@@ -17,21 +17,24 @@ end
 _step_connection!(c, dtr, T, plastic::Bool) =
     plastic ? _train_component!(c, getfield(c, :param), dtr, T) : _sim_component!(c, getfield(c, :param), dtr, T)
 
+# The stimuli draw from the task-local stream: it is replaced by the common stream of the partition. Private streams are in the stimuli.
+function _run_stimuli!(part::Partition, dtr)
+    isempty(part.S) && return nothing
+    copy!(Random.default_rng(), part.rng)
+    for s in part.S
+        _sim_component!(s, getfield(s, :param), dtr, part.time)
+    end
+    copy!(part.rng, Random.default_rng())
+    return nothing
+end
+
 # Phase A: clock, stimuli, populations; the spikes go to step `k` of outbox buffer `b`.
 function _phase_a!(part::Partition, pm::PartitionedModel, b::Int, k::Int, dtr, plastic::Bool)
     T = part.time
     record_zero!(part.P, part.C, part.S, T)
     update_time!(T, dtr[])
 
-    # the stimuli draw from the task-local stream: it is replaced by the stream of the partition
-    if !isempty(part.S)
-        copy!(Random.default_rng(), part.rng)
-        for s in part.S
-            _sim_component!(s, getfield(s, :param), dtr, T)
-        end
-        copy!(part.rng, Random.default_rng())
-    end
-
+    _run_stimuli!(part, dtr)
     for p in part.P
         _step_population!(p, getfield(p, :param), dtr, T, plastic)
     end
@@ -171,13 +174,14 @@ the simulation loop in seconds. A run continues where the previous one stopped.
 - `workers = pm.nparts`: number of threads; with fewer workers than partitions, a worker runs several partitions.
 - `pin = true`: pin every worker to one core during the run (Linux, more than one worker).
 - `merge = true`: move the records into the original populations at the end (see [`merge_records!`](@ref)).
-- `seed`: re-seed the random stream of the model.
+- `seed`: re-seed the random stream of the model, and the private streams of `streams = :independent` with it, as `Random.seed!(seed)`
+  before `partition` does.
 """
 function run_partitioned!(pm::PartitionedModel, nsteps::Integer; plastic::Bool = false, workers::Integer = pm.nparts, pin::Bool = true,
                           merge::Bool = true, seed = nothing, duration = nsteps * pm.dt, perturbation! = nothing, pbar::Bool = false,
                           neurons_per_thread = nothing)
     _check_run(pm, nsteps, workers, perturbation!, pbar, neurons_per_thread)
-    seed === nothing || foreach(part -> Random.seed!(part.rng, Int(seed)), pm.parts)
+    seed === nothing || foreach(part -> _seed_streams!(part, Int(seed)), pm.parts)
     for part in pm.parts
         _allocate_records!(part.P, part.C, part.S, Float32(pm.dt), Float32(duration))
     end
@@ -194,6 +198,12 @@ function run_partitioned!(pm::PartitionedModel, nsteps::Integer; plastic::Bool =
     update_time!(pm.time, pm.parts[1].time)
     merge && merge_records!(pm)
     return elapsed
+end
+
+function _seed_streams!(part::Partition, seed::Int)
+    Random.seed!(part.rng, seed)
+    _seed_private_streams!(part.noise, part.rng, part.id)
+    return nothing
 end
 
 # Run the loop on `workers` threads; returns its wall time in seconds.
