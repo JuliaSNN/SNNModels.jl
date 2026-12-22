@@ -1,8 +1,14 @@
 # SNNModels changelog
 
-## 2.6.1 - 2026-12-21
+## 2.6.1 - 2026-12-22
 
-Patch release: docstring and reference clean-up (issue #84) and new tests. No change of behaviour or of results.
+Patch release: faster threaded synapses, docstring and reference clean-up (issue #84) and new tests. No change of results.
+
+### Improved
+
+- **Threaded synapses start at 1000 operations per step** (`SNNModels.SYN_MIN_OPS[]`, was 8000; spikes times fan-out). With the old value the spike delivery of most networks stayed on one core.
+  Only runs with `neurons_per_thread > 0` are affected; results are bit-identical for any value. Balanced networks of 50 000 neurons at 8 threads: 1.4 times faster (LIF) and 1.6 times faster (AdEx with STDP); networks of 10 000 neurons and
+  fewer: no gain (threading often does not pay there, see `set_optimal_neurons_per_thread!`). `SNNModels.SYN_MIN_OPS[] = 8000` restores the old threshold.
 
 ### Tests
 
