@@ -10,7 +10,7 @@ using SNNModels.Distributions
 
 # fields that are Float64 in every precision by design (accumulators, scales, caches, trace amplitudes of the event vSTDP;
 # `last_pre`, `last_post` are times, Float64 as the clock)
-const _F64_FIELDS = (:scale, :decay, :K, :snap, :pw, :cache, :x_amplitude, :last_pre, :last_post)
+const _F64_FIELDS = (:scale, :decay, :K, :snap, :pw, :cache, :x_amplitude, :last_call, :last_pre, :last_post)
 
 function _float_fields(obj; skip = ())
     out = Pair{Symbol,DataType}[]
@@ -138,7 +138,8 @@ const _PRECISION_RULES = (
         norm = SynapseNormalization([n.syn]; param = MultiplicativeNorm(τ = 5ms))
         @test eltype(norm.W0) == FT && eltype(norm.μ) == FT && float_type(norm.param) == FT
         agg = AggregateScaling(n.post, [n.syn]; param = AggregateScalingParameter(n.post.N, 5Hz))
-        @test eltype(agg.WT) == FT && eltype(agg.y) == FT && float_type(agg.param) == FT
+        @test eltype(agg.WT) == Float64      # a sum of small increments: Float64 for every precision of the synapses
+        @test eltype(agg.y) == FT && float_type(agg.param) == FT
         model = compose(; n..., norm, agg, silent = true)
         train!(model, 50ms; dt = FT(0.1))
         @test eltype(n.syn.W) == FT

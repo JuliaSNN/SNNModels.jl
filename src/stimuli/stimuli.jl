@@ -19,6 +19,7 @@ include("current.jl")
 include("timed.jl")
 include("balanced.jl")
 include("stimulus_group.jl")
+include("float32_times.jl")
 
 """
     stimulate!(stim, param, time::Time, dt::Float32)

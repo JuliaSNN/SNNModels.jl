@@ -43,6 +43,7 @@ _suite_t0 = time()
     _ts("record_203",     "utils/record_203_test.jl")
     _ts("record_spikeindex", "utils/record_spikeindex_test.jl")
     _ts("perturbation_compact", "utils/perturbation_compact_test.jl")
+    _ts("modelcopy_records", "utils/modelcopy_records_test.jl")
     _ts("structs",        "utils/structs_test.jl")
     _ts("het",            "utils/het_test.jl")
     _ts("util",           "utils/util_test.jl")
@@ -61,6 +62,8 @@ end
     _ts("user_times",      "clock/user_times.jl")
     _ts("start_times",     "clock/start_times.jl")
     _ts("old_files",       "clock/old_files.jl")
+    _ts("reset",           "clock/reset.jl")
+    _ts("limits",          "clock/limits.jl")
 end
 
 # ── Populations ───────────────────────────────────────────────────────────────

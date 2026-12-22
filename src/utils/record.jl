@@ -377,6 +377,10 @@ end
     end
 end
 
+# Whether the Float64 field `sym` of a Float32 component is recorded in Float32, like the other variables of the component. A method is
+# defined by the components that keep a sum in Float64.
+_recorded_in_model_precision(obj, sym::Symbol) = false
+
 # Time step and duration of a run, for the sizes of the record buffers. `dt64`: decimal value of `dt`, from which the steps are counted.
 const _RunSpan = @NamedTuple{dt::Float32, dt64::Float64, duration::Float64}
 _run_span(dt::Real, duration::Real) = _RunSpan((Float32(dt), first(_time_grid(dt)), Float64(duration)))
@@ -457,7 +461,7 @@ function _allocate_keys!(obj, records, meta, span::Base.RefValue{_RunSpan})
             max(duration, 1000.0)
         end
         zero_sample = (!allocated_buffer || dt_changed) ? 1 : 0
-        chunk_capacity = _step_count(hint_ms, dt64) ÷ period + zero_sample
+        chunk_capacity = _step_count(hint_ms, dt64, "monitor_time") ÷ period + zero_sample
         # With a declared monitor_time the whole phase is allocated once; a later chunk only needs room for its own
         # duration (otherwise every chunk would find less than the full phase left and extend).
         call_capacity = haskey(monitor_time, key) ? _step_count(duration, dt64) ÷ period : chunk_capacity
@@ -504,7 +508,7 @@ _fire_capacity(rate::Float32, N::Int, ms::Real, margin::Bool) =
     max(1, ceil(Int, Float64(rate) * max(N, 1) * (Float64(ms) / 1000) * (margin ? 1.1 : 1.0)))
 
 function _allocate_fire!(obj, meta, N::Int, duration::Real)
-    N <= typemax(Int32) || throw(ArgumentError("cannot record :fire of $(obj.name): N = $N exceeds typemax(Int32); neuron ids are stored as Int32"))
+    _check_int32_count(N, "number of neurons of $(obj.name), whose spikes are recorded")
     fire = obj.records[:fire]::Dict{Symbol,AbstractVector}
     alloc = meta[:allocated]::Dict{Symbol,Int}
     rate = get(meta[:monitor_rate]::Dict{Symbol,Float32}, :fire, 20f0)  # Hz; conservative default
@@ -569,23 +573,32 @@ the dense or legacy path per `meta[:mode][key]`. Called every dt inside the sim 
     return _record!(obj, T)
 end
 
-function _record!(obj, T::Time)
+# Recorder of the simulation loop: the records follow the clock first (see `follow_clock!`). `first_sample`: the sample before the first step.
+@inline function _record_in_step!(obj, T::Time, start::ClockReading, first_sample::Bool = false)
+    isempty(getfield(obj, :records)) && return nothing
+    _follow_records!(obj, start, get_time(T))
+    return _record!(obj, T, first_sample)
+end
+
+function _record!(obj, T::Time, first_sample::Bool = false)
     records = getfield(obj, :records)
     !haskey(records, :data) && return
     meta = records[:meta]
     # function barrier: typed records/meta for the usual dictionaries (hot path, every dt)
     if records isa Dict{Any,Any} && meta isa Dict{Symbol,Any}
-        return _record_keys!(obj, records, meta, T)
+        return _record_keys!(obj, records, meta, T, first_sample)
     end
-    return _record_keys!(obj, records, meta, T)
+    return _record_keys!(obj, records, meta, T, first_sample)
 end
 
-function _record_keys!(obj, records, meta, T::Time)
+function _record_keys!(obj, records, meta, T::Time, first_sample::Bool)
     time = get_time(T)
     mode = meta[:mode]::Dict{Symbol,Symbol}
     start_time = _sample_times!(records, :start_time)
     end_time = _sample_times!(records, :end_time)
     for key in records[:data]::Vector{Symbol}
+        # after a reset at a sampling step, the last sample before the reset is the sample at time 0
+        first_sample && abs(get(end_time, key, NaN) - time) <= _TIME_TOLERANCE && continue
         # start/end time = times of the first and last sample actually taken (every step for
         # :fire, every `period` steps of the global step counter otherwise)
         sampled = if key === :fire
@@ -797,6 +810,7 @@ function monitor!(
 ) where {Item<:Union{AbstractPopulation,AbstractStimulus,AbstractConnection}}
     _init_records!(obj.records)
     meta = obj.records[:meta]
+    monitor_time === nothing || isfinite(monitor_time) || throw(ArgumentError("monitor_time = $monitor_time ms is not finite"))
     dt_hint = 0.125f0  # only used to precompute :period; reconciled in _allocate_records!
     ## If the key is a tuple, then the first element is the symbol and the second element is the list of neurons to record.
     for key in keys
@@ -833,6 +847,7 @@ function monitor!(
                 (sym === :ρ && obj isa SpikingSynapse) && materialize_efficacy!(obj)
                 # read through the accessor, as the recorder will: throws now rather than mid-run
                 sample = (sym === :W && obj isa AbstractSparseSynapse) ? plasticity_value(obj, :W) : getfield(obj, sym)
+                _recorded_in_model_precision(obj, sym) && (sample = convert(Vector{float_type(obj)}, sample))
                 typ = typeof(sample)
                 key = sym
             elseif _derived_record(obj, sym)

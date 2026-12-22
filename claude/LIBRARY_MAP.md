@@ -24,7 +24,9 @@ SNNModels.jl/src/
 │   └── spatial.jl      place_populations, periodic_distance, compute_connections,
 │                        gaussian_weight, spatial_activity, linear_network
 ├── time/
-│   ├── clock.jl         Time, get_time, get_step, update_time!: exact clock from the integer step counter; step count of a run
+│   ├── clock.jl         Time, get_time, get_step, update_time!: exact clock from the integer step counter; step count and limits of a run
+│   ├── set_back.jl      reset_time!, follow_clock!, shift_times!: stored times keep their age when the clock goes back
+│   ├── records_set_back.jl  the same for the records (spikes, sample times, perturbation windows)
 │   └── user_times.jl    comparison of the clock with user times in Float32 (_ms64, _reached, _same_time)
 ├── populations/
 │   ├── populations.jl  abstract types, default integrate!/plasticity!, Population dispatcher
@@ -56,6 +58,7 @@ SNNModels.jl/src/
 │   ├── spiking_synapse.jl   SpikingSynapse (core), SpikingSynapseDelayParameter
 │   ├── sparse_plasticity.jl LTP/STP dispatch, NoLTP/NoSTP, set_LTP!/set_STP!
 │   ├── sparse_plasticity/
+│   │   ├── event_times.jl   stored spike times of the rules when the clock goes back
 │   │   ├── STP.jl           MarkramSTPParameter (Event/Timestep/Het)
 │   │   ├── STDP_kernels.jl  shared event-driven loops (pre/post passes, decay, clamp)
 │   │   ├── STDP_traces.jl   STDPGerstner, STDPConfavreux2025, STDPMexicanHat, STDPVariables
@@ -168,7 +171,7 @@ monitor!(model.pop.exc, [:v_s, :fire, :w_s]; sr = 1kHz)
 sim!(model, 2s; dt = 0.125ms, pbar = true)
 train!(model, 10s)
 get_time(model)        # → simulated time in ms (Float64, from the integer step counter)
-reset_time!(model)     # → 0 (for warmup → recording transitions)
+reset_time!(model)     # → 0 (for warmup → recording transitions); stored times are shifted, spike lists apply again (src/time/set_back.jl)
 initialize!(; model)   # alias for train!
 ```
 

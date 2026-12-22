@@ -28,8 +28,10 @@ plasticity, metaplasticity components).
 - `dt = 0.125ms`: time step (converted to the precision of `time`; each component gets it in its own precision).
 - `duration = 10ms` (vector and keyword forms) or `1s` (positional model form): simulated time. The run has
   `duration / dt` steps; if this is not a whole number, the last whole step (`sim!` and `train!` count alike). The part of `duration`
-  shorter than `dt` is not simulated and not carried to the next call: use durations that are multiples of `dt`.
-- `time = Time()`: clock of the vector form.
+  shorter than `dt` is not simulated and not carried to the next call: use durations that are multiples of `dt`. An `ArgumentError` is
+  thrown before the first step if `duration` is not finite, or if the step counter or the `Float64` time of the clock cannot hold the run.
+- `time = Time()`: clock of the vector form. A clock that is earlier than at the last step of the components (the default at a second call,
+  or after `reset_time!`) shifts the times they store, so that past events keep their age: see [`reset_time!`](@ref).
 - `perturbation!`: optional function called before every step as
   `perturbation!(; P, C, S, t, dt, start_time)`, with `t` the time (ms, `Float64`) since the start of the run (`0`, `dt`, `2dt`, ...),
   `start_time` the model time at its start (`Float64`) and `dt` in the precision of the clock.
@@ -80,6 +82,8 @@ function _run!(step!::F, P, C, S, dt::AbstractFloat, duration::Real, time::Time,
                flush_subnormals::Bool) where {F}
     grid = _time_grid(dt)                         # decimal value of dt, steps in 1 ms
     nsteps = _step_count(duration, grid[1])
+    _check_run(time, nsteps, grid...)             # step counter and clock can hold the run
+    _check_float32_times(S, grid[1])              # spike lists and intervals given in Float32
     _allocate_records!(P, C, S, dt, duration)
     start_time = get_time(time)
     dtr = Ref(dt)
@@ -92,8 +96,12 @@ function _run!(step!::F, P, C, S, dt::AbstractFloat, duration::Real, time::Time,
             end
         end
     end
+    foreach(_check_sums, P)
     return time
 end
+
+# Warn if a sum kept over the whole run has reached the limit of its precision. Method: `Identity`.
+_check_sums(::AbstractPopulation) = nothing
 
 function _run_loop!(step!::F, P, C, S, dt, dtr, nsteps, grid, time, perturbation!, start_time) where {F}
     for n in 0:(nsteps-1)
@@ -208,8 +216,10 @@ function _train_step!(P::Vector, C::Vector, S::Vector, dtr::Union{Base.RefValue{
 end
 
 function _train_component!(s::AbstractStimulus, param, dtr, T)
+    start = _step_start(T)
+    follow_clock!(s, start, get_time(T))
     stimulate!(s, param, T, _step_dt(s, _dtval(dtr)))
-    record!(s, T)
+    _record_in_step!(s, T, start)
     return nothing
 end
 function _train_component!(p::AbstractPopulation, param, dtr, T)
@@ -218,16 +228,18 @@ function _train_component!(p::AbstractPopulation, param, dtr, T)
     integrate!(p, param, dtp)
     _publish_spikes!(p)
     plasticity!(p, param, dtp, T)
-    record!(p, T)
+    _record_in_step!(p, T, _step_start(T))
     return nothing
 end
 function _train_component!(c::AbstractConnection, param, dtr, T)
     dtc = _step_dt(c, _dtval(dtr))
+    start = _step_start(T)
+    follow_clock!(c, start, get_time(T))
     prepare_spikes!(c)
     update_traces!(c, param, dtc, T)
     forward!(c, param, dtc, T)
     plasticity!(c, param, dtc, T)
-    record!(c, T)
+    _record_in_step!(c, T, start)
     release_spikes!(c)
     return nothing
 end
@@ -241,14 +253,10 @@ end
 end
 
 function _record_zero!(P, C, S, T)
-    for p in P
-        record!(p, T)
-    end
-    for c in C
-        record!(c, T)
-    end
-    for s in S
-        record!(s, T)
+    for components in (P, C, S), c in components
+        start = ClockReading(T)
+        follow_clock!(c, start, start.time)
+        _record_in_step!(c, T, start, true)
     end
 end
 ##
@@ -282,8 +290,10 @@ or `STPParam`. Use [`train!`](@ref) for plastic networks.
 - `dt = 0.125` ms: time step (converted to the precision of `time`; each component gets it in its own precision).
 - `duration = 10` ms (vector and keyword forms) or `1s` (positional model form): simulated time. The run has
   `duration / dt` steps; if this is not a whole number, the last whole step (`sim!` and `train!` count alike). The part of `duration`
-  shorter than `dt` is not simulated and not carried to the next call: use durations that are multiples of `dt`.
-- `time = Time()`: clock of the vector form.
+  shorter than `dt` is not simulated and not carried to the next call: use durations that are multiples of `dt`. An `ArgumentError` is
+  thrown before the first step if `duration` is not finite, or if the step counter or the `Float64` time of the clock cannot hold the run.
+- `time = Time()`: clock of the vector form. A clock that is earlier than at the last step of the components (the default at a second call,
+  or after `reset_time!`) shifts the times they store, so that past events keep their age: see [`reset_time!`](@ref).
 - `perturbation!`: optional function called before every step as
   `perturbation!(; P, C, S, t, dt, start_time)`, with `t` the time (ms, `Float64`) since the start of the run (`0`, `dt`, `2dt`, ...),
   `start_time` the model time at its start (`Float64`) and `dt` in the precision of the clock.
@@ -372,20 +382,24 @@ function _sim_step!(P::Vector, C::Vector, S::Vector, dtr::Union{Base.RefValue{<:
 end
 
 function _sim_component!(s::AbstractStimulus, param, dtr, T)
+    start = _step_start(T)
+    follow_clock!(s, start, get_time(T))
     stimulate!(s, param, T, _step_dt(s, _dtval(dtr)))
-    record!(s, T)
+    _record_in_step!(s, T, start)
     return nothing
 end
 function _sim_component!(p::AbstractPopulation, param, dtr, T)
     integrate!(p, param, _step_dt(p, _dtval(dtr)))
     _publish_spikes!(p)
-    record!(p, T)
+    _record_in_step!(p, T, _step_start(T))
     return nothing
 end
 function _sim_component!(c::AbstractConnection, param, dtr, T)
+    start = _step_start(T)
+    follow_clock!(c, start, get_time(T))
     prepare_spikes!(c)
     forward!(c, param, _step_dt(c, _dtval(dtr)), T)
-    record!(c, T)
+    _record_in_step!(c, T, start)
     release_spikes!(c)
     return nothing
 end

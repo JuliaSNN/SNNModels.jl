@@ -171,7 +171,7 @@ MarkramSTPParameter
 
 """
     MarkramSTPVariables(; Npre, Npost, u = zeros(Npre), x = ones(Npre), _ρ = ones(Npre),
-                        last_spike = fill(-Inf, Npre), active = [true])
+                        last_spike = fill(-Inf, Npre), active = [true], last_call = [-Inf])
 
 State of the Markram STP rules, one entry per presynaptic neuron. Created by
 `plasticityvariables(param, Npre, Npost)`, which sets `u .= U`, `x .= 1` and `_ρ .= U`
@@ -183,7 +183,9 @@ State of the Markram STP rules, one entry per presynaptic neuron. Created by
 - `x`: fraction of available resources of each presynaptic neuron.
 - `_ρ`: efficacy ``u x`` that the last spike of each presynaptic neuron transmitted, copied to the synapse vector `c.ρ`.
 - `last_spike::Vector{Float64}`: time of the previous spike (ms), used by the event-driven rules. `Float64` for every precision
-  of the state, as the clock; the intervals between spikes are computed in `Float64`.
+  of the state, as the clock; the intervals between spikes are computed in `Float64`. When the clock goes back the times are shifted,
+  so that the intervals stay the same (see [`reset_time!`](@ref)); they can then be negative.
+- `last_call::Vector{Float64}`: time of the clock at the last step of the synapse (`-Inf` before the first one).
 
 !!! warning "Stored `u` and `x` are the values at the last spike"
     With the event-driven rules (`MarkramSTPParameterEvent`, `MarkramSTPParameterHet`) `u` and `x` are
@@ -203,7 +205,10 @@ MarkramSTPVariables
     _ρ::VFT = ones(Npre) # presynaptic state
     last_spike::TimeVector = fill(-Inf, Npre) # spike times are Float64, as the clock
     active::VBT = [true]
+    last_call::TimeVector = [-Inf]            # time of the clock at the last step (follow_clock!)
 end
+
+_event_times(v::MarkramSTPVariables) = (v.last_spike,)
 
 function plasticityvariables(param::T, Npre, Npost) where {T<:AbstractMarkramSTPParameter}
     variables = MarkramSTPVariables(Npre = Npre, Npost = Npost, VFT = _vft(param))

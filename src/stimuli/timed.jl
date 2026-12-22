@@ -55,11 +55,13 @@ SpikeTimeParameter(; neurons = Int[], spiketimes = Float64[]) =
 
 function SpikeTimeParameter(spiketimes::VFT, neurons::Vector{Int}) where {VFT<:Vector}
     @assert length(spiketimes) == length(neurons) "spiketimes and neurons must have the same length"
+    _check_spike_rounding(spiketimes)
     order = sort(1:length(spiketimes), by = x -> spiketimes[x])
     return SpikeTimeStimulusParameter(Float64[_ms64(t) for t in spiketimes[order]], neurons[order])
 end
 
 function SpikeTimeParameter(spiketimes::Vector{<:Vector{<:Real}})
+    foreach(_check_spike_rounding, spiketimes)
     neurons = Int[]
     times = Float64[]
     for i in eachindex(spiketimes)
@@ -113,6 +115,10 @@ step only by its rounding is delivered in that step.
 - `records::Dict`, `targets::Dict`
 - `spiking`: the input neurons flagged in `fire`, cleared at the next step.
 - `inbox`: log of the neurons of `post` written (see `attach_driver!`), or `nothing`.
+- `last_call::Vector{Float64}`: time of the clock at the last step (`-Inf` before the first one).
+
+The spike times are times of the model. When the clock goes back, the stimulus goes on with the first spike of the list after the new time, and
+from the start of the list after a reset to 0 (see [`reset_time!`](@ref)).
 
 To reuse the stimulus with new spikes call `update_spikes!` or `shift_spikes!`, which also
 rewind `next_index`/`next_spike`.
@@ -149,6 +155,7 @@ SpikeTimeStimulus
     targets::Dict = Dict()
     spiking::TouchList = TouchList(0) # input neurons flagged in `fire` in the last step (TouchList used as a growing list)
     inbox::TLT = nothing              # log of the neurons of `post` written (TouchList), if post has a sparse update
+    last_call::TimeVector = [-Inf]    # time of the clock at the last step (follow_clock!)
 end
 
 function SpikeTimeStimulus(
@@ -279,6 +286,49 @@ function stimulate!(
         end
     end
 end
+
+## A clock that goes back (see time/set_back.jl)
+
+# The times of the list are times of the model and stay as they are; the position in the list follows the clock.
+function shift_times!(s::SpikeTimeStimulus, shift::Float64, start::ClockReading)
+    s.last_call .-= shift
+    _requeue!(s, start)
+    return nothing
+end
+
+@inline function follow_clock!(s::SpikeTimeStimulus, start::ClockReading, now::Float64)
+    last_call = s.last_call[1]
+    if last_call == -Inf
+        # first step, or stimulus read from a file without `last_call`: a delivered spike later than the clock means that it went back
+        _delivered_later(s, start) && _requeue!(s, start)
+    else
+        _time_back(last_call, start) > 0 && _requeue!(s, start)
+    end
+    s.last_call[1] = now
+    return nothing
+end
+
+# whether the last delivered spike lies after the clock
+function _delivered_later(s::SpikeTimeStimulus, start::ClockReading)
+    spiketimes = s.param.spiketimes
+    delivered = s.next_index[1] == -1 ? length(spiketimes) : s.next_index[1] - 1
+    return 1 <= delivered <= length(spiketimes) && !_reached(spiketimes[delivered], start.time, start.dt)
+end
+
+# Continue from the first spike after the clock, or from the start of the list at time 0. Only backwards: a spike that is still
+# pending stays pending.
+function _requeue!(s::SpikeTimeStimulus, start::ClockReading)
+    spiketimes = s.param.spiketimes
+    start.time <= 0 && return _rewind!(s)
+    first_later = findfirst(t -> !_reached(t, start.time, start.dt), spiketimes)
+    first_later === nothing && return s
+    if s.next_index[1] == -1 || first_later < s.next_index[1]
+        s.next_index[1] = first_later
+        s.next_spike[1] = spiketimes[first_later]
+    end
+    return s
+end
+
 """
     next_neuron(p::SpikeTimeStimulus)
 
@@ -308,10 +358,10 @@ function shift_spikes!(spiketimes::AbstractVector{<:AbstractFloat}, delay::Numbe
     return spiketimes
 end
 
-# Warn (once) when the times of a Float32 spike list are too large for it.
+# Warn (once) when the times of a Float32 spike list are too large for it, whatever the time step (0.1 ms or more between neighbours).
 _check_spike_rounding(spiketimes) = nothing
 function _check_spike_rounding(spiketimes::AbstractVector{Float32})
-    any(t -> isfinite(t) && eps(t) > 0.1f0, spiketimes) || return nothing
+    any(t -> _float32_rounds(t, 0.1), spiketimes) || return nothing
     _warn_float32_times("Float32 spike list of a SpikeTimeStimulus",
                         "Build the parameter with `SpikeTimeParameter(spiketimes, neurons)`, which stores Float64 times.")
     return nothing
@@ -385,6 +435,7 @@ SNN.update_spikes!(stim, SNN.SpikeTimeParameter([1ms, 2ms], [4, 5]), 1000ms)
 """
 function update_spikes!(stim, spikes, start_time = 0.0)
     # new lists first: `spikes` may be the parameter of the stimulus itself
+    _check_spike_rounding(spikes.spiketimes)
     order = sortperm(spikes.spiketimes)
     start64 = _ms64(start_time)
     times = Float64[_ms64(t) + start64 for t in spikes.spiketimes[order]]

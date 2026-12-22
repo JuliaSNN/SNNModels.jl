@@ -86,5 +86,13 @@ Say, once per session and message, that times were rounded to Float32 by more th
 @noinline _warn_float32_times(what::String, alternatives::String) =
     @warn "$what: the times are rounded, Float32 numbers are 0.125 ms apart from 17 min and 0.25 ms from 35 min. $alternatives" maxlog = 1 _id = Symbol(what)
 
+# Whether the time `t` given by the user may have lost the step it was meant for by a conversion to Float32: neighbouring Float32 numbers
+# are more than `spacing` (ms) apart. A whole number of ms is taken as intended where Float32 holds all of them (below 2^24 ms).
+function _float32_rounds(t::Real, spacing::Real)
+    isfinite(t) && _is_float32_value(t) || return false
+    gap = eps(Float32(t))
+    return gap > spacing && !(isinteger(t) && gap <= 1)
+end
+
 # rounding error (ms) above which a conversion to Float32 is reported
 const _FLOAT32_TIME_ERROR = 0.05

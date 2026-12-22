@@ -69,7 +69,7 @@ by neuron ``i`` (its own `Nd` dendrites plus those of other neurons selected wit
 Per step: synapse update; dendrites `v_d += dt * (-v_d - is) / τd` with `is = -(g_E - g_I)`;
 for each neuron, one forward-Euler step of the somatic equation,
 `v_s += dt / τm * Σ_d (W v_d - v_s)` (with ``k_i`` connected dendrites the soma relaxes to their
-mean with time constant ``τ_m / k_i``); `tabs -= 1`, `fire = false`,
+mean with time constant ``τ_m / k_i``); `tabs` decreases by 1 down to 0, `fire = false`,
 `trace += dt * (-trace / τrate)`; if not refractory, `trace += dt * (v_s - trace) / τrate` and
 the neuron fires with the probability above, which sets `tabs = round(Int, τabs / dt)` and
 `trace += 1`.
@@ -214,7 +214,7 @@ function integrate!(p::HetRec, param::HetRecParameter, dt::Float32)
             drive += W[s] * v_d[I[s]] - v_s[i]
         end
         v_s[i] += drive * dt / τm
-        tabs[i] -= 1
+        tabs[i] > 0 && (tabs[i] -= 1)      # stops at 0: a silent neuron never reaches the limit of the integer
         fire[i] = false
         trace[i] += dt * (-trace[i]/τrate)
         tabs[i] > 0 && continue

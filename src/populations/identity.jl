@@ -32,7 +32,8 @@ connection was redirected to another target vector after construction, call [`re
 - `g::VFT`: input received in the current step (summed synaptic weights), reset
   each step. `VFT = Vector{Float64}` gives a `Float64` population (see `float_type`).
 - `spikecount::VFT`: input of the last step for neurons that fired (0 otherwise).
-- `h::VFT`: cumulative input since construction.
+- `h::VFT`: cumulative input since construction. Informational. In `Float32` an input of 1 is lost once the sum reaches 2^24 = 16 777 216; a
+  run that ends above it warns once. A `Float64` population counts up to 2^53.
 - `fire::Vector{Bool}`; `records::Dict`.
 - `spikes::SpikeIndex`, `inbox::TouchList`, `nwriters`, `ndrivers`, `tracked`: state of the sparse update.
 
@@ -139,6 +140,15 @@ function _integrate_sparse!(p::Identity)
             break
         end
     end
+    return nothing
+end
+
+# Largest sum to which an input of 1 can still be added, checked at the end of a run (see `_check_sums`)
+function _check_sums(p::Identity)
+    limit = 1 / eps(eltype(p.h))
+    any(x -> abs(x) >= 2 * limit, p.h) || return nothing
+    @warn "The cumulative input `h` of $(p.name) has reached 2^$(Int(log2(2 * limit))): inputs of 1 or less are lost in $(eltype(p.h)). The spikes do not " *
+        "depend on it. Set `h` to 0, or use `Identity(; VFT = Vector{Float64})`." maxlog = 1 _id = Symbol("cumulative input of ", p.name)
     return nothing
 end
 

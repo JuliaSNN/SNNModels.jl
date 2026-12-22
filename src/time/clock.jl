@@ -7,7 +7,8 @@ from it at every step and is never accumulated, so it carries no error that grow
 
 Inputs: the time step `dt` of every call of `update_time!`.
 Outputs: `Time` and its readers (`get_time`, `get_step`, `get_dt`, `get_interval`), its writers (`update_time!`, `reset_time!`), and
-the time grid and step count of a run (`_time_grid`, `_elapsed`, `_step_count`) used by the loop of `sim!` and `train!`.
+the time grid and step count of a run (`_time_grid`, `_elapsed`, `_step_count`, `_check_run`) used by the loop of `sim!` and `train!`.
+Every limit (`dt`, duration, Int64 counter, resolution of the Float64 time) is an `ArgumentError` raised before it is crossed.
 
 The time grid. A base `(t0, tt0)` and the step `dt` define the time of every later step, with `n = tt - tt0`:
 
@@ -25,9 +26,10 @@ counter was written directly.
     _time_grid(dt) -> (dt64, steps_per_ms)
 
 Decimal value of the time step `dt`, and the number of steps in 1 ms (`0.0` if it is not an integer). Computed once per run and when the
-clock meets a new `dt`, not at every step.
+clock meets a new `dt`, not at every step. Throws an `ArgumentError` for a `dt` that is not a positive finite number.
 """
 function _time_grid(dt::Real)
+    (isfinite(dt) && dt > 0) || throw(ArgumentError("the time step dt = $dt ms is not a positive finite number"))
     dt64 = _is_float32_value(dt) ? _shortest_decimal(Float32(dt)) : Float64(dt)
     steps_per_ms = 1 / dt64
     return dt64, isinteger(steps_per_ms) ? steps_per_ms : 0.0
@@ -37,19 +39,49 @@ end
 @inline _elapsed(n::Integer, dt64::Float64, steps_per_ms::Float64) = steps_per_ms > 0 ? n / steps_per_ms : n * dt64
 
 """
-    _step_count(duration, dt64) -> Int
+    _step_count(duration, dt64, what = "duration") -> Int
 
 Number of steps of `dt64` ms in a run of `duration` ms, the same for `sim!` and `train!`: the nearest integer to `duration / dt64` when
-they agree within the rounding of `duration`, else the last whole step; 0 for a negative duration.
+they agree within the rounding of `duration`, else the last whole step; 0 for a negative duration. Throws an
+`ArgumentError` that names the quantity (`what`) if it is not finite or if the number of steps does not fit an `Int`.
 """
-function _step_count(duration::Real, dt64::Float64)
+function _step_count(duration::Real, dt64::Float64, what::String = "duration")
+    isfinite(duration) || throw(ArgumentError("$what = $duration ms is not finite"))
     steps = Float64(duration) / dt64
+    # 2^63 is the first Float64 above typemax(Int64)
+    abs(steps) < 2.0^63 || throw(ArgumentError(
+        "$what = $duration ms is $steps steps of $dt64 ms: more than an Int64 step count holds ($(typemax(Int64)))"))
     nearest = round(steps)
     # 1e-6 step covers the rounding of a Float64 duration; one computed in Float32 (`100.7f0`) is known to one Float32 spacing only
     from_float32 = _is_float32_value(duration) && !isinteger(duration)
     tolerance = 1e-6 + (from_float32 ? eps(Float32(duration)) / dt64 : 0.0)
     count = abs(steps - nearest) <= tolerance ? nearest : floor(steps)
     return max(0, Int(count))
+end
+
+## Limits of the clock
+
+# Whether `Float64` separates the steps at time `t`: neighbouring numbers are at most half a step apart (false for NaN and Inf)
+@inline _resolves_steps(t::Float64, dt64::Float64) = eps(t) <= dt64 / 2
+
+@noinline _clock_resolution_error(t, dt64) = throw(ArgumentError(
+    "the simulation clock (Float64) cannot represent steps of $dt64 ms at time $t ms: neighbouring numbers are $(eps(t)) ms apart there"))
+
+@noinline _step_counter_error(step, nsteps) = throw(ArgumentError(
+    "the step counter of the clock (Int64) is at $step and cannot count $nsteps more steps (limit $(typemax(Int64))); restart it with reset_time!"))
+
+"""
+    _check_run(T::Time, nsteps, dt64, steps_per_ms)
+
+Throw an `ArgumentError` if the step counter of `T`, or its `Float64` time, cannot hold `nsteps` more steps. Called before the first
+step of a run.
+"""
+function _check_run(T, nsteps::Int, dt64::Float64, steps_per_ms::Float64)
+    _, overflow = Base.Checked.add_with_overflow(T.tt[1], nsteps)
+    overflow && _step_counter_error(T.tt[1], nsteps)
+    stop = T.t[1] + _elapsed(nsteps, dt64, steps_per_ms)
+    _resolves_steps(stop, dt64) || _clock_resolution_error(stop, dt64)
+    return nothing
 end
 
 ## The clock
@@ -72,7 +104,7 @@ The positional form sets the clock at `time` (ms), with the step counter `round(
 
 The values are stored in one-element vectors so that the clock can be shared and updated in place by `update_time!`. Use `get_time`,
 `get_step`, `get_dt` and `reset_time!` to read or reset it. `T.t[1]` and `T.tt[1]` can be written directly: the clock continues from
-the written values.
+the written values; for an earlier time see [`reset_time!`](@ref).
 
 # Fields
 - `t::Vector{Float64}`: current time (ms), `t[1]`.
@@ -111,6 +143,7 @@ Time(; kwargs...) = Time{Float32}(; kwargs...)
 function Time{FT}(time::Number; dt::Real = 0.125) where {FT<:AbstractFloat}
     t = _ms64(time)
     dt64, _ = _time_grid(dt)
+    _resolves_steps(t, dt64) || _clock_resolution_error(t, dt64)
     return Time{FT}([t], [round(Int64, t / dt64)], dt)
 end
 Time(time::Number; dt::Real = 0.125f0) = Time{Float32}(time; dt)
@@ -118,8 +151,9 @@ Time(time::Number; dt::Real = 0.125f0) = Time{Float32}(time; dt)
 # time of the step `tt[1]` on the current grid
 @inline _grid_time(T::Time) = T.t0 + _elapsed(T.tt[1] - T.tt0, T.dt64, T.steps_per_ms)
 
-# Take the current pair (time, step) as the base of the grid.
+# Take the current pair (time, step) as the base of the grid. A time so large that a step would not change it is refused here.
 function _set_base!(T::Time)
+    _resolves_steps(T.t[1], T.dt64) || _clock_resolution_error(T.t[1], T.dt64)
     T.t0, T.tt0 = 0.0, 0
     # a time that lies on the grid of step 0 keeps that base: its later values are rounded once, as in a run from 0
     _grid_time(T) == T.t[1] || (T.t0 = T.t[1]; T.tt0 = T.tt[1])
@@ -141,12 +175,14 @@ end
 
 Advance the clock by one step of `dt` ms: the step counter `T.tt[1]` increases by 1 and `T.t[1]` is computed from it. Called at the
 beginning of every `sim!`/`train!` step, before the stimuli. When `dt` changes, or when `T.t[1]` or `T.tt[1]` was written directly, the
-clock continues from its current time and counter. No allocation while `dt` stays the same.
+clock continues from its current time and counter. No allocation while `dt` stays the same. An `ArgumentError`
+is thrown instead of passing the limit of the counter.
 
 The second method copies the whole clock `other` (time, counter, `dt`) into `T`; the two may have different precisions.
 """
 function update_time!(T::Time{FT}, dt::AbstractFloat) where {FT}
     (FT(dt) == T.dt && T.t[1] == _grid_time(T)) || _rebase!(T, FT(dt))
+    T.tt[1] == typemax(Int64) && _step_counter_error(T.tt[1], 1)
     T.tt[1] += 1
     T.t[1] = _grid_time(T)
     return nothing
@@ -159,19 +195,12 @@ function update_time!(T::Time{FT}, other::Time) where {FT}
     return nothing
 end
 
-"""
-    reset_time!(T::Time)
-    reset_time!(model::NamedTuple)
-
-Set the time to `0` and the step counter to `0` (for a model, its `model.time`). Recordings
-are not cleared; use `clear_records!` for that.
-"""
+# The clock alone. The docstring, the method for a model and the reaction of the components are in set_back.jl.
 function reset_time!(T::Time)
     T.t[1], T.tt[1] = 0.0, 0
     T.t0, T.tt0 = 0.0, 0
     return nothing
 end
-reset_time!(model::NamedTuple) = reset_time!(model.time)
 
 ## Readers
 

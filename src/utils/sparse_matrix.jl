@@ -759,7 +759,11 @@ function dsparse(A)
 end
 
 # Int32 storage of a SpikingSynapse without the temporaries of `dsparse`: (colptr, I, W = nonzeros(w)) (`W` aliases `w`).
-_csc_int32(w::SparseMatrixCSC) = (Vector{Int32}(w.colptr),Vector{Int32}(rowvals(w)), nonzeros(w))
+function _csc_int32(w::SparseMatrixCSC)
+    _check_int32_count(size(w, 1), "number of postsynaptic neurons")
+    _check_int32_count(SparseArrays.nnz(w), "number of synapses of one connection")
+    return Vector{Int32}(w.colptr), Vector{Int32}(rowvals(w)), nonzeros(w)
+end
 
 # row pointers (`rowptr` of `dsparse`) of an `Npost x Npre` matrix with row indices `I`: one counting pass
 function _rowptr_int32(I::AbstractVector{<:Integer}, Npost::Integer)

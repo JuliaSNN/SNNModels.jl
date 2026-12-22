@@ -37,6 +37,16 @@ st = SNN.Spiketimes([[1.0f0, 5.0f0], Float32[]])   # neuron 1 fires at 1 and 5 m
 """
 Spiketimes = Vector{Vector{Float32}}
 
+# Type of the fields that sum increments over the whole run without a decay in proportion to the sum: Float64 whatever the precision of the
+# model, since in Float32 an increment below half the spacing of the sum is lost
+const AccumulatorVector = Vector{Float64}
+
+# Neuron and synapse indices are stored as Int32 in the spike lists, the synapses and the records
+function _check_int32_count(n::Integer, what::String)
+    n < typemax(Int32) || throw(ArgumentError("$what: $n, but the indices are stored as Int32 and hold less than $(typemax(Int32))"))
+    return n
+end
+
 """
     EmptyParam
 
