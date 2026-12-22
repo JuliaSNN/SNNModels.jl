@@ -3,11 +3,13 @@ Populations and rules of a user, defined outside SNNModels with what the package
 
 Inputs    none.
 Outputs   the module `UserModels`: `Leaky` (needs no declaration), `GainLeaky` (one parameter per neuron), populations that break one of the rules
-          of `partition_layout`, `Flicker` (draws random numbers), and the trace rule `CountingRule`.
+          of `partition_layout`, `Flicker` (draws random numbers), `Walk` (keeps its state in its parameter), the trace rule `CountingRule`, and
+          the rules `BoundedRule`, `UndeclaredBoundedRule` (one parameter per synapse).
 =#
 module UserModels
 
 using SNNModels
+using Random: randstring
 using SNNModels: @snn_kw, AbstractPopulation, AbstractPopulationParameter, LTPParameter, LTPVariables, PartitionLayout, SpikeIndex,
                  Time, owned_spike_index
 import SNNModels: integrate!, plasticity!, plasticityvariables, synaptic_target
@@ -36,6 +38,16 @@ end
 SNNModels.partition_layout(::GainParameter) =
     PartitionLayout(; roles = (; gains = SNNModels.PerNeuron(), table = SNNModels.Shared()))
 
+# the same, and the layout of the population says that no update changes it
+struct FixedGainParameter <: AbstractPopulationParameter
+    τm::Float32
+    threshold::Float32
+    gains::Vector{Float32}
+    table::Vector{Float32}
+end
+SNNModels.partition_layout(::FixedGainParameter) =
+    PartitionLayout(; roles = (; gains = SNNModels.PerNeuron(), table = SNNModels.Shared()))
+
 # ---- populations ----------------------------------------------------------------------------------------------------------------
 
 # State in a struct of its own, with its number of neurons.
@@ -48,7 +60,7 @@ end
 # A leaky neuron with an adaptation, two input buffers in a matrix, and a clock common to all neurons. No declaration.
 @snn_kw mutable struct Leaky{VFT = Vector{Float32},MFT = Matrix{Float32},VIT = Vector{Int},VBT = Vector{Bool},PT<:AbstractPopulationParameter,
                              AT<:Adaptation} <: AbstractPopulation
-    id::String = "leaky"
+    id::String = randstring(12)
     name::String = "Leaky"
     param::PT = LeakyParameter()
     N::Int32 = 100
@@ -64,8 +76,11 @@ end
     records::Dict = Dict()
 end
 
+SNNModels.partition_layout(p::Leaky) =
+    PartitionLayout(; roles = p.param isa FixedGainParameter ? (; param = SNNModels.Constant()) : (;))
+
 _gain(param, i) = 1.0f0
-_gain(param::Union{GainParameter,UndeclaredGainParameter}, i) = param.gains[i] * param.table[1]
+_gain(param::Union{GainParameter,UndeclaredGainParameter,FixedGainParameter}, i) = param.gains[i] * param.table[1]
 
 function integrate!(p::Leaky, param::AbstractPopulationParameter, dt::Float32)
     (; v, g, filtered, adaptation, weights, fire, ticks) = p
@@ -94,7 +109,7 @@ end
 macro population_with(name, extra, update)
     quote
         @snn_kw mutable struct $name{VFT = Vector{Float32},VBT = Vector{Bool},XT} <: AbstractPopulation
-            id::String = "id"
+            id::String = randstring(12)
             name::String = "E"
             param::LeakyParameter = LeakyParameter()
             N::Int32 = 100
@@ -129,7 +144,7 @@ struct CountedState
 end
 SNNModels.partition_layout(::CountedState) = PartitionLayout(; roles = (; a = SNNModels.PerNeuron()))
 @snn_kw mutable struct Counted{VBT = Vector{Bool}} <: AbstractPopulation
-    id::String = "id"
+    id::String = randstring(12)
     name::String = "E"
     param::LeakyParameter = LeakyParameter()
     N::Int32 = 100
@@ -140,12 +155,63 @@ end
 SNNModels.partition_layout(::Counted) = PartitionLayout(; roles = (; state = SNNModels.Nested(), fire = SNNModels.PerNeuron()))
 # a view of another field
 @population_with(Viewed, shown::XT = view(v, 1:Int(N)), unchanged)
+@population_with(DeclaredView, shown::XT = view(v, 1:Int(N)), unchanged)
+SNNModels.partition_layout(::DeclaredView) = PartitionLayout(; roles = (; shown = SNNModels.Shared()))
 # lists of neurons in a container
 @population_with(Contained, groups::XT = Dict(:all => zeros(Float32, N)), unchanged)
 # a generator of its own
 @population_with(OwnStream, rng::XT = SNNModels.Random.Xoshiro(1), unchanged)
 
+# --- the size follows the number of neurons, but not as one row per neuron ---
+# row pointers
+@population_with(Pointers, pointers::XT = collect(1:(N+1)), unchanged)
+# one value for two neurons
+@population_with(Halves, halves::XT = zeros(Float32, N ÷ 2), unchanged)
+# a container with an entry per neuron
+@population_with(Keyed, gains::XT = Dict(i => 1.0f0 for i in 1:N), unchanged)
+@population_with(Members, members::XT = Set(1:N), unchanged)
+@population_with(Listed, gains::XT = Tuple(ones(Float32, N)), unchanged)
+# a container with the same number of entries for any number of neurons
+@population_with(Named, constants::XT = (Dict(:a => 0.5f0, :b => 2.0f0), Set([1, 7]), (1.0f0, 2.0f0, 3.0f0)),
+                 (p, dt) -> (p.v .*= p.constants[1][:a] * p.constants[3][2]))
+
+# --- the constructor changes a field ---
+# normalised to a sum of 1: again in every slice
+@population_with(Normalised, w::XT = ones(Float32, N), (p, dt) -> (p.v .+= p.w))
+SNNModels.snn_kw_finalize(::Type{T}, f::NamedTuple) where {T<:Normalised} = (; f..., w = f.w ./ sum(f.w))
+# bounded: nothing changes when it is done again
+@population_with(Bounded, w::XT = fill(3.0f0, N), (p, dt) -> (p.v .+= p.w))
+SNNModels.snn_kw_finalize(::Type{T}, f::NamedTuple) where {T<:Bounded} = (; f..., w = min.(f.w, 1.0f0))
+
+# --- reads the array of another population ---
+@population_with(Reader, source::XT = zeros(Float32, 7), (p, dt) -> (p.v .+= sum(p.source)))
+
 # --- refused at run time ---
+# another parameter, or another immutable struct, at every step
+@snn_kw mutable struct Replacing{VFT = Vector{Float32}} <: AbstractPopulation
+    id::String = randstring(12)
+    name::String = "E"
+    param::LeakyParameter = LeakyParameter()
+    N::Int32 = 100
+    v::VFT = zeros(Float32, N)
+    records::Dict = Dict()
+end
+function integrate!(p::Replacing, param::LeakyParameter, dt::Float32)
+    p.v .+= param.τm
+    p.param = LeakyParameter(; τm = param.τm + 1.0f0)
+    return nothing
+end
+struct Clocked
+    phase::Float32
+end
+@population_with(Clocking, state::XT = Clocked(0.0f0), (p, dt) -> (p.state = Clocked(p.state.phase + dt); p.v .+= p.state.phase))
+# the same with values per neuron in the struct: there is no place in the original for the new number
+struct Drift
+    a::Vector{Float32}
+    phase::Float32
+end
+@population_with(Drifting, state::XT = Drift(zeros(Float32, N), 0.0f0),
+                 (p, dt) -> (p.state = Drift(p.state.a, p.state.phase + dt); p.v .+= p.state.phase))
 # the mean activity is stored in a common array, or in a number
 @population_with(Pooled, mean::XT = [0.0f0], (p, dt) -> (p.mean[1] = sum(p.v) / length(p.v) + p.v[1]))
 @population_with(PooledNumber, total::XT = 0.0f0, (p, dt) -> (p.total = sum(p.v)))
@@ -171,7 +237,7 @@ struct FlickerParameter{DT} <: AbstractPopulationParameter
     draws::DT
 end
 @snn_kw mutable struct Flicker{PT<:FlickerParameter,VFT = Vector{Float32},MFT = Matrix{Float32},VBT = Vector{Bool},CT<:Dict,RT} <: AbstractPopulation
-    id::String = "flicker"
+    id::String = randstring(12)
     name::String = "F"
     param::PT = FlickerParameter(SNNModels.PrivateDraws())
     N::Int32 = 100
@@ -212,6 +278,30 @@ function synaptic_target(targets::Dict, post::Flicker, sym::Symbol, target)
     return getfield(post, sym), post.v
 end
 
+# Random walks whose positions are kept in the parameter: a state that an update may change, although its type is that of a parameter.
+struct WalkParameter <: AbstractPopulationParameter
+    position::Vector{Float32}
+end
+SNNModels.partition_layout(::WalkParameter) =
+    PartitionLayout(; roles = (; position = SNNModels.PerNeuron()), draws = SNNModels.PrivateDraws())
+@snn_kw mutable struct Walk{VFT = Vector{Float32},VBT = Vector{Bool}} <: AbstractPopulation
+    id::String = randstring(12)
+    name::String = "W"
+    param::WalkParameter
+    N::Int32 = 100
+    v::VFT = zeros(Float32, N)
+    fire::VBT = zeros(Bool, N)
+    spikes::SpikeIndex = owned_spike_index(N)
+    records::Dict = Dict()
+end
+function integrate!(p::Walk, param::WalkParameter, dt::Float32)
+    for i in 1:p.N
+        param.position[i] += randn(Float32)
+        p.v[i] = param.position[i]
+    end
+    return nothing
+end
+
 # ---- a plasticity rule ----------------------------------------------------------------------------------------------------------
 
 # Potentiation of the synapses of the neurons that fire, with a state per postsynaptic and per presynaptic neuron and a common counter.
@@ -240,6 +330,34 @@ function plasticity!(c::SNNModels.SpikingSynapse, param::CountingRule, vars::Cou
     end
     for j in 1:(length(c.colptr)-1), s in c.colptr[j]:(c.colptr[j+1]-1)
         c.W[s] += param.increment * post[c.I[s], 2] * c.fireJ[j]
+    end
+    return nothing
+end
+
+# ---- rules with one parameter per synapse ---------------------------------------------------------------------------------------
+
+# Growth at every presynaptic spike up to a bound of the synapse, which decreases slowly: the parameter holds a state.
+abstract type AbstractBoundedRule <: LTPParameter end
+struct BoundedRule <: AbstractBoundedRule
+    bound::Vector{Float32}
+end
+struct UndeclaredBoundedRule <: AbstractBoundedRule
+    bound::Vector{Float32}
+end
+SNNModels.partition_layout(::BoundedRule) = PartitionLayout(; roles = (; bound = SNNModels.PerSynapse()))
+SNNModels.convert_precision(rule::AbstractBoundedRule, ::Type{<:AbstractFloat}) = rule
+SNNModels.needs_transpose(::AbstractBoundedRule) = false
+
+@snn_kw struct BoundedState{VBT = Vector{Bool}} <: LTPVariables
+    active::VBT = [true]
+end
+plasticityvariables(::AbstractBoundedRule, Npre, Npost) = BoundedState()
+
+function plasticity!(c::SNNModels.SpikingSynapse, param::AbstractBoundedRule, vars::BoundedState, dt::Float32, T::Time)
+    for j in 1:(length(c.colptr)-1), s in c.colptr[j]:(c.colptr[j+1]-1)
+        c.fireJ[j] || continue
+        c.W[s] = min(c.W[s] + 0.05f0, param.bound[s])
+        param.bound[s] *= 0.999f0
     end
     return nothing
 end

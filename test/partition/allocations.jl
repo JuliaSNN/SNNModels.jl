@@ -55,6 +55,16 @@ const RULES = (
     end
 end
 
+@testset "bytes per step, variables of a struct are recorded" begin
+    function build()
+        net = ei_network(; delay = :none, ltp = STDPTriplet())
+        monitor!(net.P[1], [:ge, (:gi, [3, 1])], :synvars; SAMPLE_SIZE...)
+        return net
+    end
+    @test serial_bytes(build(), true) == 0
+    @test partitioned_bytes(build(), true) == 0 && partitioned_bytes(build(), true; owners = random_owners) == 0
+end
+
 @testset "bytes per step of $model" for model in (IF, AdEx, ExtendedIF, GLIF, HH, IZ, MorrisLecar, Tripod, BallAndStick, Multipod)
     for plastic in (false, true)
         @test partitioned_bytes(network([model(; N = 96)]), plastic) == 0

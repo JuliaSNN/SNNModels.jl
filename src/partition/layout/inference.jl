@@ -5,7 +5,7 @@ Purpose   no field is guessed silently. A role is inferred from a proof (a probe
           because the field holds nothing whose size could be that of the population; otherwise the field is refused by name.
 Inputs    a component of a model.
 Outputs   `_complete_layout(component)`: a `PartitionLayout` with a role for every field, in which the structs that have a layout of their own
-          are nested; `inferred` lists the fields that were not declared.
+          are nested; `inferred` lists the fields that were not declared. The text of a refusal is in `refusals.jl`.
 =#
 
 # Numbers of neurons of the probes. Primes: a field with a constant size does not have them by chance.
@@ -15,20 +15,22 @@ const _PROBE_SIZES = (83, 107, 131)
 const ParameterLike = Union{AbstractParameter,AbstractSynapseParameter,AbstractSpikeParameter}
 
 """
-    Probed(N, sizes = Int[]; note = "", is_parameter = false)
+    Probed(N, sizes = Int[]; note = "", is_parameter = false, nsynapses = 0)
 
 What the inference of a struct knows: the number of neurons `N`, the numbers of neurons `sizes` of the probes, empty if there is no probe, in
-`note` why there is none, and whether the struct is a parameter, which a probe cannot explain.
+`note` why there is none, whether the struct is a parameter, which a probe cannot explain, and the number of synapses `nsynapses` of the
+connection that holds it (0 for a population).
 """
 struct Probed
     N::Int
     sizes::Vector{Int}
     note::String
     is_parameter::Bool
+    nsynapses::Int
 end
-Probed(N::Integer, sizes = Int[]; note = "", is_parameter = false) = Probed(Int(N), sizes, note, is_parameter)
-_without_probe(p::Probed) = Probed(p.N; p.note, p.is_parameter)
-_for_parameter(p::Probed) = Probed(p.N; is_parameter = true)
+Probed(N::Integer, sizes = Int[]; note = "", is_parameter = false, nsynapses = 0) = Probed(Int(N), sizes, note, is_parameter, Int(nsynapses))
+_without_probe(p::Probed) = Probed(p.N; p.note, p.is_parameter, p.nsynapses)
+_for_parameter(p::Probed) = Probed(p.N; is_parameter = true, p.nsynapses)
 
 # ---- completion -----------------------------------------------------------------------------------------------------------------
 
@@ -47,14 +49,21 @@ function _complete_layout(x, probes, probed::Probed, what::String, declared::Par
     roles = map(fields) do f
         value, name = getfield(x, f), "$what.$f"
         inside = [getfield(probe, f) for probe in probes]
-        haskey(declared.roles, f) ? _complete_role(declared.roles[f], value, inside, probed, name) :
-                                    _infer_role(x, f, value, inside, probed, name)
+        haskey(declared.roles, f) || return _infer_role(x, f, value, inside, probed, name)
+        role = declared.roles[f]
+        return _holds_user_parameter(x, role, value) ? _nested_layout(value, [], _for_parameter(probed), name) :
+                                                       _complete_role(role, value, inside, probed, name)
     end
     return PartitionLayout(NamedTuple{fields}(roles), declared.sends, declared.draws, inferred)
 end
 
 _field_names(x) = fieldnames(typeof(x))
 _field_names(x::NamedTuple) = keys(x)
+
+# The library declares its parameters `Constant`, since no run changes them. A field of a library type may hold a parameter of a user, whose update may
+# keep a state in it: it is treated as any other struct with state.
+_holds_user_parameter(owner, role, value) = role isa Constant && _is_library_type(owner) && !_is_library_type(value)
+_is_library_type(x) = parentmodule(typeof(x)) === @__MODULE__
 
 # A declared role is kept; the layout of a nested struct is completed.
 _complete_role(role::FieldRole, value, probes, probed, what) = role
@@ -72,7 +81,10 @@ function _nested_layout(value, probes, probed, what)
     return _complete_layout(value, [], _without_probe(probed), what)
 end
 
-_same_type(probes, value) = !isempty(probes) && all(probe -> typeof(probe) === typeof(value), probes)
+# Whether the probes hold the same struct. A type parameter may differ, e.g. that of a tuple whose length is the number of neurons.
+_same_type(probes, value) = !isempty(probes) && all(probes) do probe
+    Base.typename(typeof(probe)) === Base.typename(typeof(value)) && _field_names(probe) == _field_names(value)
+end
 
 # Whether the fields of `x` can have roles: structs and named tuples, but not containers, whose content has no field names.
 const Opaque = Union{AbstractArray,AbstractDict,AbstractSet,AbstractString,Number,Symbol,Function,Tuple,Type,Module,Random.AbstractRNG,Nothing}
@@ -110,62 +122,103 @@ function _role_of_content(owner, field, value::Number, probes, probed, what)
     return all(probes .== probed.sizes) ? NeuronCount() : Shared()
 end
 
+# An array of the same size in all the probes is common, one whose first dimension follows `N` has a row per neuron. Any other size that changes with
+# `N` (N + 1 row pointers, one value for two neurons) belongs to the neurons in a way that no role describes.
 function _role_of_content(owner, field, value::AbstractArray, probes, probed, what)
-    if _same_type(probes, value) && !_is_view(value)
-        inside = _elements_may_be_per_neuron(value, probed.N)
+    if !isempty(probes) && !_is_view(value)
+        inside = _elements_may_be_per_neuron(value, probed)
         !inside && _rows_follow(value, probes, probed) && return PerNeuron()
-        !inside && all(probe -> size(probe) == size(value), probes) && return Shared()
+        !inside && _same_in_probes(value, probes) && return Shared()
     end
-    _may_be_per_neuron(value, probed.N) && _refuse_undecided(owner, field, value, probed, what)
+    _refuse_if_undecided(owner, field, value, probes, probed, what)
     return Shared()
 end
 
 # Structs are entered: a type inside may be declared, and a field that cannot be decided is named. A struct in which everything is common is one
-# common value. Containers (dictionaries, tuples, functions) are common to the partitions or refused as a whole.
+# common value. Containers (dictionaries, sets, tuples, functions) are common to the partitions or refused as a whole.
 function _role_of_content(owner, field, value, probes, probed, what)
     if _has_layout(value)
         layout = _nested_layout(value, probes, probed, what)
         declares_nothing = length(layout.inferred) == length(layout.roles) && layout.draws === nothing
         return declares_nothing && all(role -> role isa Shared, values(layout.roles)) ? Shared() : layout
     end
-    _may_be_per_neuron(value, probed.N) && _refuse_undecided(owner, field, value, probed, what)
+    !isempty(probes) && _same_in_probes(value, probes) && return Shared()
+    _refuse_if_undecided(owner, field, value, probes, probed, what)
     return Shared()
 end
 
-# The first dimension is the number of neurons, here and in all the probes, and the other dimensions do not depend on it.
+function _refuse_if_undecided(owner, field, value, probes, probed, what)
+    sizes_follow = !_same_shapes(probes)
+    sizes_follow || _may_be_per_neuron(value, probed) || return nothing
+    _refuse_undecided(owner, field, value, probed, what; sizes_follow)
+end
+
+# The first dimension is the number of neurons, here and in all the probes, and nothing else depends on it.
 _rows_follow(value, probes, probed) = ndims(value) >= 1 && size(value, 1) == probed.N &&
-    all(size(probe, 1) == n && size(probe)[2:end] == size(value)[2:end] for (probe, n) in zip(probes, probed.sizes))
+    all(probe isa AbstractArray && size(probe, 1) == n && size(probe)[2:end] == size(value)[2:end] for (probe, n) in zip(probes, probed.sizes)) &&
+    (isbitstype(eltype(value)) || !_elements_follow(probes))
 
 # A slice of a view would no longer be a part of the array that it shows.
 _is_view(x::AbstractArray) = parent(x) !== x && !(x isa Indexed)
 
-function _refuse_undecided(owner, field, value, probed, what)
-    type = nameof(typeof(owner))
-    held, role = value isa Integer ? ("the number $value, which may be the number of neurons", "NeuronCount") :
-                 value isa AbstractArray ? ("an array of size $(size(value)), which may have one entry per neuron", "PerNeuron") :
-                                           ("a value of type $(typeof(value)), which may have one entry per neuron", "PerNeuron")
-    how = owner isa Union{NamedTuple,Function} ? "declare it in the layout of the struct that holds it" :
-          "declare it, e.g. `SNNModels.partition_layout(::$type) = PartitionLayout(; roles = (; $field = SNNModels.$role()))`, or " *
-          "`SNNModels.Shared()` if it is common"
-    note = isempty(probed.note) ? "" : " ($(probed.note))"
-    throw(ArgumentError("partition: $what: the field `$field` of $type holds $held (N = $(probed.N)) or be common to all " *
-                        "neurons: $how$note"))
-end
-
 # ---- content that may be per neuron --------------------------------------------------------------------------------------------
 
-# Whether `x` contains, at any depth, an array with a dimension that is a multiple of `N`.
-_may_be_per_neuron(x, N::Int) = _contains(y -> y isa AbstractArray && any(d -> d > 0 && d % N == 0, size(y)), x)
-_elements_may_be_per_neuron(x::AbstractArray, N::Int) =
-    !isbitstype(eltype(x)) && any(k -> isassigned(x, k) && _may_be_per_neuron(x[k], N), eachindex(x))
+const Container = Union{AbstractArray,AbstractDict,AbstractSet,Tuple}
+_extent(x::AbstractArray) = size(x)
+_extent(x::Union{AbstractDict,AbstractSet,Tuple}) = (length(x),)
+
+# Whether `x` contains, at any depth, a container with as many entries as neurons, or as synapses, or a multiple of it.
+_may_be_per_neuron(x, probed::Probed) = _contains(y -> y isa Container && any(d -> _is_multiple(d, probed.N), _extent(y)), x) ||
+                                        _may_be_per_synapse(x, probed)
+_may_be_per_synapse(x, probed::Probed) =
+    probed.nsynapses > 1 && _contains(y -> y isa Container && any(d -> _is_multiple(d, probed.nsynapses), _extent(y)), x)
+_is_multiple(d, n) = d > 0 && d % n == 0
+
+_elements_may_be_per_neuron(x::AbstractArray, probed::Probed) =
+    !isbitstype(eltype(x)) && any(k -> isassigned(x, k) && _may_be_per_neuron(x[k], probed), eachindex(x))
+
+# ---- comparison of the sizes in the probes
+
+_same_shapes(probes) = all(probe -> _same_shape(probe, first(probes)), probes)
+_same_in_probes(value, probes) = _same_shapes(probes) && _same_shape(value, first(probes))
+
+const Sizeless = Union{Number,AbstractString,Symbol,Nothing,Type,Module}
+
+# Whether the containers in `x` and `y` have the same sizes, at any depth. `seen`: objects already visited.
+_same_shape(x, y) = _same_shape(x, y, Base.IdSet{Any}())
+function _same_shape(x, y, seen)
+    (x isa Sizeless || y isa Sizeless) && return x isa Sizeless && y isa Sizeless
+    # e.g. a range and a vector
+    Base.typename(typeof(x)) === Base.typename(typeof(y)) || return x isa Container && y isa Container && _extent(x) == _extent(y)
+    if ismutable(x)
+        x in seen && return true
+        push!(seen, x)
+    end
+    return _same_extents(x, y, seen)
+end
+
+_same_extents(x, y, seen) = all(1:min(nfields(x), nfields(y))) do k
+    !(isdefined(x, k) && isdefined(y, k)) || _same_shape(getfield(x, k), getfield(y, k), seen)
+end
+_same_extents(x::AbstractSet, y::AbstractSet, seen) = length(x) == length(y)
+_same_extents(x::Tuple, y::Tuple, seen) = length(x) == length(y) && all(k -> _same_shape(x[k], y[k], seen), eachindex(x))
+_same_extents(x::AbstractDict, y::AbstractDict, seen) =
+    length(x) == length(y) && all(k -> !haskey(y, k) || _same_shape(x[k], y[k], seen), keys(x))
+_same_extents(x::AbstractArray, y::AbstractArray, seen) = size(x) == size(y) && (isbitstype(eltype(x)) ||
+    all(k -> !(isassigned(x, k) && isassigned(y, k)) || _same_shape(x[k], y[k], seen), eachindex(x, y)))
+
+# Rows that are containers: whether they have one size in every probe, and another one in the next probe.
+_elements_follow(probes) = all(_same_shapes, probes) && !_same_shapes(first.(probes))
 
 # Whether `test` holds for `x` or a value inside it. `seen`: containers already visited (references may be cyclic).
 _contains(test::F, x, seen = Base.IdSet{Any}()) where {F} = test(x) || _content_contains(test, x, seen)
 
-_content_contains(test, ::Union{Number,AbstractString,Symbol,Nothing,Type,Module}, seen) = false
+_content_contains(test, ::Sizeless, seen) = false
+_content_contains(test, x::AbstractSet, seen) = any(y -> _contains(test, y, seen), x)
 _content_contains(test, x::AbstractDict, seen) = _any_unseen(test, x, keys(x), haskey, getindex, seen)
 _content_contains(test, x, seen) = _any_unseen(test, x, 1:nfields(x), isdefined, getfield, seen)
 function _content_contains(test, x::AbstractArray, seen)
+    _is_view(x) && _contains(test, parent(x), seen) && return true
     isbitstype(eltype(x)) && return false
     return _any_unseen(test, x, eachindex(x), (y, k) -> isassigned(y, k), (y, k) -> y[k], seen)
 end
@@ -248,12 +301,13 @@ _any_layout(test, role::FieldRole) = false
 
 function _complete_layout(c::AbstractConnection)
     what = "connection $(_owner_name(c))"
-    return _complete_layout(c, Any[], Probed(_number_of_targets(c)), what)
+    nsynapses = c isa AbstractNormalization ? length(first(c.synapses).W) : 0
+    return _complete_layout(c, Any[], Probed(_number_of_targets(c); nsynapses), what)
 end
 
 # A synapse knows its numbers of neurons, and its rules can be probed for other ones.
 function _complete_layout(c::SpikingSynapse)
-    layout = _complete_layout(c, Any[], Probed(_number_of_targets(c)), "synapse $(c.name)",
+    layout = _complete_layout(c, Any[], Probed(_number_of_targets(c); nsynapses = length(c.W)), "synapse $(c.name)",
                               PartitionLayout(; roles = merge(partition_layout(c).roles, (; LTPVars = Rebuilt(), STPVars = Rebuilt()))))
     rules = (LTPVars = _rule_layout(c, :LTPVars), STPVars = _rule_layout(c, :STPVars))
     return PartitionLayout(merge(layout.roles, rules), layout.sends, layout.draws, layout.inferred)
@@ -272,7 +326,7 @@ _rule_param(c::SpikingSynapse, group::Symbol) = group === :LTPVars ? c.LTPParam 
 function _rule_layout(c::SpikingSynapse, group::Symbol)
     vars, what = getfield(c, group), "synapse $(c.name).$group"
     declared = partition_layout(vars)
-    probed = Probed(length(c.fireI))
+    probed = Probed(length(c.fireI); nsynapses = length(c.W))
     _is_declared(vars, declared) && return _complete_layout(vars, Any[], probed, what, declared)
 
     Npre, Npost = length(c.colptr) - 1, length(c.fireI)
@@ -315,10 +369,13 @@ function _infer_rule_role(c, vars, field::Symbol, probes, probed, what)
         end
     end
     # an array of another size than in a new rule, or whose size depends on the neurons in another way
-    if x isa AbstractArray && (follows_post || length(x) == length(c.W) > 1) && !isempty(x)
-        _refuse_undecided(vars, field, x, probed, what)
-    end
-    return _role_of_content(vars, field, x, Any[], probed, what)
+    x isa AbstractArray && !isempty(x) && follows_post && _refuse_undecided(vars, field, x, probed, what; sizes_follow = true)
+
+    # a struct is entered, and its arrays named; a container is common, unless its size depends on the postsynaptic neurons
+    role = _role_of_content(vars, field, x, Any[], probed, what)
+    sizes_follow = all(!isnothing, probes[1:2]) && !_same_shape(getfield(probes[1], field), getfield(probes[2], field))
+    role isa Shared && sizes_follow && !(x isa AbstractArray && isempty(x)) && _refuse_undecided(vars, field, x, probed, what; sizes_follow)
+    return role
 end
 
 _size_or_value(x) = x

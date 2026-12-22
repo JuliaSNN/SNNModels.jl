@@ -5,6 +5,7 @@ Inputs    networks with `RandomTurnover`, with several events per run, alone and
 Outputs   tests: same structure, weights, delays and spikes as the serial run for every number of partitions.
 =#
 @isdefined(test_exact) || include("helpers.jl")
+@isdefined(UserModels) || include("user_models.jl")
 
 # 20 events in 100 ms
 turnover(EE; τ = 5.0f0, threshold = 0.2f0, μ = 1.0f0) = MetaPlasticity(RandomTurnover(; τ, threshold, μ), EE)
@@ -128,4 +129,17 @@ end
 @testset "refused with an exchange period" begin
     net = ei_network(; delay = 8, meta = only_turnover)
     @test_throws "RandomTurnover" partition(net.P, net.C, net.S, 2; dt = PDT, exchange = :block)
+end
+
+@testset "a rule of a user on a rewired synapse" begin
+    # a state per neuron stays with the neurons
+    A = test_exact(() -> ei_network(; ltp = UserModels.CountingRule(), meta = only_turnover); plastic = true, counts = (2, 3))
+    @test targets(A) != targets(ei_network(; meta = only_turnover))
+
+    # values per synapse: how they move is not known
+    net = ei_network()
+    net.C[1] = with_plasticity(net.C[1]; LTP = UserModels.BoundedRule(ones(Float32, length(net.C[1].W))))
+    @test partition(net..., 2; dt = PDT) isa PartitionedModel
+    push!(net.C, turnover(net.C[1]))
+    @test_throws "synapse EE: `LTPParam.bound` holds one value per synapse, and the rule" partition(net..., 2; dt = PDT)
 end

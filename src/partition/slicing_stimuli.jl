@@ -25,39 +25,9 @@ end
 
 # ---- private copies of the parameters -------------------------------------------------------------------------------------------
 
-"""
-    _copy_parameters(stims, state) -> Vector
-
-Copies of the parameters of the stimuli `stims`. An object shared by several stimuli is shared by their copies too. `state` holds the
-arrays and components of the network: a parameter that refers to one of them is an `ArgumentError`, its copy would never change.
-"""
-function _copy_parameters(stims, state::Base.IdSet)
-    copied = IdDict()                      # original object => copy
-    params = Base.deepcopy_internal(Any[s.param for s in stims], copied)
-    any(in(state), keys(copied)) && throw(ArgumentError(
-        "partition: a stimulus parameter refers to the state of the network (a population, a connection, the clock or one of their arrays): " *
-        "not supported, every partition holds a different part of it"))
-    return params
-end
-
-# Objects of the network that change during a run.
-function _network_state(pops, conns, time::Time)
-    state = Base.IdSet{Any}()
-    foreach(x -> _collect_state!(state, x), pops)
-    foreach(x -> _collect_state!(state, x), conns)
-    push!(state, time, time.t, time.tt)
-    return state
-end
-
-_collect_state!(state, x) = nothing
-_collect_state!(state, x::AbstractArray) = (ismutable(x) && push!(state, x); nothing)
-function _collect_state!(state, x::Union{NamedTuple,AbstractComponent,PlasticityVariables})
-    ismutable(x) && push!(state, x)
-    for f in fieldnames(typeof(x))
-        f in (:param, :targets, :records) || _collect_state!(state, getfield(x, f))
-    end
-    return nothing
-end
+# Copies of the parameters of the stimuli `stims`. An object shared by several stimuli is shared by their copies too. None refers to the state of the
+# network, whose copy would never change (`_check_shared_objects`).
+_copy_parameters(stims) = deepcopy(Any[s.param for s in stims])
 
 # ---- slices ---------------------------------------------------------------------------------------------------------------------
 

@@ -101,8 +101,11 @@ function _restore_state!(dest::AbstractArray, src::AbstractArray)
 end
 
 # Whether `y` can be written into the object `x`: a container or a mutable struct of the same type and, for an array that cannot be
-# resized, of the same size. Immutable structs are entered: their fields may be mutable (`PoissonVariable`).
-_is_updated_in_place(x, y) = typeof(x) === typeof(y) && !isbits(x) && !(x isa Union{AbstractString,Symbol,Type,Module})
+# resized, of the same size. Immutable structs are entered if only their mutable fields have changed (`PoissonVariable`).
+_is_updated_in_place(x, y) = typeof(x) === typeof(y) && !isbits(x) && !(x isa Union{AbstractString,Symbol,Type,Module}) &&
+    (ismutable(x) || all(f -> _can_be_written(x, y, f), fieldnames(typeof(x))))
+_can_be_written(x, y, f) = !(isdefined(x, f) && isdefined(y, f)) || _same_value(getfield(x, f), getfield(y, f)) ||
+                           _is_updated_in_place(getfield(x, f), getfield(y, f))
 _is_updated_in_place(x::AbstractArray, y::AbstractArray) = typeof(x) === typeof(y) && (x isa Vector || size(x) == size(y))
 
 # ---- whole model ----------------------------------------------------------------------------------------------------------------

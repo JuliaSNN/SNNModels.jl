@@ -271,8 +271,16 @@ converted through [`current_value`](@ref); any other field is returned as it is.
 updates (`vSTDPParameter`), a scratch vector with the pending updates applied, overwritten by the next call. Read
 weights through it, or call [`sync_traces!`](@ref) first, whenever such a rule may be active.
 """
-plasticity_value(obj, group::Symbol, key::Symbol, T) =
-    current_value(getfield(obj, group), _group_rule(obj, group), key, _time_ms(obj, T))
+plasticity_value(obj, group::Symbol, key::Symbol, T) = _value_in_group(obj, group, key, _time_ms(obj, T))
+
+# One branch per field that holds a struct, so that the call is compiled for its type: a struct read with a `group` known only at run time would be copied to
+# the heap at every sample of the recorder.
+@generated function _value_in_group(obj, group::Symbol, key::Symbol, t::Real)
+    value(f) = :(current_value(getfield(obj, $f), _group_rule(obj, $f), key, t))
+    groups = [f for f in fieldnames(obj) if !(fieldtype(obj, f) <: Union{AbstractArray,AbstractDict,Number,AbstractString,Symbol})]
+    branches = [:(group === $(QuoteNode(f)) && return $(value(QuoteNode(f)))) for f in groups]
+    return Expr(:block, branches..., value(:group))
+end
 
 function plasticity_value(c::AbstractSparseSynapse, key::Symbol, T = 0)
     key === :W || throw(ArgumentError("plasticity_value(syn, key, T): only :W is read here; for a field of the rule use plasticity_value(syn, :LTPVars | :STPVars, key, T)"))
@@ -289,9 +297,9 @@ of the rule `param`. The default returns the field, and throws an `ArgumentError
 function current_value(vars::PlasticityVariables, param, key::Symbol, t::Real)
     key in lazy_variables(vars) && throw(ArgumentError(
         "plasticity variable :$key of $(nameof(typeof(vars))) is stored lazily and has no current_value method"))
-    return getfield(vars, key)
+    return _getfield_by_name(vars, key)
 end
-current_value(vars, param, key::Symbol, t::Real) = getfield(vars, key)   # not a plasticity rule: as it is
+current_value(vars, param, key::Symbol, t::Real) = _getfield_by_name(vars, key)   # not a plasticity rule: as it is
 
 """
     current_weights(c::AbstractSparseSynapse)

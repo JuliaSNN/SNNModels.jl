@@ -122,6 +122,10 @@ function _slice_synapse(c::SpikingSynapse, layout::PartitionLayout, proxy::Ident
     delay === nothing || (q.param = slice(:param, delay))
     q.LTPVars, q.STPVars = slice(:LTPVars), slice(:STPVars)
     q.ρ = slice(:ρ)
+
+    what = "synapse $(c.name)"
+    _check_slice(layout, c, q, cut, what; skipped = (:param,))
+    delay === nothing || _check_part(layout.roles.param, delay, q.param, cut, "$what.param")
     return q
 end
 

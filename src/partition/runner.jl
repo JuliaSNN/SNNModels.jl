@@ -182,12 +182,19 @@ function _check_run(pm::PartitionedModel, nsteps, workers, perturbation!, pbar, 
     (npt === nothing || npt == 0) && neurons_per_thread() == 0 || throw(ArgumentError(
         "run_partitioned!: neurons_per_thread must be 0 (the partitions replace the threaded loops)"))
     nsteps % pm.D == 0 || throw(ArgumentError("run_partitioned!: nsteps = $nsteps must be a multiple of the exchange period D = $(pm.D)"))
+    _has_same_clock(pm) || throw(ArgumentError(
+        "run_partitioned!: the clock of the model is at $(get_time(pm.time)) ms (step $(get_step(pm.time))), but the partitions are at " *
+        "$(get_time(pm.parts[1].time)) ms (step $(get_step(pm.parts[1].time))): it was changed since the call of `partition` or the last run, or a run " *
+        "of the partitions has failed. Changes of the model do not reach the partitions: call `partition` again to start from the present state of the model"))
     1 <= workers <= pm.nparts || throw(ArgumentError(
         "run_partitioned!: workers = $workers must be between 1 and the number of partitions $(pm.nparts)"))
     Threads.nthreads() >= workers || throw(ArgumentError(
         "run_partitioned!: $workers workers need as many Julia threads (have $(Threads.nthreads()))"))
     return nothing
 end
+
+# Every partition has a clock of its own, which goes on from its last run; that of the model follows at the end of a run. One partition uses that of the model.
+_has_same_clock(pm::PartitionedModel) = pm.time.t == pm.parts[1].time.t && pm.time.tt == pm.parts[1].time.tt
 
 """
     sim!(pm::PartitionedModel, duration; kwargs...)
@@ -196,6 +203,9 @@ end
 
 Run a partitioned model for `duration` (ms), without (`sim!`) or with (`train!`, `plastic = true`) plasticity. Returns the wall time of
 the simulation loop in seconds. A run continues where the previous one stopped. A model with one partition is run by the serial loop.
+
+The clock of the model must not be changed between the runs of several partitions, e.g. by `reset_time!`, by a serial run of the model or by another
+partitioned model made from it: an `ArgumentError` at the start of the next run.
 
 An exception during the loop (e.g. in the rate function of a stimulus) is fatal, as in the serial loop: the partitions stop at different
 points of a step, and neither they nor the records of the run can be used any more. Discard the partitioned model; with one partition
@@ -250,8 +260,19 @@ function _run_split!(pm::PartitionedModel, nsteps::Int, duration, workers::Int, 
     pm.nblocks += nsteps ÷ pm.D
     update_time!(pm.time, pm.parts[1].time)
     merge && merge_records!(pm)
+    foreach(_check_parameters_kept, pm.parts)
     _check_common_values(pm)
     return elapsed
+end
+
+# The parameter of a population is read once per run (`_read_parameters!`), by the serial loop at every step: another one put in its place was not seen.
+function _check_parameters_kept(part::Partition)
+    replaced = [p for (p, param) in zip(part.P, part.params) if getfield(p, :param) !== param]
+    append!(replaced, [r.population for r in part.random if r isa Replica && getfield(r.population, :param) !== r.param])
+    isempty(replaced) || error(
+        "partition: the update of the $(_describe(first(replaced))) puts another parameter in its field `param`, which the partition runner reads once per " *
+        "run: change the parameter in place, or keep the value in a field of the population. The results are not those of the serial simulation: discard them")
+    return nothing
 end
 
 # The values inferred to be common to all neurons (user populations and rules) must be equal in all partitions.

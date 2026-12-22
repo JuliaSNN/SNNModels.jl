@@ -8,11 +8,12 @@ Outputs   tests: a user population partitioned == serial with and without a decl
 @isdefined(test_exact) || include("helpers.jl")
 @isdefined(partitioned_bytes) || include("allocation_tools.jl")
 @isdefined(UserModels) || include("user_models.jl")
-using .UserModels: Leaky, GainParameter, UndeclaredGainParameter, LeakyParameter, CountingRule
+using .UserModels: BoundedRule, CountingRule, GainParameter, Leaky, LeakyParameter, UndeclaredBoundedRule, UndeclaredGainParameter
 
 const NOT_DECLARED = "SNNModels.partition_layout(::"       # every refusal of a field says what to write
 
-split_population(p, nparts = 2) = partition(network([p])..., nparts; dt = PDT)
+split_network(net, nparts = 2) = partition(net..., nparts; dt = PDT)
+split_population(p, nparts = 2) = split_network(network([p]), nparts)
 message_of(f) = try
     f()
     "no error"
@@ -102,11 +103,36 @@ end
     @test_throws r"synapse EE.*`counter` of CountingState" run_partitions!(net, 2; plastic = true)
 end
 
+# E -> E with a rule that has one parameter per synapse
+function bounded_network(Rule; kwargs...)
+    net = ei_network(; delay = 8, kwargs...)
+    nsynapses = length(net.C[1].W)
+    bounds = 0.5f0 .+ rand(Xoshiro(3), Float32, nsynapses)
+    net.C[1] = with_plasticity(net.C[1]; LTP = Rule(bounds))
+    return net
+end
+
+@testset "a rule with a parameter per synapse" begin
+    message = message_of(() -> split_network(bounded_network(UndeclaredBoundedRule)))
+    @test startswith(message, "ArgumentError: partition: synapse EE.LTPParam.bound: the field `bound` of UndeclaredBoundedRule holds an array of size")
+    @test occursin("one entry per synapse", message) && occursin("(; bound = SNNModels.PerSynapse())", message)
+
+    # declared: cut with the synapses, contiguous and scattered neurons
+    build() = bounded_network(BoundedRule)
+    A = test_exact(build; plastic = true)
+    test_exact(build; plastic = true, owners = random_owners, counts = (3,))
+    @test A.C[1].W != build().C[1].W && A.C[1].LTPParam.bound != build().C[1].LTPParam.bound
+    pm = run_partitions!(build(), 3; plastic = true)
+    pieces = PSM.Pieces(300, pm.slices[1], [part.C[1] for part in pm.parts])
+    @test A.C[1].LTPParam.bound == PSM._merge_parts(PSM.PerSynapse(), [part.C[1].LTPParam.bound for part in pm.parts], pieces)
+
+    # and written back
+    gather!(pm)
+    @test pm.conns[1].LTPParam.bound == A.C[1].LTPParam.bound
+end
+
 @testset "bytes per step of a user population" begin
     net = leaky_network(gains)
-    # the recorder allocates at every sample of a variable of a struct field, in a serial run too
-    PSM.clear_monitor!(net.P[1])
-    monitor!(net.P[1], [:v, :filtered, :fire]; sr = 1000Hz, monitor_rate = 500Hz, monitor_time = 200ms)
     @test partitioned_bytes(net, false) == 0
 end
 
@@ -129,6 +155,41 @@ end
     @test startswith(message, "ArgumentError: partition: population E.$field")
     @test occursin("`$(last(split(field, '.')))`", message) && occursin(NOT_DECLARED, message)
     @test occursin(reason, message)
+end
+
+@testset "refused: a size that follows N in another way, $(nameof(typeof(population)))" for (population, field, content) in (
+        (UserModels.Pointers(; N = 64), "pointers", "an array of size (65,)"), (UserModels.Halves(; N = 64), "halves", "an array of size (32,)"),
+        (UserModels.Keyed(; N = 64), "gains", "a Dict with 64 entries"), (UserModels.Members(; N = 64), "members", "a Set with 64 entries"),
+        (UserModels.Listed(; N = 64), "gains", "a Tuple with 64 entries"))
+    message = message_of(() -> split_population(population))
+    @test startswith(message, "ArgumentError: partition: population E.$field: the field `$field` of $(nameof(typeof(population))) holds $content, " *
+                              "whose size changes with the number of neurons")
+    # no role cuts it: the text proposes only a common value
+    @test occursin("no role cuts such a value", message) && occursin("SNNModels.Shared()", message) && !occursin("PerNeuron", message)
+end
+
+@testset "containers with the same size for any number of neurons" begin
+    A, B = network([UserModels.Named(; N = 64)]), network([UserModels.Named(; N = 64)])
+    run_serial!(A; chunks = [1.0f0])
+    pm = run_partitions!(B, 2; chunks = [1.0f0])
+    @test pm.layouts[1].roles.constants === PSM.Shared()
+    @test A.P[1].v == reduce(vcat, [part.P[1].v for part in pm.parts]) && any(!iszero, A.P[1].v)
+end
+
+@testset "the role that a refusal proposes cuts the value: $role" for (role, value) in (
+        "PerNeuron" => zeros(64), "PerNeuron" => zeros(64, 3), "PerNeuronColumn" => zeros(3, 64), "PerNeuronSlots" => zeros(128),
+        "PerSynapse" => zeros(500), nothing => zeros(3, 128), nothing => view(zeros(64), 1:64), nothing => [zeros(64) for _ in 1:3],
+        nothing => Dict(:all => zeros(64)), nothing => Tuple(zeros(64)))
+    # as in the parameter of a synapse with 64 postsynaptic neurons and 500 synapses
+    probed = PSM.Probed(64; is_parameter = true, nsynapses = 500)
+    owner = UndeclaredGainParameter()
+    message = message_of(() -> PSM._role_of_content(owner, :gains, value, Any[], probed, "population E.param.gains"))
+    proposed = [String(m[1]) for m in eachmatch(r"gains = SNNModels\.(\w+)\(\)", message)]
+    @test proposed == [something(role, "Shared")]
+    if role !== nothing
+        cut = PSM.Cut(64, 1:16; synapses = collect(3:12), nsynapses = 500)
+        @test length(PSM._slice_field(getfield(PSM, Symbol(role))(), value, cut, "gains")) < length(value)
+    end
 end
 
 @testset "a population that sends no spikes" begin
@@ -219,6 +280,23 @@ end
     @test_throws "population E: the field `$field`" gather!(pm)
     # one partition runs the whole population
     @test sim!(split_population(population, 1), 1.0f0) > 0
+end
+
+@testset "an update that replaces a struct" begin
+    # the runner reads the parameter once per run, the serial loop at every step
+    pm = split_population(UserModels.Replacing(; N = 64))
+    @test_throws "the update of the population E puts another parameter in its field `param`" sim!(pm, 1.0f0; workers = 1)
+    @test sim!(split_population(UserModels.Replacing(; N = 64), 1), 1.0f0) > 0
+
+    # a common immutable struct in a field of a mutable population is an ordinary common value
+    A, B = network([UserModels.Clocking(; N = 64)]), network([UserModels.Clocking(; N = 64)])
+    run_serial!(A; chunks = [1.0f0])
+    gather!(run_partitions!(B, 2; chunks = [1.0f0]))
+    @test A.P[1].state === B.P[1].state && A.P[1].state.phase > 0.9 && A.P[1].v == B.P[1].v
+
+    # with values per neuron, the struct of the original stays and cannot take the new number
+    pm = run_partitions!(network([UserModels.Drifting(; N = 64)]), 2; chunks = [1.0f0])
+    @test_throws "the immutable type Drift by one with another value of `phase`" gather!(pm)
 end
 
 @testset "random numbers that are not declared" begin

@@ -122,7 +122,7 @@ populations with the same parameters and other numbers of neurons: an array whos
 whose size does not change is common to all neurons.
 
 ```julia
-using SNNModels
+using SNNModels, Random
 using SNNModels: @snn_kw, AbstractPopulation, AbstractPopulationParameter, SpikeIndex, owned_spike_index
 
 @snn_kw struct LeakyParameter <: AbstractPopulationParameter
@@ -131,7 +131,7 @@ using SNNModels: @snn_kw, AbstractPopulation, AbstractPopulationParameter, Spike
 end
 
 @snn_kw mutable struct Leaky{VFT = Vector{Float32},VBT = Vector{Bool}} <: AbstractPopulation
-    id::String = "leaky"
+    id::String = randstring(12)               # the components of a model refer to a population by its `id`: it must be unique
     name::String = "Leaky"
     param::LeakyParameter = LeakyParameter()
     N::Int32 = 100
@@ -181,8 +181,24 @@ fields and the draws that are not declared:
 - a common value that differs between the partitions, e.g. a field that holds the sum of the activity of all the neurons: an error at the end of
   the run and in `gather!` names the population and the field;
 - random numbers: an error names the population. Declare `draws` as `SNNModels.PrivateDraws()` or `SNNModels.CommonDraws()`.
-An update that reads other neurons of its population without storing anything common is not detected, nor are the random numbers that a
-plasticity rule of yours draws.
+
+The slice of a population has its own `N` and numbers its neurons from 1. The following updates give wrong results in partitions, and nothing in the
+fields tells so: they are NOT detected.
+- Neuron numbers stored as values: a list, a `Set` or the keys of a `Dict` whose size does not follow `N`, e.g. `leaders = [3, 70, 90]` read as
+  `i in p.leaders`. Store a vector with one entry per neuron instead: `is_leader::Vector{Bool}`.
+- A function of the neuron number, e.g. `gain(i)` in a field, or a formula with the loop index in the update. Store its values, one per neuron.
+- `N` in a formula, e.g. `rate / p.N`: it is the number of neurons of the partition. Store the size of the whole population in the parameter.
+- A value per neuron given to a field whose default has a constant length: with the default `table = zeros(Float32, 100)`, the size of the field does not
+  follow `N`, so that it is taken as common, also if you give it the values of 100 neurons. Declare it `SNNModels.PerNeuron()`, or give it a default
+  whose size follows `N`.
+- An update that reads other neurons of its population without storing anything common, or writes in a global variable.
+- Random numbers drawn by a plasticity rule of yours.
+To find them, compare a short run with `nparts = 2` and `streams = :replay` with the serial run.
+
+`partition` refuses, with an `ArgumentError` that names the field: an array, `Dict`, `Set` or tuple whose size follows `N` but does not have one row per
+neuron; a constructor (`snn_kw_finalize`) that changes the fields of the slice again; a mutable object that two components hold in common and that a
+run may change (two populations with one parameter struct of yours that contains an array: give each its own copy, or declare the field
+`SNNModels.Constant()` in the layout of the population if no update changes it).
 """
 partition_layout(x) = PartitionLayout()
 

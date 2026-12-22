@@ -6,7 +6,7 @@ Outputs   tests: a partitioned run equals the serial run bit for bit, also from 
 =#
 @isdefined(test_exact) || include("helpers.jl")
 @isdefined(UserModels) || include("user_models.jl")
-using .UserModels: Flicker, FlickerParameter
+using .UserModels: Flicker, FlickerParameter, Walk, WalkParameter
 
 # Stimuli and a rule that draw from the same stream as the populations.
 noisy_stimuli(E, I) = [PoissonStimulus(E, :ge; param = PoissonFixed(rate = 1kHz)), poisson_layers(E, I, :ge)...,
@@ -240,6 +240,31 @@ end
     pm = run_partitions!(B, 3)
     @test isempty(record_differences(A, B)) && all(part -> part.P[1].rng == A.P[1].rng, pm.parts)
     @test_throws "population F (Flicker) draws random numbers from a generator that it holds" partition(B..., 3; dt = PDT, streams = :independent)
+end
+
+@testset "a random population that keeps its state in its parameter" begin
+    function build()
+        net = network([Walk(; N = 160, param = WalkParameter(zeros(Float32, 160)))])
+        monitor!(net.P[1], [:v]; SAMPLE_SIZE...)
+        monitor!(net.P[1], [:position], :param; SAMPLE_SIZE...)
+        return net
+    end
+    for owners in (nothing, random_owners)
+        A, clock = build(), Time()
+        Random.seed!(3)
+        run_serial!(A; chunks = [10.0f0], time = clock)
+        halfway = copy(A.P[1].param.position)
+        run_serial!(A; chunks = [10.0f0], time = clock)
+
+        # the slices follow the state at every step, `gather!` writes it back, and the serial run goes on from it
+        B, clock = build(), Time()
+        Random.seed!(3)
+        pm = run_partitions!(B, 3; chunks = [10.0f0], time = clock, assignment = assign(B, 3, owners))
+        @test stacked([part.P[1].param.position for part in pm.parts], pm.slices[1]) == halfway && any(!iszero, halfway)
+        gather!(pm)
+        run_serial!(B; chunks = [10.0f0], time = clock)
+        @test isempty(record_differences(A, B)) && A.P[1].param.position == B.P[1].param.position
+    end
 end
 
 @testset "a random population that receives input" begin

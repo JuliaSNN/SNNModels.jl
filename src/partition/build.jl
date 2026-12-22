@@ -9,6 +9,7 @@ Outputs   `partition`, which returns a `PartitionedModel`; `ArgumentError` for a
 
 function _check_partition_request(P, C, S)
     _check_serial_threading()
+    _check_identifiers(P, C)
     foreach(_check_connection, C)
     foreach(_check_stimulus, S)
     _check_targets(P, C, S)
@@ -79,7 +80,12 @@ end
 Split a network into `nparts` partitions, to be run on as many threads with `sim!(pm, duration)` or `train!(pm, duration)`.
 
 The populations, connections and stimuli are copied into the partitions: the original objects are not modified by a run, except their
-records and their clock, and changing them after the call does not reach the partitions. [`gather!`](@ref) writes the state back.
+records and their clock, and changing them after the call does not reach the partitions. [`gather!`](@ref) writes the state back. The clock must not be
+changed between the runs (`ArgumentError` at the start of the next one).
+
+The components must be separate objects, as their constructors make them: two populations or two synapses with the same `id` (e.g. a `deepcopy`), an array
+or a mutable struct that two components hold and that a run may change, and a synapse or stimulus whose target vector was replaced after the
+construction are refused (`ArgumentError` that names both). Parameters of the library may be shared by any number of components.
 
 # One partition
 With `nparts = 1` the serial loop of `sim!` / `train!` runs on the original objects, without copies, exchange or barrier: a run modifies
@@ -192,6 +198,8 @@ function partition(P::AbstractVector, C::AbstractVector, S::AbstractVector, npar
 
     layouts = PartitionLayout[_population_layout_of(p) for p in pops]
     conn_layouts = PartitionLayout[_complete_layout(c) for c in conns]
+    _check_shared_objects(pops, layouts, conns, conn_layouts, stims, time)
+    _check_turnover_rules(conns, conn_layouts)
 
     for (p, layout) in zip(pops, layouts)
         _check_random_population(p, layout, _inputs_of(p, conns, stims), streams)
@@ -209,9 +217,13 @@ function partition(P::AbstractVector, C::AbstractVector, S::AbstractVector, npar
     rng = copy(Random.default_rng())
     shift = exchange === :block ? D : 0
     parts, turnovers = try
-        network = (; pops, conns, stims, slices, layouts, conn_layouts, monitors, index, sources, in_order, state = _network_state(pops, conns, time),
+        network = (; pops, conns, stims, slices, layouts, conn_layouts, monitors, index, sources, in_order,
                    delays = Dict(c.id => _delay_for_slices(c, dt, shift) for c in conns if _is_transmitting(c)))
-        built = [_build_partition(network, p, dt, time, rng, streams) for p in 1:nparts]
+        built = map(1:nparts) do p
+            part = _build_partition(network, p, dt, time, rng, streams)
+            p == 1 && _check_wiring(network, part)           # the same for all partitions
+            part
+        end
         (built, _whole_turnovers(conns, slices, index, dt))
     finally
         copy!(Random.default_rng(), rng)
@@ -237,7 +249,7 @@ end
 
 # Partition `p` of `network` (see `partition`: the parts of the model, the slices and what the partitions are cut from).
 function _build_partition(network, p::Int, dt::FT, time, rng, streams::Symbol) where {FT}
-    (; pops, stims, slices, layouts, monitors, index, sources, in_order, state) = network
+    (; pops, stims, slices, layouts, monitors, index, sources, in_order) = network
 
     P = AbstractPopulation[_slice_population(pop, slices[i][p], layouts[i]) for (i, pop) in enumerate(pops)]
     logs = [_mirror_monitors!(P[i], pop, monitors[i], p, slices[i][p]) for (i, pop) in enumerate(pops)]
@@ -246,7 +258,7 @@ function _build_partition(network, p::Int, dt::FT, time, rng, streams::Symbol) w
     C = _build_connections(network, p, P, proxies)
 
     S, noise = AbstractStimulus[], Pair{Int,Random.Xoshiro}[]
-    for (k, (s, param)) in enumerate(zip(stims, _copy_parameters(stims, state)))
+    for (k, (s, param)) in enumerate(zip(stims, _copy_parameters(stims)))
         stream = Random.default_rng()                    # task-local: the common stream during a step
         if streams === :independent && partition_layout(s).draws isa PrivateDraws
             stream = copy(rng)                           # its own state is set below

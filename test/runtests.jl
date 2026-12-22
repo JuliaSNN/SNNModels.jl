@@ -186,6 +186,10 @@ end
 @testset "Partition" verbose = true begin
     _ts("partition_requests",     "partition/requests.jl")
     _ts("partition_layout",       "partition/layout.jl")
+    _ts("partition_identifiers",  "partition/checks/identifiers.jl")
+    _ts("partition_shared",       "partition/checks/shared_objects.jl")
+    _ts("partition_targets",      "partition/checks/targets.jl")
+    _ts("partition_slices",       "partition/checks/slices.jl")
     _ts("partition_neurons",      "partition/neurons.jl")
     _ts("partition_exactness",    "partition/exactness.jl")
     _ts("partition_scattered",    "partition/scattered.jl")

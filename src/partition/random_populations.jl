@@ -61,13 +61,13 @@ struct FieldCopy{f,RT}
 end
 FieldCopy{f}(role::RT) where {f,RT} = FieldCopy{f,RT}(role)
 
-# Fields of `x` that an update may change. The flags `fire` are written with the spike list, where there is one.
+# Fields of `x` that an update may change, also in a parameter whose type is of the user. The flags `fire` are written with the spike list, where there is one.
 function _changing_fields(layout::PartitionLayout, x)
     has_list = any(role -> role isa FedSpikes, values(layout.roles))
     copies = Any[]
     for (f, role) in pairs(layout.roles)
         value = getfield(x, f)
-        (f === :param || value isa Union{ParameterLike,AbstractString} || (has_list && f === :fire)) && continue
+        (f === :name || (has_list && f === :fire) || _cannot_change(x, f, value)) && continue
         if role isa PartitionLayout
             inside = _changing_fields(role, value)
             isempty(inside) || push!(copies, FieldCopy{f}(inside))
@@ -77,6 +77,10 @@ function _changing_fields(layout::PartitionLayout, x)
     end
     return Tuple(copies)
 end
+
+# A parameter of the library, or a number in an immutable struct.
+_cannot_change(owner, field::Symbol, value) = _is_library_parameter(value) ||
+    ((!ismutable(owner) || isconst(typeof(owner), field)) && (isbits(value) || value isa AbstractString))
 
 # Copy into `dest`, which holds the neurons `neurons`, their state in `src`, which holds the whole population.
 _copy_fields!(::Tuple{}, dest, src, neurons) = nothing
@@ -118,7 +122,8 @@ end
 _copy_value!(role, owner, ::Val{f}, y, x, neurons) where {f} = _copy_common!(owner, Val(f), y, x)
 
 _copy_common!(owner, ::Val{f}, y, x) where {f} = _restore_field!(owner, f, x)
-_copy_common!(owner, ::Val{f}, y::T, x::T) where {f,T<:Number} = (y === x || _set_field!(owner, Val(f), x); nothing)
+_copy_common!(owner, ::Val{f}, y::T, x::T) where {f,T} =
+    isbitstype(T) ? (y === x || _set_field!(owner, Val(f), x); nothing) : _restore_field!(owner, f, x)
 _copy_common!(owner, ::Val{f}, y::Array{T,n}, x::Array{T,n}) where {f,T<:Number,n} =
     size(y) == size(x) ? (copyto!(y, x); nothing) : _replace_array!(owner, Val(f), y, copy(x))
 
@@ -126,9 +131,10 @@ _copy_common!(owner, ::Val{f}, y::Array{T,n}, x::Array{T,n}) where {f,T<:Number,
 _replace_array!(owner, ::Val, y::Vector, x::Vector) = (copyto!(resize!(y, length(x)), x); nothing)
 _replace_array!(owner, ::Val{f}, y, x) where {f} = (_set_field!(owner, Val(f), x); nothing)
 
-# The fields of an immutable struct cannot have changed. The test is made by the compiler: an immutable owner is not copied for a call that never comes.
+# The fields of an immutable struct change only if the update puts another struct in its place: an error. The test is made by the compiler: an immutable owner
+# is not copied for a call that never comes.
 _set_field!(owner, ::Val{f}, x) where {f} =
-    ismutabletype(typeof(owner)) && !isconst(typeof(owner), f) ? (setfield!(owner, f, x); nothing) : nothing
+    ismutabletype(typeof(owner)) && !isconst(typeof(owner), f) ? (setfield!(owner, f, x); nothing) : _refuse_replaced(typeof(owner), f)
 
 # Flags and list of the spikes of a step. With a list, only the flags of the neurons that fire now or fired before are written.
 function _copy_spikes!(fire, spikes::SpikeIndex, whole_fire, whole::SpikeIndex, neurons)

@@ -167,14 +167,16 @@ function _slice_component(layout::PartitionLayout, x, cut::Cut, what::String; re
         (role isa Union{Rebuilt,Scratch} || haskey(replaced, f)) && continue
         parts[f] = _slice_field(role, getfield(x, f), cut, "$what.$f")
     end
-    try
-        return _construct_with_keywords(typeof(x); parts..., replaced...)
+    part = try
+        _construct_with_keywords(typeof(x); parts..., replaced...)
     catch e
         e isa Union{MethodError,UndefKeywordError} || rethrow()
         throw(ArgumentError("partition: $what: the type $(nameof(typeof(x))) cannot be built from its fields: it needs a keyword " *
                             "constructor with a default for the identifier, the records and the spike list, as `@snn_kw` defines it " *
                             "($(first(split(sprint(showerror, e), '\n'))))"))
     end
+    _check_slice(layout, x, part, cut, what; skipped = keys(replaced))
+    return part
 end
 
 # ---- gather ---------------------------------------------------------------------------------------------------------------------
@@ -215,7 +217,8 @@ function _gather_field!(::Union{Shared,PerPre}, owner, f, parts, pieces::Pieces)
     return nothing
 end
 
-# Give the field `f` of `owner` the value `y`, which stays independent of it.
+# Give the field `f` of `owner` the value `y`, which stays independent of it. A field of an immutable struct can only have changed if the update has put
+# another struct in its place.
 function _restore_field!(owner, f::Symbol, y)
     x = getfield(owner, f)
     _same_value(x, y) && return nothing
@@ -223,9 +226,15 @@ function _restore_field!(owner, f::Symbol, y)
         _restore_state!(x, y)
     elseif ismutable(owner) && !isconst(typeof(owner), f)
         setfield!(owner, f, deepcopy(y))
+    else
+        _refuse_replaced(typeof(owner), f)
     end
     return nothing
 end
+
+_refuse_replaced(T::Type, field::Symbol) = error(
+    "partition: the update replaces a struct of the immutable type $(nameof(T)) by one with another value of `$field`: its state cannot be written into " *
+    "the original. Make $(nameof(T)) mutable, or keep the value in an array of the struct")
 
 # If one partition is in the regime without a list, so is the whole population: its flags `fire` are gathered as those of any other.
 function _gather_field!(::FedSpikes, owner, f, parts, pieces::Pieces)
@@ -326,7 +335,8 @@ function _same_value(x, y, seen)
     return _same_content(x, y, seen)
 end
 
-_same_content(x::AbstractArray, y::AbstractArray, seen) = size(x) == size(y) &&
+# The copy of a view may show an array that was cut into partitions: its elements are not read.
+_same_content(x::AbstractArray, y::AbstractArray, seen) = size(x) == size(y) && (!_is_view(x) || size(parent(x)) == size(parent(y))) &&
     (isbitstype(eltype(x)) ? isequal(x, y) : all(k -> _same_element(x, y, k, seen), eachindex(x)))
 _same_element(x, y, k, seen) = isassigned(x, k) == isassigned(y, k) && (!isassigned(x, k) || _same_value(x[k], y[k], seen))
 _same_content(x::AbstractDict, y::AbstractDict, seen) = length(x) == length(y) && all(k -> haskey(y, k) && _same_value(x[k], y[k], seen), keys(x))

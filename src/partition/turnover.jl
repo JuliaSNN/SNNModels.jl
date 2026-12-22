@@ -45,6 +45,26 @@ plasticity!(::TurnoverSlot, ::TurnoverParam, dt::AbstractFloat, T::Time) = nothi
 _slice_metaplasticity(c::Turnover, layout::PartitionLayout, synapses, post, r::AbstractVector{Int}) =
     TurnoverSlot(randstring(12), c.name, c.param, _meta_targets(post, synapses), Dict())
 
+# An event moves the synapses in the storage. The values per synapse of the rules of the library are made again (`_reset_synapse_state!`); how those of a
+# rule of the user should move is not known.
+function _check_turnover_rules(conns, conn_layouts)
+    for c in conns
+        c isa Turnover || continue
+        k = findfirst(x -> x === c.synapse, conns)
+        k === nothing && continue                             # refused by `_check_wiring`
+
+        for group in (:LTPParam, :STPParam, :LTPVars, :STPVars)
+            _is_library_type(getfield(c.synapse, group)) && continue
+            roles = conn_layouts[k].roles[group].roles
+            field = findfirst(role -> role isa Union{PerSynapse,PerSynapseOrCommon}, roles)
+            field === nothing || throw(ArgumentError(
+                "partition: synapse $(c.synapse.name): `$group.$field` holds one value per synapse, and the rule $(c.name) (Turnover) moves the " *
+                "synapses: not supported by the partition runner"))
+        end
+    end
+    return nothing
+end
+
 # ---- private copy of the synapse ------------------------------------------------------------------------------------------------
 
 # Synapse with the structure, weights, efficacies and delays of `c` and no rule: what a turnover event reads and writes.

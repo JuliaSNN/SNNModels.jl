@@ -32,12 +32,15 @@ include("merging.jl")               # spikes and per-synapse arrays of the parti
 include("exchange.jl")              # outboxes of the partitions and proxies of the source populations
 include("layout/roles.jl")          # roles of a field, `PartitionLayout`, `partition_layout`
 include("layout/inference.jl")      # roles of the fields that are not declared
+include("layout/refusals.jl")       # text of the refusal of a field that is not declared
 include("layout/dispatcher.jl")     # part of a field in a partition, and the whole field from its parts
 include("layout/populations.jl")    # layouts of the populations of the library and of their parameters
 include("layout/synapse_models.jl") # ... of the synaptic models
 include("layout/connections.jl")    # ... of the connections and of the plasticity rules
 include("layout/stimuli.jl")        # ... of the stimuli
 include("layout/guards.jl")         # checks during a run of what was inferred
+include("checks/identifiers.jl")    # two components with one identifier
+include("checks/slices.jl")         # a slice that is not a part of the original
 include("slicing.jl")               # slices of the populations
 include("slicing_connections.jl")   # slices of the synapses and of the post-side metaplasticity
 include("streams.jl")               # private streams of the partitions
@@ -47,6 +50,8 @@ include("turnover.jl")              # structural turnover of the whole synapse
 include("fire_log.jl")              # spikes of a slice for the `:fire` record
 include("monitors.jl")              # which partition records what
 include("random_populations.jl")    # populations that draw random numbers: replicas and private streams
+include("checks/shared_objects.jl") # objects that two components have in common
+include("checks/targets.jl")        # vectors of the populations that the connections and stimuli read and write
 include("model.jl")                 # `Partition`, `PartitionedModel`
 include("records.jl")               # records of a run: rows of the original buffers, logs of the spikes, `merge_records!`
 include("build.jl")                 # `partition`: checks and construction
