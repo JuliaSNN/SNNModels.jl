@@ -42,7 +42,7 @@ end
 forward!(::TurnoverSlot, ::TurnoverParam) = nothing
 plasticity!(::TurnoverSlot, ::TurnoverParam, dt::AbstractFloat, T::Time) = nothing
 
-_slice_metaplasticity(c::Turnover, synapses, post, r::UnitRange{Int}) =
+_slice_metaplasticity(c::Turnover, layout::PartitionLayout, synapses, post, r::AbstractVector{Int}) =
     TurnoverSlot(randstring(12), c.name, c.param, _meta_targets(post, synapses), Dict())
 
 # ---- private copy of the synapse ------------------------------------------------------------------------------------------------
@@ -127,7 +127,7 @@ function _assemble!(whole::SpikingSynapse, synapses, slices)
     _merge_columns!(resize!(whole.ρ, stored ? n : 0), synapses, c -> c.ρ)
     if whole.param isa SpikingSynapseDelayParameter
         delays = whole.param.delaytime
-        common = findfirst(c -> length(c.param.delaytime) == 1, synapses)      # see `_merge_delaytime`
+        common = findfirst(c -> length(c.param.delaytime) == 1, synapses)      # one entry: the delay of all synapses
         common === nothing ? _merge_columns!(resize!(delays, n), synapses, c -> c.param.delaytime) :
                              _assign!(delays, synapses[common].param.delaytime)
     end
@@ -188,8 +188,8 @@ function _cut_columns!(dest, colptr, whole, r::UnitRange{Int}, x, shift = nothin
     return dest
 end
 
-# In-place form of `_slice_delay_values`: one value is common to all synapses, and is stored twice for a slice with one synapse out of
-# several delays.
+# In-place form of the slice of a `PerSynapseOrCommon` field: one value is common to all synapses, and is stored twice for a slice with
+# one synapse out of several delays.
 function _cut_delays!(dest, colptr, whole, r::UnitRange{Int}, x, n::Int)
     length(x) <= 1 && return _assign!(dest, x)
     _cut_columns!(resize!(dest, n), colptr, whole, r, x)

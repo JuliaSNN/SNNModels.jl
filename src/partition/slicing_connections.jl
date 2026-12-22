@@ -93,23 +93,26 @@ function _target_symbols(post, sym)
 end
 
 """
-    _slice_synapse(c, proxy, post, r, delay) -> SpikingSynapse
+    _slice_synapse(c, layout, proxy, post, r, delay) -> SpikingSynapse
 
-Synapse from `proxy` onto the slice `post` (rows `r`) with the weights, efficacies, rules and rule state of `c`. `delay` is the delay
-parameter of `c` prepared for the partitions, or `nothing` (see `_delay_for_slices`).
+Synapse from `proxy` onto the slice `post` (rows `r`) with the weights, efficacies, rules and rule state of `c`, whose layout is `layout`. `delay` is
+the delay parameter of `c` prepared for the partitions, or `nothing` (see `_delay_for_slices`).
+
+The structure of the slice and its references to the two populations come from the constructor, the other fields from the layout.
 """
-function _slice_synapse(c::SpikingSynapse, proxy::Identity, post, r::UnitRange{Int}, delay)
+function _slice_synapse(c::SpikingSynapse, layout::PartitionLayout, proxy::Identity, post, r::UnitRange{Int}, delay)
     weights, keep = _restrict_csc(c.colptr, c.I, c.W, r)
-    sym, comp = _target_symbols(post, c.targets[:sym])
+    cut = Cut(length(c.fireI), r; synapses = keep, nsynapses = length(c.W))
+    slice(f, x = getfield(c, f)) = _slice_field(layout.roles[f], x, cut, "synapse $(c.name).$f")
 
     # `delay_dist` only selects the type of the parameter, which is then replaced
     delay_dist = delay === nothing ? nothing : Distributions.Dirac(zero(float_type(c)))
-    q = SpikingSynapse(proxy, post, sym, comp; conn = weights, delay_dist, LTPParam = c.LTPParam, STPParam = c.STPParam, name = c.name)
-    delay === nothing || (q.param = _slice_delay(delay, keep, r))
+    sym, comp = _target_symbols(post, c.targets[:sym])
+    q = SpikingSynapse(proxy, post, sym, comp; conn = weights, delay_dist, LTPParam = slice(:LTPParam), STPParam = slice(:STPParam), name = c.name)
 
-    _assign!(q.ρ, c.ρ[isempty(c.ρ) ? (1:0) : keep])
-    _slice_rule!(q, c, :LTPVars, r, keep)
-    _slice_rule!(q, c, :STPVars, r, keep)
+    delay === nothing || (q.param = slice(:param, delay))
+    q.LTPVars, q.STPVars = slice(:LTPVars), slice(:STPVars)
+    q.ρ = slice(:ρ)
     return q
 end
 
@@ -148,83 +151,15 @@ end
 _delay_parameter(delaytime::VFT; kwargs...) where {VFT} =
     SpikingSynapseDelayParameter(; VFT, MFT = Matrix{eltype(VFT)}, delaytime, kwargs...)
 
-# Delay parameter of the synapses `keep` onto the rows `r`.
-function _slice_delay(p::SpikingSynapseDelayParameter, keep, r::UnitRange{Int})
-    return _delay_parameter(_slice_delay_values(p.delaytime, keep); delaysteps = _slice_delay_values(p.delaysteps, keep), dt = copy(p.dt),
-                            pos = copy(p.pos), drain = copy(p.drain), spike_ring = map(copy, p.spike_ring),
-                            buffer = isempty(p.buffer) ? copy(p.buffer) : p.buffer[r, :])
-end
-
-# One value means a delay common to all synapses: it is kept. A slice with one synapse out of several delays gets its value twice, so
-# that it is not taken for a common delay (the second entry belongs to no synapse).
-function _slice_delay_values(values::Vector, keep)
-    length(values) <= 1 && return copy(values)           # empty: delays in steps not computed yet
-    kept = values[keep]
-    length(kept) == 1 && push!(kept, kept[1])
-    return kept
-end
-
-# ---- state of the plasticity rules ----------------------------------------------------------------------------------------------
-
-# Fields that a probe cannot tell: they are empty until the first use.
-_declared_field_kinds(vars) = (;)
-_declared_field_kinds(::Union{vSTDPVariables,vSTDPDenseVariables}) = (snap = :synapse, vbuf = :post_slots, Wcur = :scratch)
-
-"""
-    _rule_field_kinds(param, Npre) -> Dict{Symbol,Symbol}
-
-Meaning of every vector of the state of the plasticity rule `param`: one entry per presynaptic neuron (`:pre`), postsynaptic neuron
-(`:post`) or synapse (`:synapse`), several slots of one entry per postsynaptic neuron (`:post_slots`), a `:scratch` buffer, or a value
-common to the synapse (`:shared`). Read from the state of a synapse with two sizes that differ.
-"""
-function _rule_field_kinds(param, Npre::Integer)
-    Npost = Npre + 17                    # `Npre` is kept: a rule may have one parameter per presynaptic neuron
-    probe = plasticityvariables(param, Npre, Npost)
-    declared = _declared_field_kinds(probe)
-    kinds = Dict{Symbol,Symbol}()
-    for f in fieldnames(typeof(probe))
-        x = getfield(probe, f)
-        x isa AbstractVector || continue
-        kinds[f] = get(declared, f, length(x) == Npre ? :pre : length(x) == Npost ? :post : :shared)
-    end
-    return kinds
-end
-
-_rule_param(c::SpikingSynapse, group::Symbol) = group === :LTPVars ? c.LTPParam : c.STPParam
-
-# Copy to the slice `q` the state of a rule of `c` (`group`: `:LTPVars` or `:STPVars`).
-function _slice_rule!(q::SpikingSynapse, c::SpikingSynapse, group::Symbol, r::UnitRange{Int}, keep)
-    vars = getfield(c, group)
-    vars isa NoVariables && return nothing
-    for (f, kind) in _rule_field_kinds(_rule_param(c, group), length(c.colptr) - 1)
-        kind === :scratch && continue
-        x = getfield(vars, f)
-        if kind === :post
-            x = x[r]
-        elseif kind === :synapse
-            x = length(x) == length(c.W) ? x[keep] : similar(x, 0)      # empty: not used yet
-        elseif kind === :post_slots
-            x = vec(reshape(x, length(c.fireI), :)[r, :])
-        end
-        _assign!(getfield(getfield(q, group), f), x)
-    end
-    return nothing
-end
-
 # ---- post-side metaplasticity ---------------------------------------------------------------------------------------------------
 
 # Targets of a metaplasticity object that acts on the sliced synapses `synapses` of the slice `post`.
 _meta_targets(post, synapses) = Dict{Any,Any}(:post => post.id, :synapses => [s.id for s in synapses])
 
-# `synapses`: slices of the synapses `c` refers to, in its order.
-function _slice_metaplasticity(c::SynapseNormalization, synapses, post, r::UnitRange{Int})
-    return SynapseNormalization(; VFT = typeof(c.W0), param = c.param, name = c.name, synapses, targets = _meta_targets(post, synapses),
-                                t = copy(c.t), W0 = c.W0[r], W1 = c.W1[r], μ = c.μ[r])
-end
-
-function _slice_metaplasticity(c::AggregateScaling, synapses, post, r::UnitRange{Int})
-    p = c.param
-    param = AggregateScalingParameter(; VFT = typeof(p.Y), τ = p.τ, τa = p.τa, τe = p.τe, Y = p.Y[r], Wmin = p.Wmin, Wmax = p.Wmax)
-    return AggregateScaling(; VFT = typeof(c.Wt), N = Int32(length(r)), param, synapses, targets = _meta_targets(post, synapses),
-                            fire = post.fire, Wt = c.Wt[r], WT = c.WT[r], y = c.y[r], μ = c.μ[r])
-end
+# `synapses`: slices of the synapses `c` refers to, in its order. Their types may differ from those of the original synapses, hence `VST`.
+_slice_metaplasticity(c::SynapseNormalization, layout::PartitionLayout, synapses, post, r::AbstractVector{Int}) =
+    _slice_component(layout, c, Cut(length(c.W0), r), "connection $(_owner_name(c))"; synapses, targets = _meta_targets(post, synapses),
+                     VST = Vector{<:AbstractSparseSynapse})
+_slice_metaplasticity(c::AggregateScaling, layout::PartitionLayout, synapses, post, r::AbstractVector{Int}) =
+    _slice_component(layout, c, Cut(c.N, r), "connection $(_owner_name(c))"; synapses, targets = _meta_targets(post, synapses),
+                     fire = post.fire, VST = Vector{<:AbstractSparseSynapse})

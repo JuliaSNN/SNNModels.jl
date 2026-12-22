@@ -11,6 +11,9 @@ Outputs   a `PartitionedModel`, run with `sim!` / `train!`. Records are merged i
 Every presynaptic population is represented in a partition by a proxy (`Identity` with a fed spike list of the full size): a synapse
 `proxy -> local slice` is an ordinary `SpikingSynapse`, and the integrate, forward and plasticity functions run unchanged on the slices.
 
+What is cut and how is declared per type (`partition_layout`, folder `layout/`): the role of every field, what the component sends to the other
+partitions and whose random numbers it draws. The slices, `gather!` and the records read this description.
+
 Two exchange modes (keyword `exchange`):
 - `:in_step` (default). Serial order of a step: (A) stimuli, integration and spike detection of all populations; (B) all connections.
   The partitions run A, meet at one barrier, and run B with the spikes of this same step. Any delay is allowed, zero included.
@@ -24,9 +27,17 @@ draws of the serial step in the serial order, so the copies stay equal and the r
 
 include("barrier.jl")               # spin barrier between the workers, thread pinning
 include("exchange.jl")              # outboxes of the partitions and proxies of the source populations
+include("layout/roles.jl")          # roles of a field, `PartitionLayout`, `partition_layout`
+include("layout/inference.jl")      # roles of the fields that are not declared
+include("layout/dispatcher.jl")     # part of a field in a partition, and the whole field from its parts
+include("layout/populations.jl")    # layouts of the populations of the library and of their parameters
+include("layout/synapse_models.jl") # ... of the synaptic models
+include("layout/connections.jl")    # ... of the connections and of the plasticity rules
+include("layout/stimuli.jl")        # ... of the stimuli
+include("layout/guards.jl")         # checks during a run of what was inferred
 include("slicing.jl")               # slice bounds, slices of the populations
 include("slicing_connections.jl")   # slices of the synapses and of the post-side metaplasticity
-include("streams.jl")               # common and private draws, private streams of the partitions
+include("streams.jl")               # private streams of the partitions
 include("slicing_stimuli.jl")       # slices of the stimuli
 include("private_stimuli.jl")       # stimuli with private noise per neuron
 include("merging.jl")               # per-synapse arrays of the partitions in the order of the whole synapse
@@ -38,4 +49,4 @@ include("build.jl")                 # `partition`: checks and construction
 include("runner.jl")                # `run_partitioned!`, `sim!`, `train!`
 include("gather.jl")                # state of the partitions written back: `merged_weights`, `gather!`
 
-export gather!, merged_weights, partition, PartitionedModel, run_partitioned!, merge_records!, min_delay_steps
+export gather!, merged_weights, partition, partition_layout, PartitionedModel, PartitionLayout, run_partitioned!, merge_records!, min_delay_steps

@@ -25,14 +25,3 @@ _merge_colptr(synapses) = Vector{Int32}(sum(c.colptr .- 1 for c in synapses) .+ 
 
 # Postsynaptic neuron of every synapse; `slices`: neurons of every partition.
 _merge_targets(synapses, slices) = _merge_columns(synapses, [c.I .+ Int32(first(r) - 1) for (c, r) in zip(synapses, slices)])
-
-# The efficacies are empty where they are not stored.
-_merge_efficacy(synapses) =
-    all(c -> isempty(c.ρ), synapses) ? similar(first(synapses).ρ, 0) : _merge_columns(synapses, [c.ρ for c in synapses])
-
-# One value is a delay common to all synapses (see `_slice_delay_values`).
-function _merge_delaytime(synapses)
-    delays = [c.param.delaytime for c in synapses]
-    k = findfirst(d -> length(d) == 1, delays)
-    return k === nothing ? _merge_columns(synapses, delays) : copy(delays[k])
-end

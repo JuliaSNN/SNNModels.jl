@@ -3,8 +3,8 @@ Populations whose neurons have different parameters, in partitions.
 
 Inputs    populations with one value per neuron (vectors, matrices, dendrites) or a table of parameter sets with a row per neuron
           (`Indexed`), in every storage layout of the step coefficients.
-Outputs   tests: the partitioned run equals the serial run bit for bit, and a field that may hold values per neuron without a slicing
-          rule is refused by name.
+Outputs   tests: the partitioned run equals the serial run bit for bit, and a field that may hold values per neuron that is
+          not declared is refused by name.
 =#
 @isdefined(test_exact) || include("helpers.jl")
 
@@ -147,7 +147,7 @@ end
     @test length(PSM._slice_population(E, 1:2).synapse.syn) == 4
 end
 
-# ---- fields without a slicing rule ----------------------------------------------------------------------------------------------
+# ---- fields that are not declared -------------------------------------------------------------------------------------------------
 
 struct GainTable                      # a type that the slicer does not know
     gain::Vector{Float32}
@@ -162,15 +162,15 @@ end
 @testset "a field that may hold values per neuron is not shared silently" begin
     N = 64
     refused(x) = try
-        PSM._slice_value(x, PSM.RowSlice(N, 1:32), "population E, field gains")
+        PSM._infer_role((; gains = x), :gains, x, [], PSM.Probed(N), "population E.gains")
         "accepted"
     catch e
         e isa ArgumentError ? e.msg : rethrow()
     end
     for x in (GainTable(zeros(Float32, N)), NestedTable([zeros(Float32, N)]), (; a = 1, b = GainTable(zeros(Float32, N))), Ref(zeros(N)),
-              zeros(Float32, 3, N), zeros(Float32, N, 2, 2), Dict(:gain => zeros(N)), [zeros(Float32, N)])
+              zeros(Float32, 3, N), zeros(Float32, N, 2, 2), Dict(:gain => zeros(N)), [zeros(Float32, N)], (1, zeros(2N)))
         message = refused(x)
-        @test occursin("population E, field gains", message) && occursin("slicing rule", message)
+        @test occursin("population E.gains", message) && occursin("one entry per neuron (N = 64) or be common", message)
     end
 
     # no array of the size of the population: common to the partitions
@@ -182,5 +182,5 @@ end
     E = AdEx(; N, name = "E")
     fields = Dict{Symbol,Any}(f => getfield(E, f) for f in fieldnames(typeof(E)))
     odd = AdEx(; fields..., synapse = UserSynapse(GainTable(zeros(Float32, N))))
-    @test_throws "population E, field synapse.table" partition(network([odd])..., 2; dt = PDT)
+    @test_throws r"population E.synapse.table.gain: the field `gain` of GainTable" partition(network([odd])..., 2; dt = PDT)
 end

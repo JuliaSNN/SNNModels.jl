@@ -11,7 +11,9 @@ Outputs   `Partition`, `PartitionedModel`.
 Model of one partition: the slices of the populations `P`, the synapses that end on them `C`, their stimuli `S`, one proxy per source
 population, a private clock and a private copy `rng` of the random stream of the model. `noise` are the streams of the stimuli with private
 noise (position in `S` => stream) with `streams = :independent`; it is empty with `:replay`. `firelogs` are the logs of the recorded spikes
-(position in `P` => log). The only partition of a model that is not split holds the original objects and has no proxies nor logs.
+(position in `P` => log). `unchecked_draws` are the positions in `P` of the populations that are taken to draw no random number without a
+declaration: the stream is compared before (`stream`) and after their update. `params` are the parameters of `P`, read once per run
+(`_read_parameters!`). The only partition of a model that is not split holds the original objects and has no proxies nor logs.
 """
 mutable struct Partition{FT<:AbstractFloat}
     id::Int
@@ -23,6 +25,19 @@ mutable struct Partition{FT<:AbstractFloat}
     rng::Random.Xoshiro          # copy of the random stream of the model; equal in all partitions after every step
     noise::Vector{Pair{Int,Random.Xoshiro}}
     firelogs::Vector{Pair{Int,FireLog}}
+    unchecked_draws::Vector{Int}
+    stream::Random.Xoshiro
+    params::Vector{Any}
+end
+Partition{FT}(id, P, C, S, proxies, time, rng, noise, firelogs, unchecked_draws) where {FT} =
+    Partition{FT}(id, P, C, S, proxies, time, rng, noise, firelogs, unchecked_draws, copy(rng), Any[getfield(p, :param) for p in P])
+
+# An immutable parameter stored inside a population would be copied to the heap each time it is read from a population of unknown type.
+function _read_parameters!(part::Partition)
+    for (i, p) in enumerate(part.P)
+        part.params[i] = getfield(p, :param)
+    end
+    return nothing
 end
 
 """
@@ -31,8 +46,9 @@ end
 Result of [`partition`](@ref). `parts` are the partitions, `pops`, `conns` and `stims` the original objects (`stims` without the empty
 stimuli), `slices[i][p]` the neurons of population `i` in partition `p`. `sources` are the indices of the populations that send spikes and
 `outboxes[k][p]` the spikes of the `k`-th source emitted by partition `p`. `turnovers` are the structural rules, which act on whole
-synapses. `D` is the exchange period in steps, `nblocks` the number of
-periods completed, `time` the clock of the original model, `streams` the kind of random streams.
+synapses. `layouts` and `conn_layouts` are the completed layouts of the populations and of the connections (`partition_layout`), empty if the model is
+not split. `D` is the exchange period in steps, `nblocks` the number of periods completed, `time` the clock of the original model, `streams` the
+kind of random streams.
 """
 mutable struct PartitionedModel{FT<:AbstractFloat}
     const nparts::Int
@@ -48,6 +64,8 @@ mutable struct PartitionedModel{FT<:AbstractFloat}
     const sources::Vector{Int}
     const outboxes::Vector{Vector{Outbox}}
     const turnovers::Vector{WholeTurnover}
+    const layouts::Vector{PartitionLayout}
+    const conn_layouts::Vector{PartitionLayout}
     const time::Time{FT}
     nblocks::Int
 end

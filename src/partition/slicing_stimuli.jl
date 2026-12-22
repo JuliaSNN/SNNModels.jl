@@ -15,7 +15,7 @@ Outputs   `_check_stimulus`, `_copy_parameters`, `_slice_stimulus` (the stimulus
 # Throw an `ArgumentError` naming the stimulus if the partition runner cannot run it.
 function _check_stimulus(s)
     s isa EmptyStimulus && return nothing
-    _stimulus_draws(s, getfield(s, :param)) === nothing && throw(ArgumentError(
+    partition_layout(s).draws === nothing && throw(ArgumentError(
         "partition: stimulus $(nameof(typeof(s))) with the parameter $(nameof(typeof(s.param))) is not supported by the partition runner " *
         "(supported: PoissonStimulus, CurrentStimulus, PoissonStimulusLayer and SpikeTimeStimulus with the parameter types of the library)"))
     isempty(get(s.records, :data, ())) || throw(ArgumentError(
@@ -86,7 +86,7 @@ end
 
 _slice_stimulus(s, param, pop, post, r::UnitRange{Int}, rng) = throw(ArgumentError(
     "partition: the draws of the stimulus $(_owner_name(s)) are declared `PrivateDraws`, but they reach more than one neuron: declare them " *
-    "`CommonDraws` (see `_stimulus_draws`)"))
+    "`CommonDraws` (see `partition_layout`)"))
 
 # Spikes of the last step and, for given spike times, the position of the next spike: the same in every partition.
 function _copy_layer_state!(dest::PoissonStimulusLayer, src::PoissonStimulusLayer)

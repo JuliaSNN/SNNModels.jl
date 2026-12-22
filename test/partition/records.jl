@@ -77,6 +77,20 @@ end
     @test ndims(A.P[1].records[:synvars_d1_g]) == 3
 end
 
+@testset "variables whose last dimension is the neurons" begin
+    synapse() = DoubleAlphaCurrentSynapse((τ_fast = fill(2.0, 3), τ_slow = fill(9.0, 3), amp_slow = fill(0.1, 3)))
+    build() = begin
+        net = ei_network(; N = 96, excitatory = N -> IF(; N, name = "E", synapse = synapse()), exc = :r1, inh = :r2, μ_layer = 40.0,
+                         monitors = Symbol[])
+        monitor!(net.P[1], [:ports], :receptors; SAMPLE_SIZE...)           # a matrix (receptors x neurons)
+        # the buffers are empty after each step: a value that stays is written into them
+        net.P[1].receptors.ports .= reshape(1:3*96, 3, 96)
+        net
+    end
+    A = test_records(build; chunks = ([0.0f0 + PDT],), counts = (3,))
+    @test dense_samples(A.P[1], :receptors_ports)[:, :, 1] == reshape(1:3*96, 3, 96)
+end
+
 @testset "size of the buffers" begin
     monitored(; kwargs...) = () -> recorded_network((E, I) -> monitor!(E, [:v, :fire]; sr = 1kHz, kwargs...))
     test_records(monitored())                                                            # default sizes

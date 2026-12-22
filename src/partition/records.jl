@@ -15,14 +15,14 @@ The cost of both is proportional to the samples and spikes of the run, not to th
 # ---- monitors of the slices -----------------------------------------------------------------------------------------------------
 
 """
-    _mirror_monitors!(q, p, r) -> FireLog or nothing
+    _mirror_monitors!(q, p, layout, r) -> FireLog or nothing
 
 Set on the slice `q` = rows `r` of the population `p` the monitors of the dense variables of `p`; returns the log of its spikes if `p` records
 them. A monitor that cannot be split by neurons is an `ArgumentError`.
 """
-function _mirror_monitors!(q::AbstractPopulation, p::AbstractPopulation, r::UnitRange{Int})
+function _mirror_monitors!(q::AbstractPopulation, p::AbstractPopulation, layout::PartitionLayout, r::UnitRange{Int})
     haskey(p.records, :data) || return nothing
-    foreach(key -> _check_monitor(p, key), p.records[:data])
+    foreach(key -> _check_monitor(p, key, layout), p.records[:data])
     for key in _dense_keys(p)
         # variable of a struct field, e.g. `g` of `synvars_d1`: recorded under a composed name, mapped to (field, variable)
         nested = get(p.records[:meta][:var_map], key, nothing)
@@ -34,15 +34,28 @@ end
 
 _dense_keys(p) = filter(!=(:fire), p.records[:data])
 
-function _check_monitor(p::AbstractPopulation, key::Symbol)
+function _check_monitor(p::AbstractPopulation, key::Symbol, layout::PartitionLayout)
     refuse(why) = throw(ArgumentError("partition: the monitor of $key of the population $(p.name) is not supported: $why"))
     meta = p.records[:meta]
     haskey(p.records[:indices], key) && refuse("it records a subset of the neurons")
     get(meta[:mode], key, :legacy) === :dense || refuse("its samples are not stored in a dense array of Float32")
-    key === :fire && return nothing
-    size = meta[:snapshot_size][key]
-    !isempty(size) && first(size) == p.N || refuse("the variable has no value per neuron")
+    key === :fire && return hasfield(typeof(p), :spikes) ? nothing : refuse("it needs the field `spikes` (`owned_spike_index(N)`)")
+    _monitored_role(p, key, layout) isa PerNeuronRole && !isempty(meta[:snapshot_size][key]) || refuse("the variable has no value per neuron")
     return nothing
+end
+
+# Role of the variable recorded as `key`: it tells which dimension of the samples is the neurons.
+function _monitored_role(p::AbstractPopulation, key::Symbol, layout::PartitionLayout)
+    variable = get(p.records[:meta][:var_map], key, nothing)
+    if variable !== nothing
+        struct_field, name = variable
+        role = layout.roles[struct_field]
+        # a role given to a `NamedTuple` holds for its entries
+        inner = role isa Constant ? role.layout : role
+        return inner isa PartitionLayout ? inner.roles[name] : inner
+    end
+    # a quantity that a model derives while it is recorded (`syn_curr_exc`) has one value per neuron
+    return get(layout.roles, key, PerNeuron())
 end
 
 # ---- a run ----------------------------------------------------------------------------------------------------------------------
@@ -62,7 +75,8 @@ function _open_records!(pm::PartitionedModel, nsteps::Int, duration)
         haskey(pop.records, :data) || continue
         for key in _dense_keys(pop)
             _ensure_samples!(pop, key, pm.parts[1].time, nsteps)
-            foreach((q, r) -> _open_rows!(q, pop, key, r), slices, pm.slices[i])
+            role = _monitored_role(pop, key, pm.layouts[i])
+            foreach((q, r) -> _open_rows!(q, pop, key, role, r), slices, pm.slices[i])
         end
     end
     foreach(part -> _reserve_logs!(part, pm, nsteps), pm.parts)
@@ -105,15 +119,18 @@ function _ensure_samples!(pop::AbstractPopulation, key::Symbol, T::Time, nsteps:
     return nothing
 end
 
-function _open_rows!(q::AbstractPopulation, pop::AbstractPopulation, key::Symbol, r::UnitRange{Int})
-    buffer = pop.records[key]
-    q.records[key] = view(buffer, r, ntuple(_ -> Colon(), ndims(buffer) - 1)...)
+function _open_rows!(q::AbstractPopulation, pop::AbstractPopulation, key::Symbol, role, r::AbstractVector{Int})
+    q.records[key] = _sample_rows(role, pop.records[key], r)
     for setting in (:allocated, :period)
         q.records[:meta][setting][key] = pop.records[:meta][setting][key]
     end
     q.records[:start_time][key] = NaN32                  # first sample of this run
     return nothing
 end
+
+# The neurons `r` in all the samples of a buffer, whose last dimension is the time.
+_sample_rows(::PerNeuron, buffer, r) = view(buffer, r, ntuple(_ -> Colon(), ndims(buffer) - 1)...)
+_sample_rows(::PerNeuronColumn, buffer, r) = view(buffer, ntuple(_ -> Colon(), ndims(buffer) - 2)..., r, :)
 
 # Room for the spikes that the buffers of the original populations expect, shared equally among the partitions.
 function _reserve_logs!(part::Partition, pm::PartitionedModel, nsteps::Int)

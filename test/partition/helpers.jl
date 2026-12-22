@@ -146,15 +146,17 @@ function population_differences(net, pm)
     return out
 end
 
-function rule_differences!(out, c, synapses, group)
+function rule_differences!(out, c, synapses, slices, group)
     vars = getfield(c, group)
     vars isa PSM.NoVariables && return out
-    for (f, kind) in PSM._rule_field_kinds(PSM._rule_param(c, group), length(c.colptr) - 1)
-        kind === :scratch && continue
-        slices = [getfield(getfield(q, group), f) for q in synapses]
-        note!(out, "$(c.name) $group.$f", getfield(vars, f), PSM._merge_rule_field(kind, slices, synapses))
+    pieces = PSM.Pieces(length(c.fireI), slices, synapses)
+    for (f, role) in pairs(PSM._complete_layout(c).roles[group].roles)
+        role isa Union{PSM.Scratch,PSM.NeuronCount} && continue
+        x, parts = getfield(vars, f), [getfield(getfield(q, group), f) for q in synapses]
+        merged = PSM._merge_parts(role, parts, pieces)
+        x isa AbstractArray ? note!(out, "$(c.name) $group.$f", x, merged) : isequal(x, merged) || push!(out, "$(c.name) $group.$f")
         # what the partitions hold in common must be equal in all of them
-        kind in (:pre, :shared) && all(x -> same(x, slices[1]), slices) || kind in (:post, :synapse, :post_slots) ||
+        role isa Union{PSM.PerPre,PSM.Shared} && !all(part -> isequal(part, parts[1]), parts) &&
             push!(out, "$(c.name) $group.$f differs between partitions")
     end
     return out
@@ -166,16 +168,18 @@ function connection_differences(net, pm)
         if c isa SpikingSynapse
             synapses = [part.C[k] for part in pm.parts]
             post = findfirst(p -> p.id == c.targets[:post], net.P)
+            pieces = PSM.Pieces(length(c.fireI), pm.slices[post], synapses)
             note!(out, "$(c.name) I", c.I, PSM._merge_targets(synapses, pm.slices[post]))
             note!(out, "$(c.name) colptr", c.colptr, PSM._merge_colptr(synapses))
             note!(out, "$(c.name) W", PSM.plasticity_value(c, :W), merged_weights(pm, k))
             note!(out, "$(c.name) stored W", c.W, PSM._merge_columns(synapses, [q.W for q in synapses]))
-            note!(out, "$(c.name) ρ", c.ρ, PSM._merge_efficacy(synapses))
+            note!(out, "$(c.name) ρ", c.ρ, PSM._merge_parts(PSM.PerSynapse(), [q.ρ for q in synapses], pieces))
             # in `:block` mode the delays of the partitions are shortened by the exchange period
             c.param isa PSM.SpikingSynapseDelayParameter && pm.exchange === :in_step &&
-                note!(out, "$(c.name) delay", c.param.delaytime, PSM._merge_delaytime(synapses))
-            rule_differences!(out, c, synapses, :LTPVars)
-            rule_differences!(out, c, synapses, :STPVars)
+                note!(out, "$(c.name) delay", c.param.delaytime,
+                      PSM._merge_parts(PSM.PerSynapseOrCommon(), [q.param.delaytime for q in synapses], pieces))
+            rule_differences!(out, c, synapses, pm.slices[post], :LTPVars)
+            rule_differences!(out, c, synapses, pm.slices[post], :STPVars)
         elseif c isa Union{SynapseNormalization,AggregateScaling}
             for f in (c isa AggregateScaling ? (:Wt, :WT, :y, :μ) : (:W0, :W1, :μ))
                 note!(out, "$(nameof(typeof(c))) $f", getfield(c, f), reduce(vcat, [getfield(part.C[k], f) for part in pm.parts]))

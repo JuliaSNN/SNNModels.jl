@@ -27,6 +27,13 @@ function _check_exchange(exchange::Symbol)
     throw(ArgumentError("partition: exchange must be :in_step or :block, got $(repr(exchange))"))
 end
 
+# The proxies of a population receive its spikes.
+function _check_spikes(p, layout::PartitionLayout)
+    layout.sends isa SendsSpikes && hasfield(typeof(p), :spikes) && hasfield(typeof(p), :fire) && return nothing
+    throw(ArgumentError("partition: $(_describe(p)) ($(nameof(typeof(p)))) is the source of a synapse, but it does not send spikes: it needs the " *
+                        "fields `fire` and `spikes` (`owned_spike_index(N)`)"))
+end
+
 # Every synapse and stimulus must act on populations of the model.
 function _check_targets(P, C, S)
     ids = Set(p.id for p in P)
@@ -48,7 +55,7 @@ function _exchange_period(C, exchange::Symbol, D, dt)
         return 1
     end
 
-    any(c -> c isa Turnover, C) && throw(ArgumentError(
+    any(c -> partition_layout(c).sends isa SendsReduction, C) && throw(ArgumentError(
         "partition: RandomTurnover moves synapses between partitions and needs them at the same step: not supported with " *
         "exchange = :block, use :in_step"))
     undelayed = [c.name for c in C if _is_transmitting(c) && min_delay_steps((c,), dt) == 0]
@@ -115,6 +122,10 @@ the spikes of a `PoissonLayer`, a rate function of `PoissonVariable` that draws,
   the spikes of its layers and its turnover events also differ from the serial run, since the common stream does not contain the private
   draws; if it has none, the results equal the serial run as with `:replay`.
 
+# Populations and rules of the user
+A population or a plasticity rule that is not of the library is accepted if the meaning of its fields can be told; otherwise an
+`ArgumentError` names the field to declare, see [`partition_layout`](@ref).
+
 # Parameters of the stimuli
 Every partition has its own copy of the parameters, with the state they may hold (e.g. `PoissonVariable.variables`). The rate function
 of a `PoissonVariable` is called once per step in every partition: it must keep its state in `variables`, not in global variables, and
@@ -149,23 +160,28 @@ function partition(P::AbstractVector, C::AbstractVector, S::AbstractVector, npar
     slices = [_slices(Int(p.N), nparts, align) for p in pops]
     _warn_inexact_slices(pops, slices)
 
+    layouts = PartitionLayout[_population_layout_of(p) for p in pops]
+    conn_layouts = PartitionLayout[_complete_layout(c) for c in conns]
+
     # source populations: those with an outgoing synapse
     index = Dict(p.id => i for (i, p) in enumerate(pops))
     sources = sort!(unique!(Int[index[c.targets[:pre]] for c in conns if _is_transmitting(c)]))
+    foreach(i -> _check_spikes(pops[i], layouts[i]), sources)
     outboxes = [[Outbox(length(r), D, first(r) - 1) for r in slices[i]] for i in sources]
 
     # the constructors draw identifiers from the stream of the caller: it is saved first and restored at the end
     rng = copy(Random.default_rng())
     shift = exchange === :block ? D : 0
     parts, turnovers = try
-        network = (; pops, conns, stims, slices, index, sources, state = _network_state(pops, conns, time),
+        network = (; pops, conns, stims, slices, layouts, conn_layouts, index, sources, state = _network_state(pops, conns, time),
                    delays = Dict(c.id => _delay_for_slices(c, dt, shift) for c in conns if _is_transmitting(c)))
         built = [_build_partition(network, p, dt, time, rng, streams) for p in 1:nparts]
         (built, _whole_turnovers(conns, slices, index, dt))
     finally
         copy!(Random.default_rng(), rng)
     end
-    return PartitionedModel(Int(nparts), exchange, streams, D, dt, parts, pops, conns, stims, slices, sources, outboxes, turnovers, time, 0)
+    return PartitionedModel(Int(nparts), exchange, streams, D, dt, parts, pops, conns, stims, slices, sources, outboxes, turnovers, layouts,
+                            conn_layouts, time, 0)
 end
 
 function partition(model::NamedTuple, nparts::Integer; dt, kwargs...)
@@ -177,17 +193,17 @@ end
 function _unsplit_model(P, C, S, dt::FT, exchange::Symbol, streams::Symbol, time) where {FT}
     _check_serial_threading()
     pops, conns, stims = AbstractPopulation[P...], AbstractConnection[C...], AbstractStimulus[S...]
-    whole = Partition{FT}(1, pops, conns, stims, Identity[], time, copy(Random.default_rng()), [], [])
+    whole = Partition{FT}(1, pops, conns, stims, Identity[], time, copy(Random.default_rng()), [], [], Int[])
     return PartitionedModel(1, exchange, streams, 1, dt, [whole], pops, conns, stims, [[1:Int(p.N)] for p in pops], Int[],
-                            Vector{Outbox}[], WholeTurnover[], time, 0)
+                            Vector{Outbox}[], WholeTurnover[], PartitionLayout[], PartitionLayout[], time, 0)
 end
 
 # Partition `p` of `network` (see `partition`: the parts of the model, the slices and what the partitions are cut from).
 function _build_partition(network, p::Int, dt::FT, time, rng, streams::Symbol) where {FT}
-    (; pops, stims, slices, index, sources, state) = network
+    (; pops, stims, slices, layouts, index, sources, state) = network
 
-    P = AbstractPopulation[_slice_population(pop, slices[i][p]) for (i, pop) in enumerate(pops)]
-    logs = [_mirror_monitors!(P[i], pop, slices[i][p]) for (i, pop) in enumerate(pops)]
+    P = AbstractPopulation[_slice_population(pop, slices[i][p], layouts[i]) for (i, pop) in enumerate(pops)]
+    logs = [_mirror_monitors!(P[i], pop, layouts[i], slices[i][p]) for (i, pop) in enumerate(pops)]
     firelogs = Pair{Int,FireLog}[i => log for (i, log) in enumerate(logs) if log !== nothing]
     proxies = Identity[_proxy(pops[i]) for i in sources]
     C = _build_connections(network, p, P, proxies)
@@ -195,7 +211,7 @@ function _build_partition(network, p::Int, dt::FT, time, rng, streams::Symbol) w
     S, noise = AbstractStimulus[], Pair{Int,Random.Xoshiro}[]
     for (k, (s, param)) in enumerate(zip(stims, _copy_parameters(stims, state)))
         stream = Random.default_rng()                    # task-local: the common stream during a step
-        if streams === :independent && _stimulus_draws(s, s.param) isa PrivateDraws
+        if streams === :independent && partition_layout(s).draws isa PrivateDraws
             stream = copy(rng)                           # its own state is set below
             push!(noise, k => stream)
         end
@@ -205,28 +221,29 @@ function _build_partition(network, p::Int, dt::FT, time, rng, streams::Symbol) w
     _seed_private_streams!(noise, rng, p)
 
     clock = Time{FT}(; t = copy(time.t), tt = copy(time.tt), dt)
-    return Partition{FT}(p, P, C, S, proxies, clock, copy(rng), noise, firelogs)
+    unchecked_draws = findall(_draws_unknown, layouts)
+    return Partition{FT}(p, P, C, S, proxies, clock, copy(rng), noise, firelogs, unchecked_draws)
 end
 
 # Connections of partition `p`, in the order of the model. The synapses are built first: the metaplasticity objects refer to them.
 function _build_connections(network, p::Int, P, proxies)
-    (; conns, slices, index, sources, delays) = network
+    (; conns, conn_layouts, slices, index, sources, delays) = network
     proxy_of = Dict(i => proxy for (i, proxy) in zip(sources, proxies))
 
     sliced = Dict{String,SpikingSynapse}()
-    for c in conns
+    for (c, layout) in zip(conns, conn_layouts)
         _is_transmitting(c) || continue
         pre, post = index[c.targets[:pre]], index[c.targets[:post]]
-        sliced[c.id] = _slice_synapse(c, proxy_of[pre], P[post], slices[post][p], delays[c.id])
+        sliced[c.id] = _slice_synapse(c, layout, proxy_of[pre], P[post], slices[post][p], delays[c.id])
     end
-    return AbstractConnection[_build_connection(c, sliced, network, p, P) for c in conns]
+    return AbstractConnection[_build_connection(c, layout, sliced, network, p, P) for (c, layout) in zip(conns, conn_layouts)]
 end
 
-_build_connection(c::SpikingSynapse, sliced, network, p, P) = sliced[c.id]
-_build_connection(::EmptySynapse, sliced, network, p, P) = EmptySynapse()
-function _build_connection(c, sliced, network, p, P)
+_build_connection(c::SpikingSynapse, layout, sliced, network, p, P) = sliced[c.id]
+_build_connection(::EmptySynapse, layout, sliced, network, p, P) = EmptySynapse()
+function _build_connection(c, layout, sliced, network, p, P)
     ids = c.targets[:synapses]
     all(id -> haskey(sliced, id), ids) || throw(ArgumentError("partition: $(nameof(typeof(c))) acts on a synapse that is not in the model"))
     post = network.index[c.targets[:post]]
-    return _slice_metaplasticity(c, [sliced[id] for id in ids], P[post], network.slices[post][p])
+    return _slice_metaplasticity(c, layout, [sliced[id] for id in ids], P[post], network.slices[post][p])
 end

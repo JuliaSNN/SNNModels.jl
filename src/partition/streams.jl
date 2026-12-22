@@ -1,38 +1,16 @@
 #=
 Random streams of the stimuli of a partition.
 
-Purpose   decide from which stream a stimulus draws, and derive the private streams of `partition(...; streams = :independent)`.
+Purpose   derive the private streams of `partition(...; streams = :independent)`.
 Inputs    the common stream of the model, the partition and the position of the stimulus in the model.
-Outputs   `_stimulus_draws` (whose numbers a stimulus draws), `_private_seed` and `_seed_private_streams!`.
+Outputs   `_private_seed`, `_seed_private_streams!`, `_stream_after`.
 
-Two kinds of draws. Those of a layer or of a turnover event reach neurons of several partitions: they are common, always made on the
-common stream, of which every partition holds an equal copy. Those of private noise belong to one postsynaptic neuron. With
-`streams = :replay` they are on the common stream too, so every partition makes all of them. With `streams = :independent` a partition
-makes only those of its own neurons, on a private stream per stimulus, and the common stream does not contain them: a private draw on it
-would be made by one partition alone and the copies would no longer be equal.
+Two kinds of draws, declared as `draws` in the layout of a stimulus. Those of a layer or of a turnover event reach neurons of several
+partitions (`CommonDraws`): they are always made on the common stream, of which every partition holds an equal copy. Those of private noise
+belong to one postsynaptic neuron (`PrivateDraws`). With `streams = :replay` they are on the common stream too, so every partition makes all of
+them. With `streams = :independent` a partition makes only those of its own neurons, on a private stream per stimulus, and the common stream does
+not contain them: a private draw on it would be made by one partition alone and the copies would no longer be equal.
 =#
-
-"""
-    PrivateDraws
-    CommonDraws
-
-Whose numbers a stimulus draws, see [`_stimulus_draws`](@ref): one postsynaptic neuron per number, or the whole model.
-"""
-struct PrivateDraws end
-struct CommonDraws end
-
-"""
-    _stimulus_draws(stimulus, param) -> PrivateDraws() | CommonDraws() | nothing
-
-Kind of the random numbers drawn by `stimulate!(stimulus, param, ...)`. `nothing`: not declared, the partition runner refuses the
-stimulus. Every supported pair of types is declared: a parameter type of the user may have its own `stimulate!`, with draws that are not
-known here. A stimulus without draws is `CommonDraws`: it runs in the same way in every partition.
-"""
-_stimulus_draws(s, param) = nothing
-_stimulus_draws(::PoissonStimulus, ::Union{PoissonFixed,PoissonInterval,PoissonVariable}) = PrivateDraws()
-_stimulus_draws(::CurrentStimulus, ::CurrentNoise) = PrivateDraws()
-_stimulus_draws(::PoissonStimulusLayer, ::Union{PoissonLayer,PoissonLayerHet}) = CommonDraws()
-_stimulus_draws(::SpikeTimeStimulus, ::SpikeTimeStimulusParameter) = CommonDraws()
 
 function _check_streams(streams::Symbol)
     streams in (:replay, :independent) && return nothing

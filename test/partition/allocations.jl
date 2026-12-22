@@ -5,24 +5,7 @@ Inputs    networks with every kind of delay, plasticity rule and stimulus, recor
 Outputs   tests: the bytes of the loop do not depend on the number of steps.
 =#
 @isdefined(test_exact) || include("helpers.jl")
-
-const LOOP_STEPS = 300
-
-# The lists of the spikes in flight (one common delay, no plasticity) grow until each has held the largest number of spikes of a step.
-function reserve_spike_lists!(C)
-    for c in C
-        c isa SpikingSynapse && c.param isa PSM.SpikingSynapseDelayParameter || continue
-        foreach(list -> sizehint!(list, length(c.fireJ)), c.param.spike_ring)
-    end
-    return nothing
-end
-
-# Bytes of `LOOP_STEPS` steps less those of one step: what the loop allocates once does not count.
-function bytes_of_steps(loop!)
-    bytes(n) = @allocated loop!(n)
-    bytes(1); bytes(1)                         # compilation
-    return bytes(LOOP_STEPS + 1) - bytes(1)
-end
+@isdefined(partitioned_bytes) || include("allocation_tools.jl")
 
 function serial_bytes(net, plastic)
     run_serial!(net; chunks = [50.0f0], plastic)
@@ -32,17 +15,6 @@ function serial_bytes(net, plastic)
     T.tt[1] = 500
     PSM._allocate_records!(net.P, net.C, net.S, PDT, 150.0f0)
     return bytes_of_steps(n -> PSM._run_loop!(step!, net.P, net.C, net.S, PDT, dtr, 1:n, T, nothing, 0.0f0))
-end
-
-function partitioned_bytes(net, plastic; streams = :replay, exchange = :in_step)
-    pm = partition(net.P, net.C, net.S, 3; dt = PDT, streams, exchange)
-    run_partitioned!(pm, 480; plastic, workers = 1)
-    foreach(part -> reserve_spike_lists!(part.C), pm.parts)
-    PSM._open_records!(pm, 2LOOP_STEPS * pm.D, 2LOOP_STEPS * pm.D * PDT)
-
-    barrier = PSM.PartitionBarrier(1)
-    loop! = exchange === :in_step ? PSM._loop_in_step! : PSM._loop_block!
-    return bytes_of_steps(n -> loop!(pm, 1:3, n * pm.D, barrier, plastic))
 end
 
 random_input(E, I) = [
@@ -77,6 +49,12 @@ const RULES = (
         @test (plastic, partitioned_bytes(build(), plastic)) == (plastic, 0)
     end
     rule == "random input" && @test partitioned_bytes(build(), true; streams = :independent) == 0
+end
+
+@testset "bytes per step of $model" for model in (IF, AdEx, ExtendedIF, GLIF, HH, IZ, MorrisLecar, Tripod, BallAndStick, Multipod)
+    for plastic in (false, true)
+        @test partitioned_bytes(network([model(; N = 96)]), plastic) == 0
+    end
 end
 
 @testset "bytes per step with an exchange period" begin

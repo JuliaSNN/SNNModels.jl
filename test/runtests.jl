@@ -185,6 +185,7 @@ end
 # ── Partitioned runs (the checks that need several workers run with `julia -t N`, N > 1) ────
 @testset "Partition" verbose = true begin
     _ts("partition_requests",     "partition/requests.jl")
+    _ts("partition_layout",       "partition/layout.jl")
     _ts("partition_exactness",    "partition/exactness.jl")
     _ts("partition_heterogeneous", "partition/heterogeneous.jl")
     _ts("vstdp_dense_slices",     "partition/vstdp_dense_slices.jl")

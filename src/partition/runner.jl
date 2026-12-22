@@ -7,7 +7,7 @@ Outputs   `run_partitioned!`, `sim!`, `train!`: they advance the partitions and 
 
 # ---- one step of one partition --------------------------------------------------------------------------------------------------
 # Every component runs behind a function barrier: the vectors of a partition have abstract element types (see `_run!`). The barrier takes
-# the component and its parameter, both read here: a parameter field of abstract type read behind the barrier would be copied at every step.
+# the component and its parameter, both read outside: a parameter field of abstract type read behind the barrier would be copied at every step.
 
 function _step_population!(p::AbstractPopulation, param, dtr, T, plastic::Bool)
     dt = _step_dt(p, dtr[])
@@ -32,6 +32,25 @@ function _run_stimuli!(part::Partition, dtr)
     return nothing
 end
 
+function _step_populations!(part::Partition, dtr, T, plastic::Bool)
+    isempty(part.unchecked_draws) || return _step_and_check_draws!(part, dtr, T, plastic)
+    for (p, param) in zip(part.P, part.params)
+        _step_population!(p, param, dtr, T, plastic)
+    end
+    return nothing
+end
+
+# The same, with a comparison of the random stream around the populations that do not say whether they draw.
+function _step_and_check_draws!(part::Partition, dtr, T, plastic::Bool)
+    for (i, p) in enumerate(part.P)
+        checked = i in part.unchecked_draws
+        checked && copy!(part.stream, Random.default_rng())
+        _step_population!(p, part.params[i], dtr, T, plastic)
+        checked && !_same_stream(part.stream) && _refuse_draws(p)
+    end
+    return nothing
+end
+
 # Phase A: clock, stimuli, populations; the spikes go to step `k` of outbox buffer `b`.
 function _phase_a!(part::Partition, pm::PartitionedModel, b::Int, k::Int, dtr, plastic::Bool)
     T = part.time
@@ -39,9 +58,7 @@ function _phase_a!(part::Partition, pm::PartitionedModel, b::Int, k::Int, dtr, p
     update_time!(T, dtr[])
 
     _run_stimuli!(part, dtr)
-    for p in part.P
-        _step_population!(p, getfield(p, :param), dtr, T, plastic)
-    end
+    _step_populations!(part, dtr, T, plastic)
     for (source, outboxes) in zip(pm.sources, pm.outboxes)
         _post_population_spikes!(part.P[source], outboxes[part.id], b, k)
     end
@@ -226,7 +243,19 @@ function _run_split!(pm::PartitionedModel, nsteps::Int, duration, workers::Int, 
     pm.nblocks += nsteps ÷ pm.D
     update_time!(pm.time, pm.parts[1].time)
     merge && merge_records!(pm)
+    _check_common_values(pm)
     return elapsed
+end
+
+# The values inferred to be common to all neurons (user populations and rules) must be equal in all partitions.
+function _check_common_values(pm::PartitionedModel)
+    for (i, (pop, layout)) in enumerate(zip(pm.pops, pm.layouts))
+        _check_common_values([part.P[i] for part in pm.parts], layout, _describe(pop))
+    end
+    for (k, (c, layout)) in enumerate(zip(pm.conns, pm.conn_layouts))
+        c isa SpikingSynapse && _check_common_values([part.C[k] for part in pm.parts], layout, "synapse $(c.name)")
+    end
+    return nothing
 end
 
 function _seed_streams!(part::Partition, seed::Int)
@@ -240,6 +269,7 @@ function _run_workers!(pm::PartitionedModel, nsteps::Int, workers::Int, plastic:
     barrier = PartitionBarrier(workers)
     assignment = _assign_partitions(pm.nparts, workers)
     cores = pin && workers > 1 ? _cores(_thread_affinity()) : Int[]
+    foreach(_read_parameters!, pm.parts)
     start = time_ns()
     if workers == 1
         _run_worker!(pm, 1, assignment[1], nsteps, barrier, plastic, cores)
