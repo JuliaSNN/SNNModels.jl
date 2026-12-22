@@ -5,6 +5,9 @@ A layer (`PoissonStimulusLayer`, `SpikeTimeStimulus`) is run whole in every part
 spikes are common to all partitions, and it draws from the common stream (`streams.jl`). A stimulus with private noise per neuron is
 replaced by its form for a partition (`private_stimuli.jl`).
 The parameters are copied: a stimulus may change them during a run (e.g. `PoissonVariable.variables`).
+
+Inputs    a stimulus of the model, the slice of its target population and the stream of its private noise.
+Outputs   `_check_stimulus`, `_copy_parameters`, `_slice_stimulus` (the stimulus of a partition).
 =#
 
 # ---- supported stimuli ----------------------------------------------------------------------------------------------------------
@@ -80,6 +83,10 @@ function _slice_stimulus(s::SpikeTimeStimulus, param, pop, post, r::UnitRange{In
     _copy_layer_state!(q, s)
     return q
 end
+
+_slice_stimulus(s, param, pop, post, r::UnitRange{Int}, rng) = throw(ArgumentError(
+    "partition: the draws of the stimulus $(_owner_name(s)) are declared `PrivateDraws`, but they reach more than one neuron: declare them " *
+    "`CommonDraws` (see `_stimulus_draws`)"))
 
 # Spikes of the last step and, for given spike times, the position of the next spike: the same in every partition.
 function _copy_layer_state!(dest::PoissonStimulusLayer, src::PoissonStimulusLayer)

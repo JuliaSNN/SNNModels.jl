@@ -1,6 +1,9 @@
 #=
 Per-synapse arrays of the partitions put together in the CSC order of the unsliced synapse: columns by presynaptic neuron and, within a
 column, the partitions in order, i.e. ascending postsynaptic neuron. `synapses` are the slices of one synapse, in partition order.
+
+Inputs    the slices of a synapse and one array per slice (weights, efficacies, delays, state of a rule).
+Outputs   the array of the whole synapse; `_merge_colptr` and `_merge_targets` give its structure.
 =#
 
 function _merge_columns(synapses, arrays)
@@ -24,7 +27,8 @@ _merge_colptr(synapses) = Vector{Int32}(sum(c.colptr .- 1 for c in synapses) .+ 
 _merge_targets(synapses, slices) = _merge_columns(synapses, [c.I .+ Int32(first(r) - 1) for (c, r) in zip(synapses, slices)])
 
 # The efficacies are empty where they are not stored.
-_merge_efficacy(synapses) = all(c -> isempty(c.ρ), synapses) ? similar(first(synapses).ρ, 0) : _merge_columns(synapses, [c.ρ for c in synapses])
+_merge_efficacy(synapses) =
+    all(c -> isempty(c.ρ), synapses) ? similar(first(synapses).ρ, 0) : _merge_columns(synapses, [c.ρ for c in synapses])
 
 # One value is a delay common to all synapses (see `_slice_delay_values`).
 function _merge_delaytime(synapses)

@@ -1,8 +1,13 @@
-# `partition(...; streams = :independent)`: private noise is drawn by each partition for its own neurons, common draws stay common.
-#
-# Statistical tests. The seeds are fixed, so each test gives the same numbers at every run. A tolerance is TOLERANCE = 4 standard errors
-# (SE) of the estimate under the hypothesis tested; the SE is stated at each test. An estimate of a correct sampler exceeds 4 SE with
-# probability 6e-5, for a new seed.
+#=
+`partition(...; streams = :independent)`: private noise is drawn by each partition for its own neurons, common draws stay common.
+
+Inputs    networks with private noise, layers and turnover, for fixed seeds.
+Outputs   tests of the statistics of the input, of the common draws, of the reproducibility and of the cost.
+
+Statistical tests. The seeds are fixed, so each test gives the same numbers at every run. A tolerance is TOLERANCE = 4 standard errors
+(SE) of the estimate under the hypothesis tested; the SE is stated at each test. An estimate of a correct sampler exceeds 4 SE with
+probability 6e-5, for a new seed.
+=#
 @isdefined(test_exact) || include("helpers.jl")
 
 const TOLERANCE = 4

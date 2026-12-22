@@ -1,6 +1,9 @@
 #=
 Records of a partitioned run. The slices record like ordinary populations; `merge_records!` moves their samples into the records of the
 original populations, in the layout of a serial run.
+
+Inputs    the monitors of the original populations; after a run, the records of the slices.
+Outputs   `_mirror_monitors!`, `merge_records!`.
 =#
 
 # ---- monitors of the slices -----------------------------------------------------------------------------------------------------

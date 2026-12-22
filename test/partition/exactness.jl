@@ -1,5 +1,9 @@
-# A partitioned run equals the serial run bit for bit: spikes, records, neuron state, weights, structure and plasticity variables, for
-# every supported population, plasticity rule, normalisation, delay and deterministic stimulus.
+#=
+A partitioned run equals the serial run bit for bit: spikes, records, neuron state, weights, structure and plasticity variables.
+
+Inputs    networks with every supported population, plasticity rule, normalisation, delay and deterministic stimulus.
+Outputs   tests, with negative controls that show that a difference of one unit in the last place is seen.
+=#
 @isdefined(test_exact) || include("helpers.jl")
 
 @testset "delays and exchange modes" begin

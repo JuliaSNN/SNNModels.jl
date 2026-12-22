@@ -7,6 +7,9 @@ the field `rng`, the stream of the private numbers, and is built in one of two w
   draws of all the target neurons, with the function of the serial stimulus, and applies those of the local ones: the input of a neuron
   does not depend on the number of partitions, and the stimuli that follow see the same stream.
 - `rng` is a stream of the partition and the stimulus (`:independent`). The stimulus draws for the local neurons only.
+
+Inputs    a `PoissonStimulus` or a `CurrentStimulus`, the slice of its target population, and `rng`.
+Outputs   `LocalPoissonStimulus`, `LocalCurrentStimulus` with their `stimulate!`.
 =#
 
 # Positions, in the list `neurons` of a stimulus, of the numbers that a partition with the neurons `r` draws.

@@ -5,6 +5,9 @@ A turnover event moves synapses from one postsynaptic neuron to any other, hence
 synapse. At an event the workers meet, one of them assembles the whole synapse in a private copy and runs the rule of the serial
 simulation on it, with the random stream of the model; then every partition cuts its part again. The events are known in advance from the
 clock, so all other steps run without this. `:in_step` mode only: in `:block` mode the partitions are at different steps.
+
+Inputs    the turnover rules of a model, and at an event the slices of their synapses.
+Outputs   `WholeTurnover` (a rule with its private synapse), `_is_event`, `_run_turnover!` (one event).
 =#
 
 """

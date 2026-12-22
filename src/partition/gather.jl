@@ -1,5 +1,8 @@
 #=
 State of the partitions written back into the original model.
+
+Inputs    a `PartitionedModel` that has run.
+Outputs   `merged_weights` (weights of one connection), `gather!` (the original model with the state of the partitions).
 =#
 
 """

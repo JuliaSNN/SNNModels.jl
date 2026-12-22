@@ -1,4 +1,9 @@
-# What the partition runner refuses, with an `ArgumentError` that names the component, and what a run must leave unchanged.
+#=
+What the partition runner refuses, with an `ArgumentError` that names the component, and the options of `partition` and of a run.
+
+Inputs    unsupported components, monitors and options.
+Outputs   tests of the messages, and of what happens when a worker fails.
+=#
 @isdefined(test_exact) || include("helpers.jl")
 
 struct UnknownStimulus <: PSM.AbstractStimulus
@@ -57,6 +62,35 @@ end
     @test occursin("monitors on the connection", refusal(() -> split_network(network([E], [EE]))))
 end
 
+@testset "monitors on a rule are refused by name: $name" for (name, key, rule) in (
+        ("normalisation (SynapseNormalization)", :W0, EE -> SynapseNormalization([EE]; name = "normalisation", param = MultiplicativeNorm(τ = 20ms))),
+        ("AggregateScaling", :Wt, EE -> AggregateScaling(300, [EE];
+                                                         param = AggregateScalingParameter(300, 10Hz; τ = 10ms, Wmin = 0.01, Wmax = 5.0))),
+        ("turnover (Turnover)", :p_rewire, EE -> MetaPlasticity(RandomTurnover(τ = 5.0f0, threshold = 0.2f0, μ = 1.0f0), EE; name = "turnover")))
+    net = ei_network(; meta = EE -> [rule(EE)])
+    @test split_network(net) isa PartitionedModel
+    monitor!(net.C[5], [key])
+    message = refusal(() -> split_network(net))
+    @test occursin("monitors on the connection $name", message)
+end
+
+@testset "a component on a population outside the model is named" begin
+    inside, outside = IF(N = 64, name = "inside"), IF(N = 64, name = "outside")
+    synapse(pre, post) = SpikingSynapse(pre, post, :ge; conn = (p = 0.1, μ = 1.0), name = "EF")
+    for (pre, post) in ((outside, inside), (inside, outside))
+        @test occursin("EF", refusal(() -> split_network(network([inside], [synapse(pre, post)]))))
+    end
+    stimulus = PoissonStimulus(outside, :ge; param = PoissonFixed(rate = 1kHz), name = "input")
+    @test occursin("input", refusal(() -> split_network(network([inside], [], [stimulus]))))
+end
+
+@testset "a common layer declared as private noise is named" begin
+    E = IF(N = 64)
+    layer = Stimulus(PoissonLayer(10Hz, N = 100), E, :ge; conn = (p = 0.1, μ = 1.0), name = "layer")
+    message = refusal(() -> PSM._slice_stimulus(layer, layer.param, E, PSM._slice_population(E, 1:32), 1:32, Xoshiro(1)))
+    @test occursin("layer", message) && occursin("CommonDraws", message)
+end
+
 @testset "exchange" begin
     undelayed, delayed = ei_network(; delay = :none), ei_network(; delay = 8)
     @test split_network(delayed).exchange === :in_step                       # the default
@@ -95,4 +129,17 @@ end
         @test timedwait(() -> istaskdone(run), 60.0) === :ok
         @test istaskdone(run) && fetch(run)
     end
+end
+
+# Cores of a worker that cannot be pinned.
+struct FaultyCores <: AbstractVector{Int} end          # has no size: any use of it is an error
+
+@testset "a failure in the set-up of a worker stops the others" begin
+    barrier = PSM.PartitionBarrier(2)
+    pm = split_network(ei_network(), 2)
+    @test_throws MethodError PSM._run_worker!(pm, 1, 1:1, 1, barrier, false, FaultyCores())
+    # the other worker then leaves the barrier with an error; without the flag it would wait for ever
+    aborted = barrier.aborted.value == 1
+    @test aborted
+    aborted && @test_throws "another worker failed" PSM.barrier_wait!(barrier)
 end

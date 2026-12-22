@@ -2,6 +2,9 @@
 Slices of the connections. A partition stores the synapses that end on its own neurons (the rows `r` of the weight matrix), so every
 weight and every postsynaptic trace has one writer. The metaplasticity objects act on the incoming weights of each neuron and are sliced
 like the synapses they refer to.
+
+Inputs    a connection, the neurons `r` of a partition, and the populations of the partition.
+Outputs   `_check_connection`, `min_delay_steps`, `_delay_for_slices`, `_slice_synapse` and `_slice_metaplasticity`.
 =#
 
 # ---- supported connections ------------------------------------------------------------------------------------------------------
@@ -11,20 +14,24 @@ _is_transmitting(c) = c isa SpikingSynapse
 # Throw an `ArgumentError` naming the connection if the partition runner cannot run it.
 function _check_connection(c::SpikingSynapse)
     c.param isa Union{SpikingSynapseParameter,SpikingSynapseDelayParameter} || throw(ArgumentError(
-        "partition: synapse $(c.name) has the parameter type $(nameof(typeof(c.param))) (multi-receptor synapse): not supported by the partition runner"))
-    isempty(get(c.records, :data, ())) || throw(ArgumentError(
-        "partition: monitors on the connection $(c.name) are not supported (read the weights with `merged_weights` or `gather!`)"))
-    return nothing
+        "partition: synapse $(c.name) has the parameter type $(nameof(typeof(c.param))) (multi-receptor synapse): not supported by the " *
+        "partition runner"))
+    return _check_unmonitored(c)
 end
-_check_connection(::Union{SynapseNormalization,AggregateScaling,EmptySynapse}) = nothing
+_check_connection(c::Union{SynapseNormalization,AggregateScaling}) = _check_unmonitored(c)
+_check_connection(::EmptySynapse) = nothing
 function _check_connection(c::Turnover)
     c.param isa RandomTurnover || throw(ArgumentError(
-        "partition: $(nameof(typeof(c.param))) takes a quantile over the activity of all synapses (a global reduction): not supported by the partition runner"))
-    return nothing
+        "partition: $(nameof(typeof(c.param))) takes a quantile over the activity of all synapses (a global reduction): not " *
+        "supported by the partition runner"))
+    return _check_unmonitored(c)
 end
 _check_connection(c) = throw(ArgumentError(
     "partition: connection type $(nameof(typeof(c))) is not supported by the partition runner " *
     "(supported: SpikingSynapse, SynapseNormalization, AggregateScaling, RandomTurnover)"))
+
+_check_unmonitored(c) = isempty(get(c.records, :data, ())) ? nothing : throw(ArgumentError(
+    "partition: monitors on the connection $(_owner_name(c)) are not supported (read the weights with `merged_weights` or `gather!`)"))
 
 # ---- delays ---------------------------------------------------------------------------------------------------------------------
 

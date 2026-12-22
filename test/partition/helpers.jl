@@ -1,4 +1,10 @@
-# Test networks, serial and partitioned runs, and the exact comparison of the two. Included by every file of `test/partition/`.
+#=
+Test networks, serial and partitioned runs, and the exact comparison of the two. Included by every file of `test/partition/`.
+
+Inputs    seeds, sizes and rules of the test networks.
+Outputs   `ei_network`, `tripod_network` (networks), `run_serial!`, `run_partitions!` (runs), `differences` (names of the quantities that
+          differ between two runs), `test_exact` (the tests that a partitioned run equals the serial one).
+=#
 using Test, Random, Statistics
 using SNNModels
 @load_units
@@ -10,6 +16,10 @@ set_neurons_per_thread!(0)
 
 # ---- networks -------------------------------------------------------------------------------------------------------------------
 # A network is a NamedTuple (P, C, S) of populations, connections and stimuli; the connections of `ei_network` are EE, EI, IE, II.
+
+# Settings of the monitors, sized for runs of up to 200 ms so that no buffer grows (the package warns when one does).
+const RATE_SIZE = (monitor_rate = 200Hz, monitor_time = 200ms)
+const SAMPLE_SIZE = (sr = 1000Hz, monitor_time = 200ms)
 
 network(P, C = [], S = []) = (P = PSM.AbstractPopulation[P...], C = PSM.AbstractConnection[C...], S = PSM.AbstractStimulus[S...])
 
@@ -36,9 +46,9 @@ function ei_network(; seed = 1, N = 300, delay = 8, excitatory = N -> IF(; N, na
     II = SpikingSynapse(I, I, :gi; conn = (p = 0.2, μ = 2.0), name = "II", dk...)
     S = stimuli === nothing ? poisson_layers(E, I, exc; μ = μ_layer) : stimuli(E, I)
 
-    monitor!(E, :fire)
-    monitor!(I, :fire)
-    isempty(monitors) || monitor!(E, monitors; sr = 1000Hz)
+    monitor!(E, :fire; RATE_SIZE...)
+    monitor!(I, :fire; RATE_SIZE...)
+    isempty(monitors) || monitor!(E, monitors; SAMPLE_SIZE...)
     return network([E, I], [EE, EI, IE, II, meta(EE)...], S)
 end
 
@@ -53,15 +63,15 @@ function dendritic_network(build, dendrites, voltages; seed = 1, N = 160)
         [SpikingSynapse(E, E, :glu, d; conn = (p = 0.1, μ = 2.0)) for d in dendrites]...,
     ]
     S = [Stimulus(PoissonLayer(20Hz, N = 1000), E, :glu, d; conn = (p = 0.1, μ = 1.5)) for d in (:s, dendrites...)]
-    monitor!(E, :fire)
-    monitor!(I, :fire)
-    monitor!(E, voltages; sr = 1000Hz)
+    monitor!(E, :fire; RATE_SIZE...)
+    monitor!(I, :fire; RATE_SIZE...)
+    monitor!(E, voltages; SAMPLE_SIZE...)
     return network([E, I], C, S)
 end
 
 function tripod_network(; kwargs...)
     net = dendritic_network(N -> Tripod(; N, name = "E"), (:d1, :d2), [:v_s, :v_d1, :v_d2]; kwargs...)
-    monitor!(net.P[1], [:g], :synvars_d1; sr = 1000Hz)      # a matrix (neurons x receptors) in a struct field
+    monitor!(net.P[1], [:g], :synvars_d1; SAMPLE_SIZE...)      # a matrix (neurons x receptors) in a struct field
     return net
 end
 

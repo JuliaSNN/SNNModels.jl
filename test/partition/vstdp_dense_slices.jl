@@ -1,5 +1,9 @@
-# The bits of a neuron and of its synapses under `vSTDPDenseParameter` do not depend on the size of the population: one step loop on the
-# whole network against the same loop on slices whose bounds are not multiples of the vector width.
+#=
+The bits of a neuron and of its synapses under `vSTDPDenseParameter` do not depend on the size of the population.
+
+Inputs    random weights, potentials and presynaptic spikes.
+Outputs   tests: the rule on the whole network equals the rule on slices whose bounds are not multiples of the vector width.
+=#
 @isdefined(test_exact) || include("helpers.jl")
 
 # Drive the rule directly with random potentials and presynaptic spikes: no population update takes part in the comparison.

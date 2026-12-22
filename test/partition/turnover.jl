@@ -1,5 +1,9 @@
-# Random structural turnover in partitions follows the serial rule: same draws, same moves between any two neurons of the network, hence
-# the same structure, weights, delays and spikes for every number of partitions.
+#=
+Random structural turnover in partitions follows the serial rule: same draws, same moves between any two neurons of the network.
+
+Inputs    networks with `RandomTurnover`, with several events per run, alone and with every other rule.
+Outputs   tests: same structure, weights, delays and spikes as the serial run for every number of partitions.
+=#
 @isdefined(test_exact) || include("helpers.jl")
 
 # 20 events in 100 ms
@@ -10,7 +14,8 @@ targets(net) = copy(net.C[1].I)
 @testset "structure, weights and spikes equal the serial run" begin
     normalisation(EE) = SynapseNormalization([EE]; param = MultiplicativeNorm(τ = 20ms))
     scaling(EE) = AggregateScaling(300, [EE]; param = AggregateScalingParameter(300, 10Hz; τ = 10ms, Wmin = 0.01, Wmax = 5.0))
-    noise(E, I) = [PoissonStimulus(E, :ge; param = PoissonFixed(rate = 2kHz)), CurrentStimulus(I; param = CurrentNoise(I; I_dist = PSM.Normal(0.0, 50.0)))]
+    noise(E, I) = [PoissonStimulus(E, :ge; param = PoissonFixed(rate = 2kHz)),
+                   CurrentStimulus(I; param = CurrentNoise(I; I_dist = PSM.Normal(0.0, 50.0)))]
     # potentiation at every depolarised neuron, bounded below the mean of the new weights
     strong_vstdp(; kwargs...) = vSTDPParameter(; A_LTP = 1.0f-2, θ_LTP = -60.0f0, Wmax = 1.2f0, kwargs...)
 
@@ -58,7 +63,7 @@ end
         W = PSM.sparse(collect(101:112), collect(1:12), fill(1.0f0, 12), 256, 256)
         EE = SpikingSynapse(E, E, :ge; conn = W, delay_dist = PSM.Distributions.Dirac(1.0f0), LTPParam = ltp, name = "EE")
         EE.param.delaytime = Float32[0.2k for k in 1:12]
-        monitor!(E, :fire)
+        monitor!(E, :fire; RATE_SIZE...)
         input = PoissonStimulus(E, :ge; param = PoissonFixed(rate = 10kHz, μ = 3.0f0))
         return network([E], [EE, turnover(EE; τ = 3.0f0, threshold = 0.5f0)], [input])
     end

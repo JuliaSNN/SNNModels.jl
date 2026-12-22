@@ -1,5 +1,11 @@
-# Random input in partitions: every partition replays all the draws of the serial step and applies those of its own neurons, so the runs
-# are equal bit for bit and the input of two partitions is independent.
+#=
+Random input in partitions (`streams = :replay`): every partition replays all the draws of the serial step and applies those of its own
+neurons.
+
+Inputs    networks with Poisson input, current noise and layers, on all the neurons or on a part of them.
+Outputs   tests: the runs equal the serial run bit for bit, the input of two partitions is independent, the stream of the caller does not
+          move, and the serial stimulus makes the draws of a reference loop.
+=#
 @isdefined(test_exact) || include("helpers.jl")
 
 noise(p; σ = 100.0, α = 0.5, I_base = 350.0, kwargs...) =

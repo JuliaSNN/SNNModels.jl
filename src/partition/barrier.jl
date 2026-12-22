@@ -1,5 +1,8 @@
 #=
 Spin barrier between the workers of a partitioned run, and pinning of the workers to cores.
+
+Inputs    the number of workers; for the pinning, the cores that the process may use.
+Outputs   `PartitionBarrier`, `barrier_wait!`, `abort_barrier!`; `_pin_worker!` and `_set_thread_affinity!`.
 =#
 using Base.Threads: @atomic
 
@@ -72,10 +75,11 @@ end
 # Cores of a mask (0-based), in ascending order.
 _cores(mask::_CpuMask) = [c for c in 0:(64*length(mask)-1) if (mask[(c>>6)+1] >> (c & 63)) & 1 == 1]
 
-# Pin the calling OS thread to the `worker`-th core of `cores`; returns its previous mask, for `_set_thread_affinity!`.
-function _pin_worker!(worker::Int, cores::Vector{Int})
+# Pin the calling OS thread to the `worker`-th core of `cores`; returns its previous mask, for `_set_thread_affinity!`. Without cores the
+# thread is left as it is and the mask is empty.
+function _pin_worker!(worker::Int, cores::AbstractVector{Int})
+    isempty(cores) && return _CpuMask()
     previous = _thread_affinity()
-    isempty(cores) && return previous
     core = cores[mod1(worker, length(cores))]
     mask = zeros(UInt64, 16)
     mask[(core>>6)+1] = UInt64(1) << (core & 63)

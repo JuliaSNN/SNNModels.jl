@@ -1,5 +1,10 @@
-# A model can be partitioned at any time and continued serially after `gather!`: spikes in flight, plasticity variables, deferred weights,
-# stimulus positions and random stream all go across.
+#=
+A model can be partitioned at any time and continued serially after `gather!`: spikes in flight, plasticity variables, deferred weights,
+stimulus positions and random stream all go across.
+
+Inputs    networks run serially and in partitions, in turn.
+Outputs   tests: the results equal those of one serial run.
+=#
 @isdefined(test_exact) || include("helpers.jl")
 
 spike_times(E, I) = [Stimulus(SpikeTimeParameter(sort(rand(Float32, 1500) .* 100.0f0), rand(1:500, 1500)), E, :ge;

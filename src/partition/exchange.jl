@@ -1,6 +1,9 @@
 #=
 Exchange of spikes between partitions: every partition posts its own spikes in an outbox per source population, and reads the outboxes
 of all partitions into its proxies.
+
+Inputs    the spike lists of the slices of a population, at every step.
+Outputs   `Outbox`; the proxy of a source population (`Identity` with a fed spike list), which holds the spikes of the whole population.
 =#
 
 """

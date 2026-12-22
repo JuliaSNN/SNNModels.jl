@@ -1,5 +1,8 @@
 #=
 Types of the partitioned model and its construction from a model (`partition`).
+
+Inputs    the populations, connections and stimuli of a model, the number of partitions, the time step and the options of `partition`.
+Outputs   `Partition`, `PartitionedModel`.
 =#
 
 """
@@ -51,9 +54,24 @@ end
 
 function _check_partition_request(C, S)
     neurons_per_thread() > 0 && throw(ArgumentError(
-        "partition: neurons_per_thread = $(neurons_per_thread()) > 0; the partitions replace the threaded loops, call `set_neurons_per_thread!(0)` first"))
+        "partition: neurons_per_thread = $(neurons_per_thread()) > 0; the partitions replace the threaded loops, call " *
+        "`set_neurons_per_thread!(0)` first"))
     foreach(_check_connection, C)
     foreach(_check_stimulus, S)
+    return nothing
+end
+
+# Every synapse and stimulus must act on populations of the model.
+function _check_targets(P, C, S)
+    ids = Set(p.id for p in P)
+    check(kind, c, end_) = c.targets[end_] in ids || throw(ArgumentError(
+        "partition: the $(end_)synaptic population of the $kind $(_owner_name(c)) is not in the model"))
+    for c in C
+        _is_transmitting(c) && (check("connection", c, :pre); check("connection", c, :post))
+    end
+    for s in S
+        s isa EmptyStimulus || check("stimulus", s, :post)
+    end
     return nothing
 end
 
@@ -64,10 +82,12 @@ function _exchange_period(C, exchange::Symbol, D, dt)
         return 1
     elseif exchange === :block
         any(c -> c isa Turnover, C) && throw(ArgumentError(
-            "partition: RandomTurnover moves synapses between partitions and needs them at the same step: not supported with exchange = :block, use :in_step"))
+            "partition: RandomTurnover moves synapses between partitions and needs them at the same step: not supported with " *
+            "exchange = :block, use :in_step"))
         undelayed = [c.name for c in C if _is_transmitting(c) && min_delay_steps((c,), dt) == 0]
         isempty(undelayed) || throw(ArgumentError(
-            "partition: synapse(s) $undelayed have zero delay: in :block mode a spike cannot reach another partition in the step it is emitted; use exchange = :in_step"))
+            "partition: synapse(s) $undelayed have zero delay: in :block mode a spike cannot reach another partition in the step it is " *
+            "emitted; use exchange = :in_step"))
         smallest = min_delay_steps(C, dt)
         smallest == typemax(Int) && (smallest = 1)       # no synapse: nothing to exchange
         period = D === :auto ? smallest : Int(D)
@@ -93,7 +113,7 @@ records and their clock, and changing them after the call does not reach the par
 - `dt`: time step of the runs (ms).
 - `exchange = :in_step`: the partitions exchange their spikes inside every step, between the integration and the connections; any delay
   is allowed. `:block`: they exchange them every `D` steps, for networks in which every synapse has a delay; a plasticity rule sees the
-  presynaptic spikes `D` steps late.
+  presynaptic spikes `D` steps late. The duration of every run must be a multiple of `D` steps (`ArgumentError` otherwise).
 - `D = :auto`: exchange period (steps) of `:block`, at most the smallest delay (the default).
 - `streams = :replay`: the random input equals that of the serial run. `:independent`: private noise is drawn by each partition for its own
   neurons only, which is cheaper, but its values differ from the serial run (see "Random numbers").
@@ -146,6 +166,7 @@ function partition(P::AbstractVector, C::AbstractVector, S::AbstractVector, npar
                    time = Time{_model_float(P)}())
     dt = float_type(typeof(time))(dt)
     _check_partition_request(C, S)
+    _check_targets(P, C, S)
     _check_streams(streams)
     D = _exchange_period(C, exchange, D, dt)
 

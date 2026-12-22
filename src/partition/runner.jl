@@ -1,5 +1,8 @@
 #=
 Simulation loop of a partitioned model: one task per worker, each running one or more partitions.
+
+Inputs    a `PartitionedModel`, the duration or number of steps of the run, and the options of `run_partitioned!`.
+Outputs   `run_partitioned!`, `sim!`, `train!`: they advance the partitions and the clock, and return the wall time of the loop.
 =#
 
 # ---- one step of one partition --------------------------------------------------------------------------------------------------
@@ -127,10 +130,11 @@ end
 
 # Body of worker `w`: thread settings around the loop. `cores` is empty when the threads are not pinned.
 function _run_worker!(pm::PartitionedModel, w::Int, mine, nsteps::Int, barrier::PartitionBarrier, plastic::Bool, cores)
-    affinity = _pin_worker!(w, cores)
-    subnormals = get_zero_subnormals()
-    set_zero_subnormals(true)                # as in `sim!` and `train!`
+    affinity, subnormals = _CpuMask(), get_zero_subnormals()
     try
+        # every failure, also of the settings, must release the workers that wait at the barrier
+        affinity = _pin_worker!(w, cores)
+        set_zero_subnormals(true)            # as in `sim!` and `train!`
         loop! = pm.exchange === :in_step ? _loop_in_step! : _loop_block!
         loop!(pm, mine, nsteps, barrier, plastic)
     catch
@@ -138,7 +142,7 @@ function _run_worker!(pm::PartitionedModel, w::Int, mine, nsteps::Int, barrier::
         rethrow()
     finally
         set_zero_subnormals(subnormals)
-        isempty(cores) || _set_thread_affinity!(affinity)
+        _set_thread_affinity!(affinity)      # no-op if the thread was not pinned
     end
     return nothing
 end
@@ -150,7 +154,8 @@ _assign_partitions(nparts::Int, workers::Int) = [(div(nparts * (w - 1), workers)
 
 function _check_run(pm::PartitionedModel, nsteps, workers, perturbation!, pbar, npt)
     perturbation! === nothing || throw(ArgumentError(
-        "run_partitioned!: `perturbation!` is not supported (it needs the whole model at every step); run in chunks and change the model between chunks"))
+        "run_partitioned!: `perturbation!` is not supported (it needs the whole model at every step); run in chunks and change the " *
+        "model between chunks"))
     pbar && throw(ArgumentError("run_partitioned!: `pbar` is not supported"))
     (npt === nothing || npt == 0) && neurons_per_thread() == 0 || throw(ArgumentError(
         "run_partitioned!: neurons_per_thread must be 0 (the partitions replace the threaded loops)"))
