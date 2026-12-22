@@ -109,7 +109,7 @@ JLD2.rconvert(::Type{T}, nt::NamedTuple{(:N, :x, :I, :I_mean)}) where {T<:AlphaC
     AlphaCurrentSynapseVars(; MFT = typeof(nt.x), VFT = typeof(nt.I_mean), nt..., coefs = AlphaConstCoefs())
 # connections and stimuli stored before the type parameter `GT`, and populations stored under the former name `Poisson`: the fields are the same
 JLD2.rconvert(::Type{T}, nt::NamedTuple) where {T<:Union{SpikingSynapse,PoissonStimulusLayer,PoissonPopulation}} = T(values(nt)...)
-# components that keep the time of their last step: unknown (-Inf) in files of 2.6.2 and earlier, see `follow_clock!`
+# components that keep the time of their last step: not in files of 2.6.2 and earlier, `SNNload` sets it to the time of the clock in the file
 JLD2.rconvert(::Type{T}, nt::NamedTuple) where {T<:Union{SpikeTimeStimulus,MarkramSTPVariables,STDPVariables,STDPTripletVariables}} =
     haskey(nt, :last_call) ? T(values(nt)...) : T(values(nt)..., [-Inf])
 function JLD2.rconvert(::Type{T}, nt::NamedTuple) where {T<:GLIF}

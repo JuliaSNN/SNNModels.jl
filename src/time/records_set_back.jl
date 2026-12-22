@@ -38,7 +38,7 @@ function _follow_records!(obj, meta::Dict{Symbol,Any}, start::ClockReading, now:
     return nothing
 end
 
-# First step of a record read from a file without `:last_call`. Data later than the clock mean that it was reset; the time of the reset is
+# First step of a record, or record read from a file without `:last_call`. Data later than the clock mean that it was reset; the time of the reset is
 # then taken from the last recorded step (`:fire`, written at every step) or from the last sample of the other variables.
 function _adopt_records!(obj, start::ClockReading)
     end_time = get(obj.records, :end_time, nothing)

@@ -436,7 +436,16 @@ end
 function _checked(data, what)
     check_format_version(data; what)
     check_loaded_model(data; what)
+    haskey(data, "model") && _adopt_clock!(data["model"])
     return delete!(data, FORMAT_KEY)
+end
+
+# Files of 2.6.2 and earlier do not hold the time of the last step of the components (`last_call`): it is the time of the clock in the file.
+# Known from here on, a later reset is exact (see time/set_back.jl). No effect on a component that is in step with the clock.
+function _adopt_clock!(model)
+    model isa NamedTuple && haskey(model, :time) && model.time isa Time || return model
+    _follow_all!(_model_components(model), ClockReading(model.time))
+    return model
 end
 
 # materialise the deferred weights of every sparse synapse of a model (see `sync_traces!`)

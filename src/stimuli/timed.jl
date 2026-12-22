@@ -108,8 +108,9 @@ step only by its rounding is delivered in that step.
 - `rowptr`, `colptr`, `I`, `J`, `index`, `W`: sparse connectivity from `dsparse`.
 - `g::VFT`: target variable of `post` (shared); `VFT` follows the precision of `post`, as does `W`.
 - `next_spike::VFT`: time of the next spike (`Inf` when exhausted), rounded to the precision of `post`: for information, the
-  times compared with the clock are those of `param`, and writing to `next_spike` has no effect. To skip or repeat spikes set `next_index`.
-- `next_index::Vector{Int}`: index of the next spike in `param` (`-1` when exhausted).
+  times compared with the clock are those of `param`, and writing to `next_spike` has no effect.
+- `next_index::Vector{Int}`: index of the next spike in `param` (`-1` when exhausted). Set it between two runs, or before the first one, to skip
+  or repeat spikes, or to `-1` to mute the stimulus.
 - `fire::Vector{Bool}`: input neurons that fired in the last step (recordable with
   `monitor!(stim, :fire)`).
 - `records::Dict`, `targets::Dict`
@@ -118,7 +119,11 @@ step only by its rounding is delivered in that step.
 - `last_call::Vector{Float64}`: time of the clock at the last step (`-Inf` before the first one).
 
 The spike times are times of the model. When the clock goes back, the stimulus goes on with the first spike of the list after the new time, and
-from the start of the list after a reset to 0 (see [`reset_time!`](@ref)).
+from the start of the list after a reset to 0 (see [`reset_time!`](@ref)). This replaces a `next_index` set by the user:
+
+- after `reset_time!(model)` the stimulus is already at the start of the list, and a `next_index` set from then on is kept;
+- after `reset_time!(T)`, a write of an earlier time or with a new clock, the stimulus goes back at the first step of the next run, and a
+  `next_index` set before this step is lost. Without a model use `reset_time!((; time = T, stim = (; s)))` for a stimulus `s`.
 
 To reuse the stimulus with new spikes call `update_spikes!` or `shift_spikes!`, which also
 rewind `next_index`/`next_spike`. Both change the parameter object, which is shared: every stimulus built with the same `param` (e.g. the
@@ -299,22 +304,10 @@ function shift_times!(s::SpikeTimeStimulus, shift::Float64, start::ClockReading)
 end
 
 @inline function follow_clock!(s::SpikeTimeStimulus, start::ClockReading, now::Float64)
-    last_call = s.last_call[1]
-    if last_call == -Inf
-        # first step, or stimulus read from a file without `last_call`: a delivered spike later than the clock means that it went back
-        _delivered_later(s, start) && _requeue!(s, start)
-    else
-        _time_back(last_call, start) > 0 && _requeue!(s, start)
-    end
+    # before the first step (`last_call = -Inf`) the position in the list is the one set by the constructor or by the user
+    _time_back(s.last_call[1], start) > 0 && _requeue!(s, start)
     s.last_call[1] = now
     return nothing
-end
-
-# whether the last delivered spike lies after the clock
-function _delivered_later(s::SpikeTimeStimulus, start::ClockReading)
-    spiketimes = s.param.spiketimes
-    delivered = s.next_index[1] == -1 ? length(spiketimes) : s.next_index[1] - 1
-    return 1 <= delivered <= length(spiketimes) && !_reached(spiketimes[delivered], start.time, start.dt)
 end
 
 # Continue from the first spike after the clock, or from the start of the list at time 0. Only backwards: a spike that is still

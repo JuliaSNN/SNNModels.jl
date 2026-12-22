@@ -37,8 +37,8 @@ end
     return nothing
 end
 
-# First step of a rule. Variables read from a file without `last_call` can hold spikes later than the clock, if it was reset before or
-# after saving. The latest one is then the best estimate of the time of the reset. The spikes that are not later than the clock are
+# First step of a rule, or variables read from a file without `last_call`. They can hold spikes later than the clock, if it was reset
+# before saving. The latest one is then the best estimate of the time of the reset. The spikes that are not later than the clock are
 # taken as spikes after the reset.
 @noinline function _adopt_event_times!(vars::_TimedVariables, start::ClockReading)
     later(s) = _time_back(s, start) > 0

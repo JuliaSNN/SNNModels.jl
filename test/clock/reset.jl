@@ -177,21 +177,21 @@ end
 end
 
 @testset "Files of 2.5.0 and 2.6.1 ($tag), $how" for tag in ("v250", "v261"), (how, reset!) in _RESETS
-    # these files do not hold the time of the last step: the latest spike stands for it when the clock alone is reset
+    # these files do not hold the time of the last step: it is that of the clock in the file
     model = SNNload(path = joinpath(@__DIR__, "..", "data", "clock", "data_$tag.jld2")).model
     (; STPVars) = model.syn.syn
     start, stored = get_time(model), copy(STPVars.last_spike)
     clock = reset!(model)
     train!([model.pop...], [model.syn...], [model.stim...]; time = clock, duration = 0.1, dt = 0.1f0)
     silent = STPVars.last_spike .< 0.05
-    shift = how == "reset_time!(model)" ? start : maximum(stored)
     @test count(silent) > 20
-    @test all(k -> STPVars.last_spike[k] == -Inf || abs(STPVars.last_spike[k] - (stored[k] - shift)) < 1e-9, findall(silent))
+    @test all(k -> STPVars.last_spike[k] == -Inf || abs(STPVars.last_spike[k] - (stored[k] - start)) < 1e-9, findall(silent))
     @test all(<=(0.1), STPVars.last_spike)
     # the spike list applies again
     @test model.stim.stim.next_index == [1]
-    # the records follow (`:fire` gives the time of the reset)
+    # the records follow
     @test all(st -> issorted(st) && all(<=(0.1 + 1e-9), st), spiketimes(Float64, model.pop.post))
+    @test model.pop.post.records[:end_time][:v] ≈ -0.0 atol = 0.1
     window = only(perturbation_windows(model.pop.post, :v, "kick"))
     @test window.tend < 0
 end
@@ -235,6 +235,75 @@ end
     # an unsorted list is read in its order, as before a reset
     unsorted = _delivered([3.0, 1.0], [1, 2], (4.0, 4.0), (nothing!, reset_time!); dt)
     @test same(unsorted[1], [(3.0, 1), (3.0, 2)]) && same(unsorted[2], unsorted[1])
+end
+
+# neurons that receive a spike of the list 1, 2, 3, 4 ms (to neurons 1 to 4) in `run!`
+function _delivered_neurons(stim, run!)
+    clear_records!(stim)
+    run!()
+    return findall(!isempty, spiketimes(stim))
+end
+
+@testset "A position in the spike list set by the user" begin
+    function network()
+        E = IF(N = 4, name = "E")
+        stim = SpikeTimeStimulusIdentity(E, :ge; param = SpikeTimeParameter([1.0, 2.0, 3.0, 4.0], [1, 2, 3, 4]))
+        monitor!(stim, [:fire])
+        return stim, compose(; E, stim, silent = true)
+    end
+    vector_run(model, time = model.time) = sim!([model.pop.E], [EmptySynapse()], [model.stim.stim]; time, duration = 6.0)
+    positions = ((3, [3, 4]), (-1, Int[]))                    # skip two spikes, mute
+
+    @testset "next_index = $index" for (index, expected) in positions
+        # before the first run
+        for run! in (sim!, train!)
+            stim, model = network()
+            stim.next_index[1] = index
+            @test _delivered_neurons(stim, () -> run!(model, 6.0)) == expected
+        end
+        # together with `next_spike`, and with a clock that does not start at 0
+        stim, model = network()
+        stim.next_index[1] = index; stim.next_spike[1] = index == -1 ? Inf : index
+        @test _delivered_neurons(stim, () -> vector_run(model, Time(0.5))) == expected
+        # between two runs
+        stim, model = network()
+        sim!(model, 0.5); stim.next_index[1] = index
+        @test _delivered_neurons(stim, () -> sim!(model, 6.0)) == expected
+        # after `reset_time!(model)`, during and after the list; also the form for a stimulus without a model
+        for before in (2.5, 6.0), reset! in (reset_time!, m -> reset_time!((; time = m.time, stim = (; s = m.stim.stim))))
+            stim, model = network()
+            sim!(model, before); reset!(model); stim.next_index[1] = index
+            @test _delivered_neurons(stim, () -> sim!(model, 6.0)) == expected
+        end
+        # after a reset of the clock alone the stimulus goes back to the start of the list at its next step: the position is replaced
+        for reset! in (reset_time!, T -> (T.t[1] = 0; T.tt[1] = 0))
+            stim, model = network()
+            sim!(model, 6.0); reset!(model.time); stim.next_index[1] = index
+            @test _delivered_neurons(stim, () -> sim!(model, 6.0)) == [1, 2, 3, 4]
+        end
+        # saved and loaded before the first run
+        stim, model = network()
+        stim.next_index[1] = index
+        mktempdir() do dir
+            save_model(; model, path = dir, name = "position", info = (n = 1,))
+            loaded = load_model(dir, "position", (n = 1,)).model
+            @test _delivered_neurons(loaded.stim.stim, () -> sim!(loaded, 6.0)) == expected
+        end
+    end
+end
+
+@testset "A position set after loading a file of $tag" for tag in ("v250", "v261")
+    # the list has one spike every 10.3 ms; the file ends at 300 ms with 29 delivered
+    load() = SNNload(path = joinpath(@__DIR__, "..", "data", "clock", "data_$tag.jld2")).model
+    delivered(stim, model) = (n = sum(length, spiketimes(stim)); train!(model, 40.0; dt = 0.1f0); sum(length, spiketimes(stim)) - n)
+    model = load(); stim = model.stim.stim
+    @test stim.next_index == [30]
+    @test delivered(stim, model) == 4                        # 309.0, 319.3, 329.6, 339.9 ms
+    for (index, expected) in ((32, 2), (-1, 0))
+        model = load(); stim = model.stim.stim
+        stim.next_index[1] = index
+        @test delivered(stim, model) == expected
+    end
 end
 
 @testset "Spike lists of models and groups; a list shifted by the user" begin

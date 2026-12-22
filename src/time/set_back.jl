@@ -73,7 +73,8 @@ at time `s - r <= 0` afterwards.
 - Records: spike times, first and last sample times and perturbation windows are shifted and the recording goes on; the data from before the reset lie
   at negative times. The sample at time 0 is not taken twice. If the reset does not fall on a sampling step of a variable, its time axis
   has one irregular interval, with a warning. Use `clear_records!` to start a new recording.
-- `SpikeTimeStimulus`: its spike times are model times, so the list applies again, from its start. The intervals of `PoissonInterval` and the
+- `SpikeTimeStimulus`: its spike times are model times, so the list applies again, from its start. To
+  skip spikes set `next_index` after `reset_time!(model)`; see [`SpikeTimeStimulus`](@ref) for `reset_time!(T)`. The intervals of `PoissonInterval` and the
   time given to a `PoissonVariable` are model times too and have no stored state.
 - Periodic rules (normalisation, `AggregateScaling`, turnover, sampling of records) follow the step counter, which restarts at 0: the next event comes one
   full period after the reset.
@@ -89,10 +90,7 @@ function reset_time!(model::NamedTuple)
 
     # a change of the clock that a component has not seen yet comes first
     before = ClockReading(T)
-    for c in components
-        follow_clock!(c, before, before.time)
-        _follow_records!(c, before, before.time)
-    end
+    _follow_all!(components, before)
 
     reset_time!(T)
     before.time == 0 && return nothing
@@ -104,13 +102,22 @@ function reset_time!(model::NamedTuple)
     return nothing
 end
 
+# bring the components in step with the clock `now`
+function _follow_all!(components, now::ClockReading)
+    for c in components
+        follow_clock!(c, now, now.time)
+        _follow_records!(c, now, now.time)
+    end
+    return nothing
+end
+
 # populations, connections and stimuli of a model; groups are replaced by their elements
 function _model_components(model::NamedTuple)
     components = AbstractComponent[]
     for field in (:pop, :syn, :stim)
         haskey(model, field) || continue
         for c in getfield(model, field)
-            c isa AbstractGroup ? append!(components, c.elements) : push!(components, c)
+            c isa AbstractGroup ? append!(components, c.elements) : (c isa AbstractComponent && push!(components, c))
         end
     end
     return components
