@@ -231,24 +231,6 @@ end
 
 # ---- refused --------------------------------------------------------------------------------------------------------------------
 
-@testset "monitors that are refused" begin
-    message(monitors!) = try
-        net = recorded_network(monitors!)
-        partition(net.P, net.C, net.S, 2; dt = PDT)
-        "no error"
-    catch e
-        e isa ArgumentError ? e.msg : rethrow()
-    end
-    @test occursin("subset", message((E, I) -> monitor!(E, [(:v, [1, 2])])))
-    counters = message((E, I) -> monitor!(I, [:tabs]))
-    @test occursin("dense array", counters) && occursin("tabs of the population I", counters)
-
-    # one value per dendrite, not per neuron
-    T = Tripod(; N = 64, name = "T")
-    monitor!(T, [:ic])
-    @test_throws "no value per neuron" partition(network([T])..., 2; dt = PDT)
-end
-
 @testset "monitors changed after the partition" begin
     refused = "monitors of the population E have changed"
     # `before!` sets the monitors at the call of `partition`, `after!` changes them
@@ -274,4 +256,9 @@ end
     test_refused(both!, E -> E.records[:indices][:fire] = [1, 2])
     test_refused(both!, E -> (PSM.clear_monitor!(E); monitor!(E, [:v, (:fire, [1, 2])])))
     test_refused(both!, E -> (PSM.clear_monitor!(E); monitor!(E, [(:v, [1, 2]), :fire])))
+    # another subset, or all the neurons; the list of the monitor is changed in place
+    subset!(E) = monitor!(E, [(:v, [1, 2]), (:fire, [3, 200])])
+    test_refused(subset!, E -> E.records[:indices][:v] = [1, 3])
+    test_refused(subset!, E -> E.records[:indices][:fire][1] = 4)
+    test_refused(subset!, E -> (PSM.clear_monitor!(E); both!(E)))
 end

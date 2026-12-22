@@ -2,8 +2,8 @@
 Test networks, serial and partitioned runs, and the exact comparison of the two. Included by every file of `test/partition/`.
 
 Inputs    seeds, sizes and rules of the test networks.
-Outputs   `ei_network`, `tripod_network` (networks), `run_serial!`, `run_partitions!` (runs), `differences` (names of the quantities that
-          differ between two runs), `test_exact` (the tests that a partitioned run equals the serial one), `OWNERS` (assignments of neurons).
+Outputs   `ei_network`, `tripod_network`, `source_network`, `relay_network`, `rate_network` (networks), `run_serial!`,
+          `run_partitions!` (runs), `differences` (names of the quantities that differ between two runs), `test_exact` (the tests that a partitioned run equals the serial one), `OWNERS` (assignments of neurons).
 =#
 using Test, Random, Statistics
 using SNNModels
@@ -75,6 +75,66 @@ function tripod_network(; kwargs...)
     return net
 end
 
+# Random spike sources of both regimes: below 3 % per step the numbers are drawn per spike (sparse), above per neuron (dense).
+const SOURCES = (;
+    sparse = N -> PoissonPopulation(; N, name = "sparse", param = PoissonParameter(30Hz)),
+    dense = N -> PoissonPopulation(; N, name = "dense", param = PoissonParameter(500Hz)),
+    sparse_rates = N -> PoissonPopulation(; N, name = "sparse_rates", param = PoissonParameter(Float32.(range(0Hz, 60Hz; length = N)))),
+    dense_rates = N -> PoissonPopulation(; N, name = "dense_rates", param = PoissonParameter(Float32.(range(1Hz, 400Hz; length = N)))),
+    # the largest probability of the neurons moves around 3 %: the regime changes during the run
+    private_rates = N -> InhomogeneousPoisson(; N, name = "private_rates", param = InhomogeneousPoissonParam(r0 = 200Hz, β = 8.0, τ = 2ms)),
+    common_rate = N -> VariablePoisson(; N, name = "common_rate", param = VariablePoissonParameter(r0 = N * 250Hz, β = 4.0, τ = 5ms)),
+)
+
+# Random populations among populations that draw nothing and random stimuli: `sources[1]` -> E, a turnover rule on E -> E, and E, I between them.
+function source_network(sources...; seed = 1, N = 300, delay = 8, stimuli = (E, I) -> PSM.AbstractStimulus[], meta = EE -> (), μ = 2.0)
+    Random.seed!(seed)
+    E, I = IF(; N, name = "E"), IF(; N = N ÷ 4, name = "I")
+    X = [source(N ÷ 2 + 10k) for (k, source) in enumerate(sources)]
+    dk = delay_keywords(delay)
+    XE = [SpikingSynapse(x, E, :ge; conn = (p = 0.1, μ = μ), LTPParam = STDPGerstner(), name = "$(x.name) E", dk...) for x in X]
+    EE = SpikingSynapse(E, E, :ge; conn = (p = 0.1, μ = 0.5), name = "EE", dk...)
+    EI = SpikingSynapse(E, I, :ge; conn = (p = 0.2, μ = 3.0), name = "EI", dk...)
+    IE = SpikingSynapse(I, E, :gi; conn = (p = 0.2, μ = 2.0), name = "IE", dk...)
+    foreach(p -> monitor!(p, :fire; monitor_rate = 900Hz, monitor_time = 200ms), (X..., E, I))
+    monitor!(E, [:v]; SAMPLE_SIZE...)
+    # the first source comes before E and I, the others after them
+    return network([X[1], E, I, X[2:end]...], [XE..., EE, EI, IE, meta(EE)...], stimuli(E, I))
+end
+
+# Relay population R -> E. Its input: `:layer`, `:private`, `:times` (stimuli that log the neurons they write), `:synapse` or `:mixed`.
+function relay_network(input::Symbol; seed = 1, N = 300, delay = :none)
+    Random.seed!(seed)
+    R, E, X = Identity(; N, name = "R"), IF(; N, name = "E"), PoissonPopulation(; N = 100, name = "X", param = PoissonParameter(40Hz))
+    dk = delay_keywords(delay)
+    C = [SpikingSynapse(R, E, :ge; conn = (p = 0.1, μ = 4.0), name = "RE", dk...)]
+    # a part of the weights is negative: a neuron that receives them only does not fire
+    signed = PSM.sprand(Float32, N, 100, 0.03) .- 0.3f0 .* PSM.sprand(Float32, N, 100, 0.03)
+    synapse() = SpikingSynapse(X, R, :g; conn = signed, name = "XR", dk...)
+    chain() = SpikingSynapse(E, R, :g; conn = (p = 0.02, μ = 1.0), name = "ER", dk...)
+    layer() = Stimulus(PoissonLayer(10Hz, N = 100), R, :g; conn = (p = 0.02, μ = 1.0))
+    private() = PoissonStimulus(R, :g; param = PoissonFixed(rate = 60Hz))
+    times() = Stimulus(SpikeTimeParameter(sort(rand(Float32, 1500) .* 100.0f0), rand(1:N, 1500)), R, :g; conn = (p = 0.01, μ = 1.0), N = N)
+    S = input === :layer ? [layer()] : input === :private ? [private()] : input === :times ? [times(), private()] : input === :mixed ? [layer()] : []
+    input in (:synapse, :mixed) && append!(C, [synapse(), chain()])
+
+    monitor!(R, :fire; monitor_rate = 500Hz, monitor_time = 200ms)
+    monitor!(R, [:g, :h, :spikecount]; SAMPLE_SIZE...)
+    monitor!(E, :fire; RATE_SIZE...)
+    return network([R, E, X], C, S)
+end
+
+# Unconnected rate units with an external current of their own, next to a spiking population.
+function rate_network(; seed = 1, N = 300, VFT = Vector{Float32})
+    Random.seed!(seed)
+    P = [Rate(; N, VFT), SigmoidRate(; N, VFT), WilsonCowan(; N, VFT)]
+    foreach(p -> (p.x .= randn(N); p.I .= 5 .* randn(N); p.g .= randn(N)), P)
+    foreach(p -> monitor!(p, [:x, :r, :g]; SAMPLE_SIZE...), P)
+    E = IF(; N = 100, name = "E")
+    monitor!(E, :fire; RATE_SIZE...)
+    return network([E, P...], [], [PoissonStimulus(E, :ge; param = PoissonFixed(rate = 4kHz, μ = 2.0f0))])
+end
+
 # ---- assignments of the neurons to the partitions ------------------------------------------------------------------------------
 # `kind(N, nparts)` gives the partition of every neuron. Random ones come from a generator of their own: the stream of the model does not move.
 
@@ -104,7 +164,7 @@ assign(net, nparts, kind) = [kind(Int(p.N), nparts) for p in net.P]
 # as many workers as the session has threads for: with one thread the partitions run one after the other on it
 available_workers(nparts) = min(nparts, Threads.nthreads())
 
-function run_serial!(net; chunks = [100.0f0], plastic = false, time = Time())
+function run_serial!(net; chunks = [100.0f0], plastic = false, time = Time{PSM._model_float(net.P)}())
     for duration in chunks
         (plastic ? train! : sim!)(net.P, net.C, net.S; dt = PDT, duration, time)
     end
@@ -173,7 +233,7 @@ end
 function population_differences(net, pm)
     out = String[]
     for (i, p) in enumerate(net.P), f in fieldnames(typeof(p))
-        f in (:id, :name, :records, :spikes, :param, :N, :randcache) && continue
+        f in (:id, :name, :records, :spikes, :param, :N, :randcache, :randcache_β) && continue
         state_differences!(out, "$(p.name).$f", getfield(p, f), [getfield(part.P[i], f) for part in pm.parts], pm.slices[i])
     end
     return out

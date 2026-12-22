@@ -28,6 +28,7 @@ its entries. The roles are:
 | `NeuronCount()` | the number of neurons | the number of its neurons | left as it is |
 | `Scratch()` | a work array without a meaning between two steps | a new one | left as it is |
 | `Rebuilt()` | an object that the constructor makes (identifiers, spike lists, records) | a new one | left as it is |
+| `FedSpikes()` | a `SpikeIndex` that the update fills together with the flags `fire` | the spikes of its neurons | the spikes of all partitions |
 | `Nested()` | a struct with a layout of its own | a struct cut by its layout | by its layout |
 | `Constant()` | the same, for a struct that a run does not change (parameters, coefficients derived from them) | the same | left as it is |
 
@@ -45,6 +46,7 @@ struct Shared <: FieldRole end
 struct NeuronCount <: FieldRole end
 struct Scratch <: FieldRole end
 struct Rebuilt <: FieldRole end
+struct FedSpikes <: FieldRole end
 struct Nested <: FieldRole end
 
 # `layout`: that of the struct, set when the layout of the component is completed (`inference.jl`)
@@ -77,7 +79,8 @@ struct SendsReduction end
     CommonDraws()
 
 Whose random numbers the update of a component draws: none, numbers that each belong to one neuron (postsynaptic neuron for a stimulus), or
-numbers that reach the whole model.
+numbers that reach the whole model. How the partitions share the draws of a stimulus is described in `streams.jl`, those of a population in
+`random_populations.jl`.
 """
 struct NoDraws end
 struct PrivateDraws end
@@ -158,6 +161,19 @@ SNNModels.partition_layout(::GainParameter) =
 ```
 
 The other fields (`τm`) are still inferred. A layout may depend on the value `x`, e.g. on the number of dimensions of one of its arrays.
+
+# A population that draws random numbers
+Declare whose numbers they are. `SNNModels.PrivateDraws()`: every number belongs to one neuron, so that a partition can draw those of its own
+neurons (`streams = :independent`). `SNNModels.CommonDraws()`: a number acts on several neurons, or its distribution depends on the number of
+neurons.
+
+```julia
+SNNModels.partition_layout(::NoisySource) = PartitionLayout(; draws = SNNModels.PrivateDraws())
+```
+
+To make the draws of the serial run, every partition updates a copy of the whole population and keeps the neurons it owns: with
+`streams = :replay` for both kinds of draws, with `:independent` for common draws. A population with such draws cannot receive the input of a
+synapse or of a stimulus in these cases (`ArgumentError`), since a partition has the input of its own neurons only.
 
 # What the update must respect
 The update of a neuron reads the state of this neuron, its input and the common values. Two violations are detected during a run, for the

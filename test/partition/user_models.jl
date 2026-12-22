@@ -3,7 +3,7 @@ Populations and rules of a user, defined outside SNNModels with what the package
 
 Inputs    none.
 Outputs   the module `UserModels`: `Leaky` (needs no declaration), `GainLeaky` (one parameter per neuron), populations that break one of the rules
-          of `partition_layout`, and the trace rule `CountingRule`.
+          of `partition_layout`, `Flicker` (draws random numbers), and the trace rule `CountingRule`.
 =#
 module UserModels
 
@@ -153,6 +153,64 @@ SNNModels.partition_layout(::Counted) = PartitionLayout(; roles = (; state = SNN
 @population_with(Growing, history::XT = Float32[], (p, dt) -> (p.history = copy(p.v)))
 # noise that is not declared
 @population_with(Noisy, σ::XT = 0.1f0, (p, dt) -> (p.v .+= p.σ .* randn(Float32, length(p.v))))
+
+# ---- populations that draw random numbers --------------------------------------------------------------------------------------
+
+# State of `Flicker` in a struct of its own.
+struct FlickerState
+    drive::Vector{Float32}
+    total::Vector{Float32}                    # sum over the neurons: common
+end
+SNNModels.partition_layout(::FlickerState) =
+    PartitionLayout(; roles = (; drive = SNNModels.PerNeuron(), total = SNNModels.Shared()))
+
+# Neurons that fire at random, with every kind of state that a partition has to follow: a struct, a matrix with a column per neuron, two blocks of values in
+# one vector, an array that is replaced at every step, a number, a dictionary. `param.draws` is the kind of draws that the layout declares, `rng` where
+# they come from (`nothing`: the default generator).
+struct FlickerParameter{DT} <: AbstractPopulationParameter
+    draws::DT
+end
+@snn_kw mutable struct Flicker{PT<:FlickerParameter,VFT = Vector{Float32},MFT = Matrix{Float32},VBT = Vector{Bool},CT<:Dict,RT} <: AbstractPopulation
+    id::String = "flicker"
+    name::String = "F"
+    param::PT = FlickerParameter(SNNModels.PrivateDraws())
+    N::Int32 = 100
+    v::VFT = zeros(Float32, N)
+    state::FlickerState = FlickerState(zeros(Float32, N), [0.0f0])
+    columns::MFT = zeros(Float32, 2, N)
+    blocks::VFT = zeros(Float32, 2N)
+    replaced::VFT = zeros(Float32, N)
+    phase::Float32 = 0.0f0
+    counts::CT = Dict(:steps => 0)
+    fire::VBT = zeros(Bool, N)
+    spikes::SpikeIndex = owned_spike_index(N)
+    records::Dict = Dict()
+    rng::RT = nothing
+end
+SNNModels.partition_layout(p::Flicker) = PartitionLayout(; draws = p.param.draws, roles = (;
+    state = SNNModels.Nested(), columns = SNNModels.PerNeuronColumn(), blocks = SNNModels.PerNeuronSlots(),
+    replaced = SNNModels.PerNeuron()))
+
+function integrate!(p::Flicker, param::FlickerParameter, dt::Float32)
+    (; N, v, state, columns, blocks, fire) = p
+    rng = p.rng === nothing ? SNNModels.Random.default_rng() : p.rng
+    p.phase += dt
+    p.counts[:steps] += 1
+    p.replaced = rand(rng, Float32, N)
+    for i in 1:N
+        state.drive[i] = 0.9f0 * state.drive[i] + randn(rng, Float32)
+        v[i] = 0.5f0 * v[i] + state.drive[i] + p.replaced[i]
+        columns[1, i], columns[2, i] = v[i], -v[i]
+        blocks[i], blocks[N+i] = 2v[i], 3v[i]
+        fire[i] = v[i] > 7.0f0
+    end
+    state.total[1] = sum(v)
+    return nothing
+end
+function synaptic_target(targets::Dict, post::Flicker, sym::Symbol, target)
+    targets[:sym] = sym
+    return getfield(post, sym), post.v
+end
 
 # ---- a plasticity rule ----------------------------------------------------------------------------------------------------------
 

@@ -53,6 +53,20 @@ _slice_field(layout::PartitionLayout, x, cut::Cut, what) = _slice_struct(layout,
 _slice_field(role::Constant, x, cut::Cut, what) = _slice_struct(role.layout, x, cut, what)
 _slice_field(role::FieldRole, x, cut::Cut, what) = _refuse_role(role, x, cut.N, what)
 
+# Spikes of the last step. The regime of the update (`fed`) decides which numbers are drawn at the next step: it is state, as the flags.
+function _slice_field(::FedSpikes, x::SpikeIndex, cut::Cut, what)
+    part = fed_spike_index(length(cut.neurons))
+    part.fed = x.fed
+    x.fed || return part
+    for i in view(x.idx, 1:x.n)
+        i in cut.neurons || continue
+        part.idx[part.n+=1] = _position_in(cut.neurons, i)
+    end
+    return part
+end
+_position_in(neurons::NeuronList, i) = _local_index(neurons, i)
+_position_in(neurons::AbstractVector{Int}, i) = searchsortedfirst(neurons, i)
+
 _slice_field(::PerNeuronRole, x::Union{Number,Nothing}, cut::Cut, what) = x                     # one value for all neurons
 _slice_field(role::PerNeuronRole, x::NamedTuple, cut::Cut, what) =
     NamedTuple{keys(x)}(map(k -> _slice_field(role, x[k], cut, "$what.$k"), keys(x)))
@@ -197,13 +211,32 @@ _gather_field!(layout::PartitionLayout, owner, f, parts, pieces::Pieces) = _gath
 
 # Equal in all partitions. Nothing is written if it has not changed: the value may be shared with another component.
 function _gather_field!(::Union{Shared,PerPre}, owner, f, parts, pieces::Pieces)
-    x, y = getfield(owner, f), first(parts)
+    _restore_field!(owner, f, first(parts))
+    return nothing
+end
+
+# Give the field `f` of `owner` the value `y`, which stays independent of it.
+function _restore_field!(owner, f::Symbol, y)
+    x = getfield(owner, f)
     _same_value(x, y) && return nothing
     if _is_updated_in_place(x, y)
         _restore_state!(x, y)
     elseif ismutable(owner) && !isconst(typeof(owner), f)
         setfield!(owner, f, deepcopy(y))
     end
+    return nothing
+end
+
+# If one partition is in the regime without a list, so is the whole population: its flags `fire` are gathered as those of any other.
+function _gather_field!(::FedSpikes, owner, f, parts, pieces::Pieces)
+    spikes = getfield(owner, f)                          # shared with the connections of the population: changed in place
+    spikes.fed = all(part -> part.fed, parts)
+    spikes.valid, spikes.n = false, 0
+    spikes.fed || return nothing
+
+    fired = sort!(Int32[neurons[k] for (part, neurons) in zip(parts, pieces.neurons) for k in view(part.idx, 1:part.n)])
+    copyto!(spikes.idx, fired)
+    spikes.n = length(fired)
     return nothing
 end
 

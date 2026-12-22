@@ -172,24 +172,27 @@ end
 # `snapshot` is the live field value (scalar / Vector / Matrix / Array{3}). The
 # write column is derived from the `allocated` countdown. Phase is driven off the
 # global step `get_step(T)` to be bit-identical to the legacy `record_step` gate.
-function record_sym_dense!(snapshot, records, meta, key::Symbol, T::Time)
+function record_sym_dense!(snapshot, records, meta, key::Symbol, T::Time, ind::Union{Nothing,Vector{Int}} = nothing)
     period = (meta[:period]::Dict{Symbol,Int})[key]
     (get_step(T) % period) == 0 || return
     allocated = meta[:allocated]::Dict{Symbol,Int}
     if get(allocated, key, 0) == 0
         _grow_dense!(records, meta, key)
     end
-    _write_sample!(records[key], snapshot, allocated, key)
+    _write_sample!(records[key], snapshot, ind, allocated, key)
     return
 end
 
-# Write `snapshot` in the first free column of `buffer`. Function barrier: the types of both are known here only.
-function _write_sample!(buffer::AbstractArray{<:Any,nd}, snapshot, allocated::Dict{Symbol,Int}, key::Symbol) where {nd}
+# Write `snapshot`, or its elements `ind`, in the first free column of `buffer`. Function barrier: the types of both are known here only.
+function _write_sample!(buffer::AbstractArray{<:Any,nd}, snapshot, ind, allocated::Dict{Symbol,Int}, key::Symbol) where {nd}
     column = size(buffer, nd) - allocated[key] + 1
-    view(buffer, ntuple(_ -> Colon(), Val(nd - 1))..., column) .= snapshot
+    view(buffer, ntuple(_ -> Colon(), Val(nd - 1))..., column) .= _listed(snapshot, ind)
     allocated[key] -= 1
     return nothing
 end
+
+_listed(snapshot, ::Nothing) = snapshot
+_listed(snapshot, ind::Vector{Int}) = view(snapshot, ind)
 
 # Overflow: double the time capacity, copy written slices, keep remaining count.
 function _grow_dense!(records, meta, key::Symbol)
@@ -672,11 +675,12 @@ function _record_keys!(obj, records, meta, T::Time)
             # typed dictionaries: `obj` may be immutable, and a dynamic call would copy it at every sample
             snapshot = get_model_field(obj, key, meta[:var_map]::Dict{Symbol,Tuple{Symbol,Symbol}}, T)
             ind = get(records[:indices]::Dict{Symbol,Vector{Int}}, key, nothing)
-            if ind !== nothing && !isempty(ind)
+            if ind !== nothing && isempty(ind)
+                ind = nothing                            # an empty list records all the neurons
+            elseif ind !== nothing
                 snapshot isa AbstractArray || throw(ArgumentError("Indexed recording for $key requires an array-like field, got $(typeof(snapshot))"))
-                snapshot = view(snapshot, ind)
             end
-            record_sym_dense!(snapshot, records, meta, key, T)
+            record_sym_dense!(snapshot, records, meta, key, T, ind)
         else
             record_sym!(
                 get_model_field(obj, key, meta[:var_map], T),

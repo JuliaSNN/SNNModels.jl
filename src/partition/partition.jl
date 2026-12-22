@@ -22,7 +22,8 @@ Two exchange modes (keyword `exchange`):
 
 Random numbers: every partition holds a copy of the stream of the model. By default (keyword `streams = :replay`) it consumes all the
 draws of the serial step in the serial order, so the copies stay equal and the results do not depend on the number of partitions. With
-`streams = :independent` the noise that is private to a neuron is drawn by its partition only, from another stream (`streams.jl`).
+`streams = :independent` the noise that is private to a neuron is drawn by its partition only, from another stream (`streams.jl`). The same holds
+for the populations that draw random numbers (`random_populations.jl`).
 =#
 
 include("barrier.jl")               # spin barrier between the workers, thread pinning
@@ -44,6 +45,8 @@ include("slicing_stimuli.jl")       # slices of the stimuli
 include("private_stimuli.jl")       # stimuli with private noise per neuron
 include("turnover.jl")              # structural turnover of the whole synapse
 include("fire_log.jl")              # spikes of a slice for the `:fire` record
+include("monitors.jl")              # which partition records what
+include("random_populations.jl")    # populations that draw random numbers: replicas and private streams
 include("model.jl")                 # `Partition`, `PartitionedModel`
 include("records.jl")               # records of a run: rows of the original buffers, logs of the spikes, `merge_records!`
 include("build.jl")                 # `partition`: checks and construction

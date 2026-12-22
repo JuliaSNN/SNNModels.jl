@@ -26,6 +26,15 @@ function _check_connection(c::Turnover)
         "supported by the partition runner"))
     return _check_unmonitored(c)
 end
+
+# Connections of the library that cannot be split.
+_check_connection(c::Union{RateSynapse,RateSpikeSynapse,FLSynapse,FLSparseSynapse,PINningSynapse,PINningSparseSynapse}) = throw(ArgumentError(
+    "partition: connection $(c.name) of type $(nameof(typeof(c))) reads the rates of all its presynaptic neurons in every step (an exchange of " *
+    "continuous values): not supported by the partition runner, which exchanges spikes"))
+_check_connection(c::SpikeRateSynapse) = throw(ArgumentError(
+    "partition: connection $(c.name) of type SpikeRateSynapse is not supported by the partition runner: of the connections that transmit spikes " *
+    "it splits SpikingSynapse only"))
+
 _check_connection(c) = throw(ArgumentError(
     "partition: connection type $(nameof(typeof(c))) is not supported by the partition runner " *
     "(supported: SpikingSynapse, SynapseNormalization, AggregateScaling, RandomTurnover)"))

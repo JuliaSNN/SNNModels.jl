@@ -12,15 +12,19 @@ one declaration.
 
 # Reason, or `nothing` for a population that is described by its layout.
 _refusal(::AbstractPopulation) = nothing
-_refusal(::Union{Rate,SigmoidRate,WilsonCowan,Identity,PoissonPopulation,VariablePoisson,InhomogeneousPoisson}) =
-    "is not supported by the partition runner"
-_refusal(::HetRec) = "is not supported: its somas read the dendrites of other neurons and its spikes are drawn at random"
+_refusal(::HetRec) = "is not supported: its somas read the dendrites of other neurons (an exchange of continuous values between the partitions)"
+
+# ---- groups of fields -----------------------------------------------------------------------------------------------------------
+
+# Roles of a population of the library: the fields that all of them have, and those in `groups`.
+_population(groups...; sends, draws) = PartitionLayout(; sends, draws, roles = _roles(
+    Rebuilt() => (:id, :records), Shared() => (:name,), NeuronCount() => (:N,), Constant() => (:param,), groups...))
+
+# Integrate-and-fire and conductance-based neurons: they draw no random number, and their spike list is derived from `fire`.
+_library_population(groups...) =
+    _population(Rebuilt() => (:spikes,), PerNeuron() => (:fire,), groups...; sends = SendsSpikes(), draws = NoDraws())
 
 # ---- point neurons --------------------------------------------------------------------------------------------------------------
-
-# Roles of a population of the library, which draws no random number: the fields that all of them have, and those in `groups`.
-_library_population(groups...) = PartitionLayout(; draws = NoDraws(), sends = SendsSpikes(), roles = _roles(
-    Rebuilt() => (:id, :spikes, :records), Shared() => (:name,), NeuronCount() => (:N,), Constant() => (:param,), PerNeuron() => (:fire,), groups...))
 
 # synaptic model of a point neuron; the input buffers are vectors, or rows of a matrix with one column per neuron
 const _POINT_SYNAPSES = (Constant() => (:synapse,), Nested() => (:synvars,), PerNeuronColumn() => (:receptors,))
@@ -59,10 +63,44 @@ partition_layout(::Multipod{D}) where {D} = _library_population(_SOMA_AND_WORK..
     Shared() => (:scheme,), PerNeuron() => (:I, :I_d), Constant() => _dend_fieldnames(:d, D), PerNeuron() => _dend_fieldnames(:v_d, D),
     Nested() => _dend_fieldnames(:synvars_d, D), PerNeuronColumn() => _dend_fieldnames(:receptors_d, D))
 
+# ---- rate units ----------------------------------------------------------------------------------------------------------------
+# They have no spikes. A connection from them would read `r` of the whole population in every step.
+
+partition_layout(::Union{Rate,SigmoidRate,WilsonCowan}) =
+    _population(PerNeuron() => (:x, :r, :g, :I); sends = SendsValues(:r), draws = NoDraws())
+
+# ---- relay ---------------------------------------------------------------------------------------------------------------------
+# `spikes`, `inbox` and the counters of the writers belong to the sparse update (`Identity`). The synapses and stimuli of the slice count
+# themselves when they are built; the first step is dense (`_rebuilt_state`).
+
+partition_layout(::Identity) = _population(
+    Rebuilt() => (:spikes, :inbox, :nwriters, :ndrivers, :tracked), PerNeuron() => (:g, :spikecount, :h, :fire);
+    sends = SendsSpikes(), draws = NoDraws())
+
+# ---- random spike sources -----------------------------------------------------------------------------------------------------
+# The uniform numbers of a step (`randcache`, `randcache_β`) are drawn again before they are used.
+
+_spike_source(groups...; draws) = _population(FedSpikes() => (:spikes,), PerNeuron() => (:fire,), groups...; sends = SendsSpikes(), draws)
+
+# A parameter type of a user has an update of its own, whose draws are not known here: it must declare them.
+partition_layout(p::PoissonPopulation) = _spike_source(Scratch() => (:randcache,);
+    draws = p.param isa Union{PoissonHomoParameter,PoissonHetParameter} ? PrivateDraws() : nothing)
+partition_layout(::InhomogeneousPoisson) =
+    _spike_source(Rebuilt() => (:targets,), Scratch() => (:randcache_β,), PerNeuron() => (:r, :noise, :pspike); draws = PrivateDraws())
+
+# One rate, moved by one noise, is common to all the neurons, and each fires with the probability `rate / N` of the whole population.
+partition_layout(::VariablePoisson) =
+    _spike_source(Scratch() => (:randcache,), Shared() => (:noise, :r, :Erate); draws = CommonDraws())
+
 # ---- parameters -----------------------------------------------------------------------------------------------------------------
 
 partition_layout(x::Union{IFParameter,AdExParameter,ExtendedIFParameter,HHParameter,IZParameter,MorrisLecarParameter,PostSpike}) =
     PartitionLayout(; roles = _all_fields(x, PerNeuron()))
+
+# a rate per neuron, or one rate; the rate units and the relay have parameters without fields
+partition_layout(::PoissonHetParameter) = PartitionLayout(; roles = (; rate = PerNeuron()))
+partition_layout(x::Union{PoissonHomoParameter,VariablePoissonParameter,InhomogeneousPoissonParam,SigmoidRateParameter}) =
+    PartitionLayout(; roles = _all_fields(x, Shared()))
 
 # one entry per dendrite, never per neuron
 partition_layout(x::DendNeuronParameter) = PartitionLayout(; roles = _all_fields(x, Shared()))

@@ -141,6 +141,20 @@ end
     @test occursin("needs the field `spikes`", message_of(() -> split_population(E)))
 end
 
+@testset "the spike list of a population" begin
+    # derived from `fire` in every step, or filled by the update: then it is state
+    role(p) = PSM._complete_layout(p).roles.spikes
+    @test role(UserModels.Tabled(; N = 64)) === PSM.Rebuilt()
+    p = UserModels.Tabled(; N = 64, spikes = PSM.fed_spike_index(64))
+    @test role(p) === PSM.FedSpikes()
+    foreach(i -> PSM._pop_fire!(p.fire, p.spikes, i), (3, 40, 41, 64))
+    pm = split_population(p)
+    @test [(s = part.P[1].spikes; s.idx[1:s.n]) for part in pm.parts] == [[3], [8, 9, 32]]
+    PSM._pop_clear!(p.fire, p.spikes)
+    gather!(pm)
+    @test p.spikes.idx[1:p.spikes.n] == [3, 40, 41, 64] == findall(p.fire)
+end
+
 @testset "a coincidence that is not refused" begin
     # the table has 4 entries for every number of neurons: the probe proves it, also for 4 neurons
     pm = split_population(UserModels.Tabled(; N = 4))
@@ -171,12 +185,23 @@ end
 PSM.partition_layout(::WrongRole) = PartitionLayout(; roles = (; gains = PSM.PerNeuron()))
 struct NoisyParameter <: PSM.AbstractPopulationParameter end
 PSM.partition_layout(::NoisyParameter) = PartitionLayout(; draws = PSM.PrivateDraws())
+PSM.integrate!(p::Leaky, ::NoisyParameter, dt::Float32) = (p.v .+= dt .* randn(Float32, p.N); nothing)
 
 @testset "declarations that cannot hold" begin
     refused(param) = message_of(() -> split_population(Leaky(; N = 64, name = "E", param)))
     @test occursin("population E.param: the layout of Misspelled declares gains, which is not a field", refused(Misspelled(1.0f0)))
     @test occursin("population E.param.gains is declared PerNeuron, which does not fit an array of size (7,)", refused(WrongRole(zeros(7))))
-    @test occursin("population E (Leaky) draws random numbers: not supported", refused(NoisyParameter()))
+end
+
+@testset "draws declared by the parameter of a population" begin
+    p = Leaky(; N = 64, name = "E", param = NoisyParameter())
+    @test PSM._complete_layout(p).draws === PSM.PrivateDraws()
+    A, B = network([p]), network([deepcopy(p)])
+    Random.seed!(2)
+    run_serial!(A; chunks = [1.0f0])
+    Random.seed!(2)
+    pm = run_partitions!(B, 2; chunks = [1.0f0])
+    @test A.P[1].v == reduce(vcat, [part.P[1].v for part in pm.parts])
 end
 
 @testset "random numbers of a population: a generator in a field" begin
@@ -226,7 +251,8 @@ undeclared(role, name) = String[]
                 AlphaCurrentSynapse(τ = ones(20, 2)), DoubleAlphaCurrentSynapse((τ_fast = [2.0], τ_slow = [9.0], amp_slow = [0.1])))
     populations = [[model(; N = 20, synapse) for model in (IF, AdEx) for synapse in synapses]..., GLIF(; N = 20), ExtendedIF(; N = 20),
                    GLIF(; N = 20, param = GLIFParameter(; C = fill(60.0, 20))), HH(; N = 20), IZ(; N = 20), MorrisLecar(; N = 20),
-                   Tripod(; N = 20), BallAndStick(; N = 20), Multipod(; N = 20)]
+                   Tripod(; N = 20), BallAndStick(; N = 20), Multipod(; N = 20), Rate(; N = 20), SigmoidRate(; N = 20), WilsonCowan(; N = 20),
+                   Identity(; N = 20), [source(20) for source in SOURCES]...]
     for p in populations
         @test undeclared(PSM._complete_layout(p), nameof(typeof(p))) == String[]
     end

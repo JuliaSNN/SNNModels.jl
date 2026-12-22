@@ -33,16 +33,22 @@ function _run_stimuli!(part::Partition, dtr)
 end
 
 function _step_populations!(part::Partition, dtr, T, plastic::Bool)
-    isempty(part.unchecked_draws) || return _step_and_check_draws!(part, dtr, T, plastic)
+    isempty(part.random) && isempty(part.unchecked_draws) || return _step_drawing_populations!(part, dtr, T, plastic)
     for (p, param) in zip(part.P, part.params)
         _step_population!(p, param, dtr, T, plastic)
     end
     return nothing
 end
 
-# The same, with a comparison of the random stream around the populations that do not say whether they draw.
-function _step_and_check_draws!(part::Partition, dtr, T, plastic::Bool)
+# The same, in a model with populations that draw random numbers (`random_populations.jl`), or that do not say whether they do: for these the random
+# stream is compared before and after the update.
+function _step_drawing_populations!(part::Partition, dtr, T, plastic::Bool)
     for (i, p) in enumerate(part.P)
+        update = isempty(part.random) ? nothing : part.random[i]
+        if update !== nothing
+            _step_random_population!(update, p, part.params[i], part.rng, dtr, T, plastic)
+            continue
+        end
         checked = i in part.unchecked_draws
         checked && copy!(part.stream, Random.default_rng())
         _step_population!(p, part.params[i], dtr, T, plastic)
@@ -262,6 +268,7 @@ end
 function _seed_streams!(part::Partition, seed::Int)
     Random.seed!(part.rng, seed)
     _seed_private_streams!(part.noise, part.rng, part.id)
+    _seed_private_streams!(part.population_noise, part.rng, part.id, _population_seed)
     return nothing
 end
 

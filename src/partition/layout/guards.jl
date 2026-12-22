@@ -37,4 +37,4 @@ _same_stream(before::Random.Xoshiro) = before == Random.default_rng()
 _refuse_draws(p::AbstractPopulation) = error(
     "partition: the update of the $(_describe(p)) ($(nameof(typeof(p)))) draws random numbers, but its layout does not say so: declare it with " *
     "`SNNModels.partition_layout(::$(nameof(typeof(p)))) = PartitionLayout(; draws = SNNModels.PrivateDraws())` (each number belongs to one " *
-    "neuron) or `SNNModels.CommonDraws()`")
+    "neuron) or `SNNModels.CommonDraws()`, or do so for the type of its parameter")

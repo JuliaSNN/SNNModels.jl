@@ -22,15 +22,17 @@ _drawn_positions(neurons, r::NeuronList, ::Random.Xoshiro) = findall(i -> i in r
     LocalPoissonStimulus
 
 Form of a [`PoissonStimulus`](@ref) in a partition. One count is drawn from `rng` per entry of `local_index`: the index, in the slice, of
-a target neuron, or 0 if that neuron is in another partition. `g` is the target variable of the slice.
+a target neuron, or 0 if that neuron is in another partition. `g` is the target variable of the slice, `inbox` the log of the neurons written
+(`attach_driver!`), or `nothing`.
 """
-struct LocalPoissonStimulus{VFT<:AbstractVector,RT<:Random.AbstractRNG} <: AbstractStimulus
+struct LocalPoissonStimulus{VFT<:AbstractVector,RT<:Random.AbstractRNG,TLT<:Union{Nothing,TouchList}} <: AbstractStimulus
     id::String
     name::String
     param::PoissonStimulusParameter      # abstract: the loop passes it to `stimulate!` as it is, without a copy per step
     local_index::Vector{Int}
     g::VFT
     rng::RT
+    inbox::TLT
     targets::Dict
     records::Dict
 end
@@ -39,7 +41,8 @@ function _slice_stimulus(s::PoissonStimulus, param, pop, post, r::NeuronList, rn
     targets = Dict{Symbol,Any}(:pre => :PoissonStim, :post => post.id)
     g, _ = synaptic_target(targets, post, _target_symbols(post, s.targets[:sym])...)
     local_index = Int[i in r ? _local_index(r, i) : 0 for i in s.neurons[_drawn_positions(s.neurons, r, rng)]]
-    return LocalPoissonStimulus(randstring(12), s.name, param, local_index, g, rng, targets, Dict())
+    inbox = _logs_writes(param) ? attach_driver!(post) : nothing
+    return LocalPoissonStimulus(randstring(12), s.name, param, local_index, g, rng, inbox, targets, Dict())
 end
 
 function stimulate!(p::LocalPoissonStimulus, param::PoissonStimulusParameter, time::Time, dt::AbstractFloat)
@@ -48,11 +51,13 @@ function stimulate!(p::LocalPoissonStimulus, param::PoissonStimulusParameter, ti
     λ = _poisson_mean(param, time, dt)
     λ > 0 || return nothing
 
-    (; local_index, g, rng) = p
+    (; local_index, g, rng, inbox) = p
     μ = param.μ
     _draw_poisson_counts!(length(local_index), λ, rng) do k, count
         @inbounds i = local_index[k]
-        i > 0 && @inbounds g[i] += μ * eltype(g)(count)
+        i > 0 || return nothing                          # a neuron of another partition
+        @inbounds g[i] += μ * eltype(g)(count)
+        _touch!(inbox, i)
     end
     return nothing
 end

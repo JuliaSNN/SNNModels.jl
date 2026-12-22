@@ -62,6 +62,37 @@ end
     end
 end
 
+@testset "bytes per step of the $name population" for (name, source) in pairs(SOURCES)
+    for streams in (:replay, :independent), owners in (nothing, random_owners)
+        @test partitioned_bytes(source_network(source), true; streams, owners) == 0
+    end
+end
+
+@testset "bytes per step of a relay driven by $input" for input in (:layer, :private, :synapse)
+    for owners in (nothing, random_owners)
+        @test partitioned_bytes(relay_network(input), false; owners) == 0
+    end
+end
+
+@testset "bytes per step of rate units" begin
+    for owners in (nothing, random_owners)
+        @test partitioned_bytes(rate_network(), false; owners) == 0
+    end
+end
+
+@testset "bytes per step of the monitors of a subset" begin
+    function recorded(subset)
+        net = ei_network(; monitors = Symbol[])
+        PSM.clear_monitor!(net.P[1])
+        monitor!(net.P[1], [(:v, subset), (:fire, subset)]; sr = 10kHz, monitor_time = 400ms, monitor_rate = 900Hz)
+        return net
+    end
+    for subset in (collect(5:7:300), [200, 3, 200, 150, 4]), owners in (nothing, random_owners)
+        @test serial_bytes(recorded(subset), false) == 0
+        @test partitioned_bytes(recorded(subset), false; owners) == 0
+    end
+end
+
 @testset "bytes per step with an exchange period" begin
     for owners in (nothing, random_owners)
         @test partitioned_bytes(ei_network(; delay = 8, stimuli = random_input), false; exchange = :block, owners) == 0

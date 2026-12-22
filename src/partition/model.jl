@@ -8,13 +8,14 @@ Outputs   `Partition`, `PartitionedModel`.
 """
     Partition
 
-Model of one partition: the slices of the populations `P`, the synapses that end on them `C`, their stimuli `S`, one proxy per source
-population, a private clock and a private copy `rng` of the random stream of the model. `noise` are the streams of the stimuli with private
-noise (position in `S` => stream) with `streams = :independent`; it is empty with `:replay`. `firelogs` are the logs of the recorded spikes
-(position in `P` => log). `unchecked_draws` are the positions in `P` of the populations that are taken to draw no random number without a
-declaration: the stream is compared before (`stream`) and after their update. `merging` are the work arrays of the merge of
-the spikes. `params` are the parameters of `P`, read once per run
-(`_read_parameters!`). The only partition of a model that is not split holds the original objects and has no proxies nor logs.
+Model of one partition: the slices of the populations `P`, the synapses that end on them `C`, their stimuli `S`, one proxy per source population, a
+private clock and a private copy `rng` of the random stream of the model. `noise` are the streams of the stimuli with private noise (position in `S`
+=> stream) with `streams = :independent`, `population_noise` those of the populations (position in `P` => stream); they are empty with `:replay`.
+`random` tells how the numbers of every population are drawn (`_random_updates`), and is empty if none draws any. `firelogs` are the logs of the
+recorded spikes (position in `P` => log). `unchecked_draws` are the positions in `P` of the populations that are taken to draw no random number
+without a declaration: the stream is compared before (`stream`) and after their update. `merging` are the work arrays of the merge of the spikes.
+`params` are the parameters of `P`, read once per run (`_read_parameters!`). The only partition of a model that is not split holds the original
+objects and has no proxies nor logs.
 """
 mutable struct Partition{FT<:AbstractFloat}
     id::Int
@@ -25,19 +26,28 @@ mutable struct Partition{FT<:AbstractFloat}
     time::Time{FT}
     rng::Random.Xoshiro          # copy of the random stream of the model; equal in all partitions after every step
     noise::Vector{Pair{Int,Random.Xoshiro}}
+    population_noise::Vector{Pair{Int,Random.Xoshiro}}
+    random::Vector{RandomUpdate}
     firelogs::Vector{Pair{Int,FireLog}}
     unchecked_draws::Vector{Int}
     stream::Random.Xoshiro
     merging::MergeBuffer
     params::Vector{Any}
 end
-Partition{FT}(id, P, C, S, proxies, time, rng, noise, firelogs, unchecked_draws, merging) where {FT} =
-    Partition{FT}(id, P, C, S, proxies, time, rng, noise, firelogs, unchecked_draws, copy(rng), merging, Any[getfield(p, :param) for p in P])
+function Partition{FT}(id, P, C, S, proxies, time, rng; noise = [], random = RandomUpdate[], firelogs = [], unchecked_draws = Int[],
+                       merging = MergeBuffer(0, 0)) where {FT}
+    population_noise = Pair{Int,Random.Xoshiro}[i => stream for (i, stream) in enumerate(random) if stream isa Random.Xoshiro]
+    return Partition{FT}(id, P, C, S, proxies, time, rng, noise, population_noise, random, firelogs, unchecked_draws, copy(rng), merging,
+                         Any[getfield(p, :param) for p in P])
+end
 
 # An immutable parameter stored inside a population would be copied to the heap each time it is read from a population of unknown type.
 function _read_parameters!(part::Partition)
     for (i, p) in enumerate(part.P)
         part.params[i] = getfield(p, :param)
+    end
+    for update in part.random
+        update isa Replica && (update.param = getfield(update.population, :param))
     end
     return nothing
 end
@@ -45,13 +55,13 @@ end
 """
     PartitionedModel
 
-Result of [`partition`](@ref). `parts` are the partitions, `pops`, `conns` and `stims` the original objects (`stims` without the empty
-stimuli), `slices[i][p]` the neurons of population `i` in partition `p` (an ascending list: a range, or `ScatteredNeurons`). `sources` are the indices of
-the populations that send spikes, `outboxes[k][p]` the spikes of the `k`-th source emitted by partition `p`, and `in_order[k]` tells whether its
+Result of [`partition`](@ref). `parts` are the partitions, `pops`, `conns` and `stims` the original objects (`stims` without the empty stimuli),
+`slices[i][p]` the neurons of population `i` in partition `p` (an ascending list: a range, or `ScatteredNeurons`). `sources` are the indices of the
+populations that send spikes, `outboxes[k][p]` the spikes of the `k`-th source emitted by partition `p`, and `in_order[k]` tells whether its
 partitions follow one another in the population, so that their spikes need no merge. `turnovers` are the structural rules, which act on whole
-synapses. `layouts` and `conn_layouts` are the completed layouts of the populations and of the connections (`partition_layout`), empty if the model is
-not split. `D` is the exchange period in steps, `nblocks` the number of periods completed, `time` the clock of the original model, `streams` the
-kind of random streams.
+synapses. `monitors[i]` are the recorded variables of population `i`, `monitor_settings[i]` the monitors from which they come. `layouts` and
+`conn_layouts` are the completed layouts of the populations and of the connections (`partition_layout`), empty if the model is not split. `D` is the
+exchange period in steps, `nblocks` the number of periods completed, `time` the clock of the original model, `streams` the kind of random streams.
 """
 mutable struct PartitionedModel{FT<:AbstractFloat}
     const nparts::Int
@@ -68,6 +78,8 @@ mutable struct PartitionedModel{FT<:AbstractFloat}
     const outboxes::Vector{Vector{Outbox}}
     const in_order::Vector{Bool}
     const turnovers::Vector{WholeTurnover}
+    const monitors::Vector{Vector{MonitoredVariable}}
+    const monitor_settings::Vector{Dict{Symbol,Vector{Int}}}
     const layouts::Vector{PartitionLayout}
     const conn_layouts::Vector{PartitionLayout}
     const time::Time{FT}

@@ -97,7 +97,8 @@ end
 
 # Fields with the same meaning in every population.
 _conventional_role(owner, field, value) = nothing
-_conventional_role(owner, field, ::SpikeIndex) = Rebuilt()
+# the list of an integrate-and-fire population is derived from `fire` in every step; any other one is filled by its owner
+_conventional_role(owner, field, list::SpikeIndex) = list.owned ? Rebuilt() : FedSpikes()
 _conventional_role(::AbstractPopulation, ::Val{:N}, value) = NeuronCount()
 _conventional_role(::AbstractPopulation, ::Val{:name}, value) = Shared()
 _conventional_role(::AbstractPopulation, ::Union{Val{:id},Val{:records},Val{:targets}}, value) = Rebuilt()
@@ -185,8 +186,7 @@ function _complete_layout(p::AbstractPopulation)
     declared = partition_layout(p)
     probes, probed = _is_declared(p, declared) ? (Any[], Probed(p.N)) : _probe(p)
     layout = _complete_layout(p, probes, probed, _describe(p), declared)
-    _check_draws(p, layout)
-    return PartitionLayout(layout.roles, _what_is_sent(p, layout), layout.draws, layout.inferred)
+    return PartitionLayout(layout.roles, _what_is_sent(p, layout), _what_is_drawn(p, layout), layout.inferred)
 end
 
 # Whether every field has a declared role, also in the structs that hold a part of the state: no probe is needed.
@@ -223,18 +223,21 @@ function _what_is_sent(p, layout::PartitionLayout)
     return hasfield(typeof(p), :fire) && hasfield(typeof(p), :spikes) ? SendsSpikes() : nothing
 end
 
-# A stream kept in the population would start from the same state in every partition: neurons of two partitions would get the same numbers.
-function _check_draws(p, layout::PartitionLayout)
-    layout.draws === nothing && _contains(x -> x isa Random.AbstractRNG, p) && throw(ArgumentError(
+# Draws of the update: those of the population and of the structs in it (a parameter type may declare them). One common draw makes them common:
+# the partitions then make all of them.
+function _what_is_drawn(p, layout::PartitionLayout)
+    _any_layout(node -> node.draws isa CommonDraws, layout) && return CommonDraws()
+    _any_layout(node -> node.draws isa PrivateDraws, layout) && return PrivateDraws()
+    layout.draws === nothing && _holds_generator(p) && throw(ArgumentError(
         "partition: $(_describe(p)) ($(nameof(typeof(p)))) holds a random number generator: declare `draws` in its `partition_layout`"))
-    _any_layout(node -> node.draws isa Union{PrivateDraws,CommonDraws}, layout) && throw(ArgumentError(
-        "partition: $(_describe(p)) ($(nameof(typeof(p)))) draws random numbers: not supported by the partition runner"))
-    return nothing
+    return layout.draws
 end
 
+_holds_generator(p) = _contains(x -> x isa Random.AbstractRNG, p)
+
 # Whether the draws of the update are not known: those of the population, or of a struct in it whose type is not declared.
-_draws_unknown(layout::PartitionLayout) =
-    layout.draws === nothing || _any_layout(node -> node !== layout && node.draws === nothing && !isempty(node.inferred), layout)
+_draws_unknown(layout::PartitionLayout) = layout.draws === nothing ||
+    layout.draws isa NoDraws && _any_layout(node -> node !== layout && node.draws === nothing && !isempty(node.inferred), layout)
 
 # Whether `test` holds for a layout or one nested in it.
 _any_layout(test::F, layout::PartitionLayout) where {F} = test(layout) || any(role -> _any_layout(test, role), values(layout.roles))

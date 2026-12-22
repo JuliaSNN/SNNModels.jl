@@ -125,22 +125,35 @@ The stream of the model starts from the stream of the calling task at the call o
 Neither `partition` nor the runs change the stream of the caller; `gather!` sets it to the stream with which the model goes on. Two
 models partitioned one after the other therefore receive the same random numbers, unless the caller seeds or draws in between.
 
-Draws are of two kinds. Private noise belongs to one neuron: `PoissonStimulus`, `CurrentNoise`. All others are common to the neurons:
-the spikes of a `PoissonLayer`, a rate function of `PoissonVariable` that draws, `RandomTurnover`.
+Draws are of two kinds. Private noise belongs to one neuron: `PoissonStimulus`, `CurrentNoise`, and the spikes of `PoissonPopulation` and
+`InhomogeneousPoisson`. All others are common to the neurons: the spikes of a `PoissonLayer`, a rate function of `PoissonVariable` that draws,
+`RandomTurnover`, and `VariablePoisson`, whose neurons follow one random rate.
 
 - `streams = :replay`: every partition holds a copy of the stream and makes all the draws of the serial simulation, using those of its own
   neurons. The results do not depend on `nparts` and equal the serial run. Every partition pays for the noise of the whole network. Use it
-  to check a partitioned model against the serial one.
-- `streams = :independent`: every partition draws the private noise of its own neurons only, from one stream per partition and stimulus,
-  derived from the stream of the model; the cost of the noise is divided among the partitions. Common draws stay on the common stream and
-  are the same in all partitions. The same seed and the same `nparts` give the same results, whatever the number of workers and of chunks.
-  Another `nparts` gives other spikes with the same statistics; `nparts = 1` gives those of the serial run. If the model has private noise,
-  the spikes of its layers and its turnover events also differ from the serial run, since the common stream does not contain the private
-  draws; if it has none, the results equal the serial run as with `:replay`.
+  to check a partitioned model against the serial one. A random population is updated whole in every partition, on a copy of it, at its place in the
+  serial order of the draws; the partition then takes the state of its own neurons.
+- `streams = :independent`: every partition draws the private noise of its own neurons only, from one stream per partition and per stimulus or
+  population, derived from the stream of the model; the cost of the noise is divided among the partitions. Common draws stay on the common stream and
+  are the same in all partitions: a population with common draws is updated whole in every one. The same seed and the same `nparts` give the same
+  results, whatever the number of workers and of chunks. Another `nparts` gives other spikes with the same statistics; `nparts = 1` gives those of
+  the serial run. If the model has private noise, the spikes of its layers and its turnover events also differ from the serial run, since the
+  common stream does not contain the private draws; if it has none, the results equal the serial run as with `:replay`.
+
+# Populations
+All exported populations are supported except `HetRec`, whose somas read the dendrites of other neurons. The rate units (`Rate`, `SigmoidRate`,
+`WilsonCowan`) are split as any other, but the connections that read their rates (`RateSynapse`, `RateSpikeSynapse`, the FORCE connections) and
+`SpikeRateSynapse` are not supported (`ArgumentError`).
+
+# Records
+The monitors of the populations at the call of `partition` record in the original populations what the serial run records, also for a subset of the neurons
+(`monitor!(E, [(:v, [3, 1])])`), for values common to all neurons, and for samples that are not `Float32`. An `ArgumentError` names a monitor that is
+not supported: work arrays without a meaning between two steps, the bookkeeping of an update, the number of neurons, several values per neuron in one
+vector. Monitors of connections and stimuli are not supported. The monitors must not be changed after the call.
 
 # Populations and rules of the user
 A population or a plasticity rule that is not of the library is accepted if the meaning of its fields can be told; otherwise an
-`ArgumentError` names the field to declare, see [`partition_layout`](@ref).
+`ArgumentError` names the field to declare, see [`partition_layout`](@ref). A population that draws random numbers must declare whose they are.
 
 # Parameters of the stimuli
 Every partition has its own copy of the parameters, with the state they may hold (e.g. `PoissonVariable.variables`). The rate function
@@ -180,6 +193,11 @@ function partition(P::AbstractVector, C::AbstractVector, S::AbstractVector, npar
     layouts = PartitionLayout[_population_layout_of(p) for p in pops]
     conn_layouts = PartitionLayout[_complete_layout(c) for c in conns]
 
+    for (p, layout) in zip(pops, layouts)
+        _check_random_population(p, layout, _inputs_of(p, conns, stims), streams)
+    end
+    monitors = [_monitored_variables(p, layout, lists) for (p, layout, lists) in zip(pops, layouts, slices)]
+
     # source populations: those with an outgoing synapse
     index = Dict(p.id => i for (i, p) in enumerate(pops))
     sources = sort!(unique!(Int[index[c.targets[:pre]] for c in conns if _is_transmitting(c)]))
@@ -191,7 +209,7 @@ function partition(P::AbstractVector, C::AbstractVector, S::AbstractVector, npar
     rng = copy(Random.default_rng())
     shift = exchange === :block ? D : 0
     parts, turnovers = try
-        network = (; pops, conns, stims, slices, layouts, conn_layouts, index, sources, in_order, state = _network_state(pops, conns, time),
+        network = (; pops, conns, stims, slices, layouts, conn_layouts, monitors, index, sources, in_order, state = _network_state(pops, conns, time),
                    delays = Dict(c.id => _delay_for_slices(c, dt, shift) for c in conns if _is_transmitting(c)))
         built = [_build_partition(network, p, dt, time, rng, streams) for p in 1:nparts]
         (built, _whole_turnovers(conns, slices, index, dt))
@@ -199,7 +217,7 @@ function partition(P::AbstractVector, C::AbstractVector, S::AbstractVector, npar
         copy!(Random.default_rng(), rng)
     end
     return PartitionedModel(Int(nparts), exchange, streams, D, dt, parts, pops, conns, stims, slices, sources, outboxes, in_order, turnovers,
-                            layouts, conn_layouts, time, 0)
+                            monitors, map(_monitor_settings, pops), layouts, conn_layouts, time, 0)
 end
 
 function partition(model::NamedTuple, nparts::Integer; dt, assignment = nothing, kwargs...)
@@ -211,19 +229,18 @@ end
 function _unsplit_model(P, C, S, dt::FT, exchange::Symbol, streams::Symbol, time) where {FT}
     _check_serial_threading()
     pops, conns, stims = AbstractPopulation[P...], AbstractConnection[C...], AbstractStimulus[S...]
-    whole = Partition{FT}(1, pops, conns, stims, Identity[], time, copy(Random.default_rng()), [], [], Int[],
-                          MergeBuffer(0, 0))
+    whole = Partition{FT}(1, pops, conns, stims, Identity[], time, copy(Random.default_rng()))
     return PartitionedModel(1, exchange, streams, 1, dt, [whole], pops, conns, stims,
                             Vector{NeuronList}[[1:Int(p.N)] for p in pops], Int[], Vector{Outbox}[], Bool[], WholeTurnover[],
-                            PartitionLayout[], PartitionLayout[], time, 0)
+                            Vector{MonitoredVariable}[], Dict{Symbol,Vector{Int}}[], PartitionLayout[], PartitionLayout[], time, 0)
 end
 
 # Partition `p` of `network` (see `partition`: the parts of the model, the slices and what the partitions are cut from).
 function _build_partition(network, p::Int, dt::FT, time, rng, streams::Symbol) where {FT}
-    (; pops, stims, slices, layouts, index, sources, in_order, state) = network
+    (; pops, stims, slices, layouts, monitors, index, sources, in_order, state) = network
 
     P = AbstractPopulation[_slice_population(pop, slices[i][p], layouts[i]) for (i, pop) in enumerate(pops)]
-    logs = [_mirror_monitors!(P[i], pop, layouts[i], slices[i][p]) for (i, pop) in enumerate(pops)]
+    logs = [_mirror_monitors!(P[i], pop, monitors[i], p, slices[i][p]) for (i, pop) in enumerate(pops)]
     firelogs = Pair{Int,FireLog}[i => log for (i, log) in enumerate(logs) if log !== nothing]
     proxies = Identity[_proxy(pops[i]) for i in sources]
     C = _build_connections(network, p, P, proxies)
@@ -239,12 +256,16 @@ function _build_partition(network, p::Int, dt::FT, time, rng, streams::Symbol) w
         push!(S, _slice_stimulus(s, param, pops[i], P[i], slices[i][p], stream))
     end
     _seed_private_streams!(noise, rng, p)
+    random = _random_updates(pops, layouts, [lists[p] for lists in slices], rng, streams)
 
-    clock = Time{FT}(; t = copy(time.t), tt = copy(time.tt), dt)
+    # `time.dt` is not the step of the runs, but the recorder derives the sampling period of some variables from it, in a serial run too
+    clock = Time{FT}(; t = copy(time.t), tt = copy(time.tt), time.dt)
     unchecked_draws = findall(_draws_unknown, layouts)
     merged_sources = [Int(pops[i].N) for (i, ordered) in zip(sources, in_order) if !ordered]
     merging = MergeBuffer(maximum(merged_sources; init = 0), length(slices[1]))
-    return Partition{FT}(p, P, C, S, proxies, clock, copy(rng), noise, firelogs, unchecked_draws, merging)
+    part = Partition{FT}(p, P, C, S, proxies, clock, copy(rng); noise, random, firelogs, unchecked_draws, merging)
+    _seed_private_streams!(part.population_noise, rng, p, _population_seed)
+    return part
 end
 
 # Connections of partition `p`, in the order of the model. The synapses are built first: the metaplasticity objects refer to them.

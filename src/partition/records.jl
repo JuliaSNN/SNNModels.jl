@@ -1,63 +1,18 @@
 #=
 Records of a partitioned run, in the layout of a serial run.
 
-Inputs    the monitors of the original populations; during a run, the state and the spikes of the slices.
-Outputs   the records of the original populations. `_mirror_monitors!` sets the monitors of the slices, `_open_records!` and
-          `_close_records!` surround a run, `merge_records!` moves the spikes.
+Inputs    the recorded variables of the original populations (`monitors.jl`); during a run, the state and the spikes of the slices.
+Outputs   the records of the original populations. `_open_records!` and `_close_records!` surround a run, `merge_records!` moves the spikes.
 
 Dense variables: the buffer of the original population is sized before the loop, and every partition writes the rows of its own neurons
 directly into it: nothing is copied after the run. Two partitions with contiguous slices write to a common cache line only at the bound of their
 slices; with scattered neurons they do in every sample.
+Other variables (numbers that are not `Float32`, lists of rows of a matrix, vectors of vectors): the slices keep their samples during the run, in vectors as the
+serial recorder; the samples are put together after it.
 `:fire`: every partition appends its spikes to a list of its own (`FireLog`); the lists, each sorted by step and neuron, are merged after the run.
 Spikes that wait for a merge belong to the record: they are dropped if the record is cleared.
 The cost of both is proportional to the samples and spikes of the run, not to those recorded before.
 =#
-
-# ---- monitors of the slices -----------------------------------------------------------------------------------------------------
-
-"""
-    _mirror_monitors!(q, p, layout, r) -> FireLog or nothing
-
-Set on the slice `q` = neurons `r` of the population `p` the monitors of the dense variables of `p`; returns the log of its spikes if `p` records
-them. A monitor that cannot be split by neurons is an `ArgumentError`.
-"""
-function _mirror_monitors!(q::AbstractPopulation, p::AbstractPopulation, layout::PartitionLayout, r::NeuronList)
-    haskey(p.records, :data) || return nothing
-    foreach(key -> _check_monitor(p, key, layout), p.records[:data])
-    for key in _dense_keys(p)
-        # variable of a struct field, e.g. `g` of `synvars_d1`: recorded under a composed name, mapped to (field, variable)
-        nested = get(p.records[:meta][:var_map], key, nothing)
-        sr = p.records[:sr][key]
-        nested === nothing ? monitor!(q, [key]; sr) : monitor!(q, [nested[2]], nested[1]; sr)
-    end
-    return :fire in p.records[:data] ? FireLog(r) : nothing
-end
-
-_dense_keys(p) = filter(!=(:fire), p.records[:data])
-
-function _check_monitor(p::AbstractPopulation, key::Symbol, layout::PartitionLayout)
-    refuse(why) = throw(ArgumentError("partition: the monitor of $key of the population $(p.name) is not supported: $why"))
-    meta = p.records[:meta]
-    haskey(p.records[:indices], key) && refuse("it records a subset of the neurons")
-    get(meta[:mode], key, :legacy) === :dense || refuse("its samples are not stored in a dense array of Float32")
-    key === :fire && return hasfield(typeof(p), :spikes) ? nothing : refuse("it needs the field `spikes` (`owned_spike_index(N)`)")
-    _monitored_role(p, key, layout) isa PerNeuronRole && !isempty(meta[:snapshot_size][key]) || refuse("the variable has no value per neuron")
-    return nothing
-end
-
-# Role of the variable recorded as `key`: it tells which dimension of the samples is the neurons.
-function _monitored_role(p::AbstractPopulation, key::Symbol, layout::PartitionLayout)
-    variable = get(p.records[:meta][:var_map], key, nothing)
-    if variable !== nothing
-        struct_field, name = variable
-        role = layout.roles[struct_field]
-        # a role given to a `NamedTuple` holds for its entries
-        inner = role isa Constant ? role.layout : role
-        return inner isa PartitionLayout ? inner.roles[name] : inner
-    end
-    # a quantity that a model derives while it is recorded (`syn_curr_exc`) has one value per neuron
-    return get(layout.roles, key, PerNeuron())
-end
 
 # ---- a run ----------------------------------------------------------------------------------------------------------------------
 
@@ -71,30 +26,20 @@ function _open_records!(pm::PartitionedModel, nsteps::Int, duration)
     foreach(i -> _check_same_monitors(pm, i), eachindex(pm.pops))
     _drop_cleared_spikes!(pm)                            # a cleared record can be told until its buffer is allocated again
     _allocate_records!(pm.pops, (), (), Float32(pm.dt), Float32(duration))
-    for (i, pop) in enumerate(pm.pops)
-        slices = [part.P[i] for part in pm.parts]
-        haskey(pop.records, :data) || continue
-        for key in _dense_keys(pop)
-            _ensure_samples!(pop, key, pm.parts[1].time, nsteps)
-            role = _monitored_role(pop, key, pm.layouts[i])
-            foreach((q, r) -> _open_rows!(q, pop, key, role, r), slices, pm.slices[i])
+    for (i, pop) in enumerate(pm.pops), variable in pm.monitors[i]
+        variable.dense && _ensure_samples!(pop, variable.key, pm.parts[1].time, nsteps)
+        for (part, rows) in zip(pm.parts, variable.rows)
+            rows === nothing || _open_rows!(part.P[i], pop, variable, rows)
         end
     end
     foreach(part -> _reserve_logs!(part, pm, nsteps), pm.parts)
     return nothing
 end
 
-# The slices were given the monitors of population `i` by `partition`: the dense variables in their records, `:fire` as a log. A monitor
-# of a subset of the neurons is always a change, since `partition` refuses it.
+# The slices were given the monitors of population `i` by `partition`.
 function _check_same_monitors(pm::PartitionedModel, i::Int)
-    pop, part = pm.pops[i], first(pm.parts)
-    monitored = get(pop.records, :data, Symbol[])
-    mirrored = copy(get(part.P[i].records, :data, Symbol[]))
-    any(log -> first(log) == i, part.firelogs) && push!(mirrored, :fire)
-
-    unchanged = Set(monitored) == Set(mirrored) && !any(key -> haskey(pop.records[:indices], key), monitored)
-    unchanged || throw(ArgumentError(
-        "run_partitioned!: the monitors of the population $(pop.name) have changed since the call of `partition`"))
+    _monitor_settings(pm.pops[i]) == pm.monitor_settings[i] || throw(ArgumentError(
+        "run_partitioned!: the monitors of the population $(pm.pops[i].name) have changed since the call of `partition`"))
     return nothing
 end
 
@@ -120,18 +65,25 @@ function _ensure_samples!(pop::AbstractPopulation, key::Symbol, T::Time, nsteps:
     return nothing
 end
 
-function _open_rows!(q::AbstractPopulation, pop::AbstractPopulation, key::Symbol, role, r::AbstractVector{Int})
-    q.records[key] = _sample_rows(role, pop.records[key], r)
-    for setting in (:allocated, :period)
-        q.records[:meta][setting][key] = pop.records[:meta][setting][key]
+# Prepare the record of `variable` in the slice `q`, which writes the rows `rows` of every sample.
+function _open_rows!(q::AbstractPopulation, pop::AbstractPopulation, variable::MonitoredVariable, rows)
+    (; key) = variable
+    if variable.dense
+        q.records[key] = _sample_rows(variable.role, pop.records[key], rows)
+        for setting in (:allocated, :period)
+            q.records[:meta][setting][key] = pop.records[:meta][setting][key]
+        end
+    else
+        q.records[:sr][key] = pop.records[:sr][key]
     end
     q.records[:start_time][key] = NaN32                  # first sample of this run
     return nothing
 end
 
-# The neurons `r` in all the samples of a buffer, whose last dimension is the time.
+# The rows `r` in all the samples of a buffer, whose last dimension is the time.
 _sample_rows(::PerNeuron, buffer, r) = view(buffer, r, ntuple(_ -> Colon(), ndims(buffer) - 1)...)
 _sample_rows(::PerNeuronColumn, buffer, r) = view(buffer, ntuple(_ -> Colon(), ndims(buffer) - 2)..., r, :)
+_sample_rows(::Shared, buffer, r) = buffer
 
 # Room for the spikes that the buffers of the original populations expect, shared equally among the partitions.
 function _reserve_logs!(part::Partition, pm::PartitionedModel, nsteps::Int)
@@ -157,20 +109,44 @@ function _record_partition!(part::Partition, T::Time)
     return nothing
 end
 
-# After a run: the samples written by the partitions become part of the records of the original populations. The times of the `:fire` record
+# After a run: the samples taken by the partitions become part of the records of the original populations. The times of the `:fire` record
 # are set here too, whether its spikes are merged now or later.
 function _close_records!(pm::PartitionedModel)
     for (i, log) in first(pm.parts).firelogs             # all the partitions logged the same steps
         _extend_sample_times!(pm.pops[i], :fire, log.start_time, log.end_time)
     end
-    for (pop, q) in zip(pm.pops, first(pm.parts).P)      # all the slices took the same samples
-        haskey(pop.records, :data) || continue
-        for key in _dense_keys(pop)
-            pop.records[:meta][:allocated][key] = q.records[:meta][:allocated][key]
-            _extend_sample_times!(pop, key, q.records[:start_time][key], get(q.records[:end_time], key, NaN32))
-        end
+    for (i, pop) in enumerate(pm.pops), variable in pm.monitors[i]
+        _close_variable!(pop, variable, [part.P[i].records for part in pm.parts])
     end
     return nothing
+end
+
+# `records`: those of the slices. The partitions that record the variable took their samples at the same steps.
+function _close_variable!(pop::AbstractPopulation, variable::MonitoredVariable, records)
+    (; key, rows) = variable
+    recording = findall(!isnothing, rows)
+    one = records[first(recording)]
+    if variable.dense
+        pop.records[:meta][:allocated][key] = one[:meta][:allocated][key]
+    else
+        _append_samples!(pop.records[key], variable, [records[p][key] for p in recording], rows[recording])
+        foreach(p -> empty!(records[p][key]), recording)
+    end
+    _extend_sample_times!(pop, key, one[:start_time][key], get(one[:end_time], key, NaN32))
+    return nothing
+end
+
+# Samples that are not columns of an array: each is put together from its parts, `samples[k][s]` being the rows `rows[k]` of sample `s`.
+function _append_samples!(record::Vector, variable::MonitoredVariable, samples, rows)
+    (; role, count) = variable
+    role isa Shared && return append!(record, only(samples))
+    for s in eachindex(first(samples))
+        part = first(samples)[s]
+        whole = similar(part, role isa PerNeuron ? (count, size(part)[2:end]...) : (size(part)[1:(end-1)]..., count))
+        foreach((samples_of_part, r) -> _rows(role, whole, r) .= samples_of_part[s], samples, rows)
+        push!(record, whole)
+    end
+    return record
 end
 
 # The first run sets the start of a record, every run its end; `start` is `NaN` when nothing was sampled.
@@ -209,9 +185,13 @@ function _append_spikes!(pop::AbstractPopulation, logs::Vector{FireLog}, in_orde
     total = sum(log -> length(log.neurons), logs)
     total == 0 && return nothing
 
+    # with a recorded subset the logs hold places in its list: ascending in a log only if the list is
+    subset = first(logs).subset
+    ascending = subset === nothing || subset.is_ascending
+
     times, neurons, n = _fire_slots!(pop.records[:fire], meta, meta[:allocated], total)
     next = ones(Int, length(logs))                       # position in `steps` of the first step of each log not yet merged
-    buffer = MergeBuffer(in_order ? 0 : pop.N, length(logs))
+    buffer = MergeBuffer(in_order || !ascending ? 0 : pop.N, length(logs))
     merged = 0
     while merged < total
         step = minimum(k -> next[k] > length(logs[k].steps) ? typemax(Int32) : logs[k].steps[next[k]], eachindex(logs))
@@ -223,8 +203,14 @@ function _append_spikes!(pop::AbstractPopulation, logs::Vector{FireLog}, in_orde
             end
             buffer.ends[k] = n + merged                  # no entry if the log has no spike in this step
         end
-        in_order || _merge_runs!(neurons, buffer.spare, start, buffer.ends, length(logs))
+        if !ascending
+            sort!(view(neurons, start:(n+merged)))
+        elseif !in_order
+            _merge_runs!(neurons, buffer.spare, start, buffer.ends, length(logs))
+        end
     end
+
+    subset === nothing || map!(place -> subset.neurons[place], view(neurons, (n+1):(n+total)), view(neurons, (n+1):(n+total)))
     meta[:allocated][:fire] -= total
     return nothing
 end

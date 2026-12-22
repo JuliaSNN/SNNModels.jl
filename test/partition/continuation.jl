@@ -36,12 +36,23 @@ const CONTINUED = (
     "Tripod" => tripod_network,
     "turnover" => () -> ei_network(; delay = :het, ltp = vSTDPParameter(A_LTP = 1.0f-2, θ_LTP = -60.0f0), stp = MarkramSTPParameterEvent(),
                                    meta = EE -> [MetaPlasticity(RandomTurnover(τ = 7.0f0, threshold = 0.2f0, μ = 1.0f0), EE), normalised(EE)...]),
+    ("random population, $name" => () -> source_network(source; stimuli = mixed_input) for (name, source) in pairs(SOURCES))...,
+    "several random populations" => () -> source_network(SOURCES.sparse, SOURCES.dense_rates, SOURCES.common_rate, SOURCES.private_rates),
+    ("relay driven by $input" => () -> relay_network(input) for input in (:layer, :private, :times, :synapse, :mixed))...,
+    "relay, delayed" => () -> relay_network(:mixed; delay = :het),
+    "rate units" => rate_network,
 )
 
 # differences between two serial networks: every array of the populations, synapses and stimuli
 function serial_differences(A, B)
     whole(net) = (; pops = net.P, conns = net.C, slices = [[1:Int(p.N)] for p in net.P], parts = [(; id = 1, P = net.P, C = net.C, S = net.S)])
     out = vcat(record_differences(A, B), population_differences(A, whole(B)))
+    # the regime of a random population and its spike list decide what the next step draws and clears
+    for (p, q) in zip(A.P, B.P)
+        p isa Union{PoissonPopulation,VariablePoisson,InhomogeneousPoisson} || continue
+        list(s) = (s.fed, s.idx[1:(s.fed ? s.n : 0)])
+        list(p.spikes) == list(q.spikes) || push!(out, "$(p.name) spikes")
+    end
     for (c, q) in zip(A.C, B.C), f in fieldnames(typeof(c))
         x, y = getfield(c, f), getfield(q, f)
         f in (:fireI, :fireJ, :v_post, :g) || !(x isa AbstractVector{<:Number}) || note!(out, "$(nameof(typeof(c))) $f", x, y)

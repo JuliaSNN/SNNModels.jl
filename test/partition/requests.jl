@@ -44,12 +44,6 @@ end
 @testset "unsupported components are named" begin
     @test occursin("UnknownStimulus", refusal(() -> split_network(network([IF(N = 20)], [], [UnknownStimulus("u", Dict())]))))
     @test occursin("UnknownPopulation", refusal(() -> split_network(network([UnknownPopulation("u", "u", 20)]))))
-    for p in (Rate(N = 20), SigmoidRate(N = 20), WilsonCowan(N = 20), Identity(N = 20), PoissonPopulation(N = 20))
-        @test occursin(string(nameof(typeof(p))), refusal(() -> split_network(network([p]))))
-    end
-    # its somas read dendrites of other neurons and it draws its spikes
-    @test occursin("HetRec", refusal(() -> split_network(network([PSM.Population(HetRecParameter(); N = 20)]))))
-
     E = IF(N = 20)
     EE = SpikingSynapse(E, E, :ge; conn = (p = 0.5, μ = 1.0))
     balanced = Stimulus(BalancedParameter(r0 = 1kHz), E, :ge)
@@ -60,6 +54,22 @@ end
     @test occursin("not in the model", refusal(() -> split_network(network([E], [outside]))))
     monitor!(EE, [:W])
     @test occursin("monitors on the connection", refusal(() -> split_network(network([E], [EE]))))
+end
+
+@testset "connections of rate units are refused by name" begin
+    X, Y, E = Rate(N = 20), Rate(N = 20), IF(N = 20)
+    dense = ones(Float32, 20, 20)
+    for (connection, reason) in (
+            (RateSynapse(X, Y; conn = dense), "reads the rates of all its presynaptic neurons"),
+            (RateSpikeSynapse(SigmoidRate(N = 20), E, :ge; conn = dense), "reads the rates of all its presynaptic neurons"),
+            (FLSynapse(X, X), "reads the rates of all its presynaptic neurons"),
+            (PSM.FLSparseSynapse(X, X; p = 0.5), "reads the rates of all its presynaptic neurons"),
+            (PINningSynapse(X, X), "reads the rates of all its presynaptic neurons"),
+            (PSM.PINningSparseSynapse(X, X; p = 0.5), "reads the rates of all its presynaptic neurons"),
+            (SpikeRateSynapse(E, X; conn = dense), "splits SpikingSynapse only"))
+        message = refusal(() -> split_network(network([X, Y, E], [connection])))
+        @test occursin(string(nameof(typeof(connection))), message) && occursin(reason, message)
+    end
 end
 
 @testset "monitors on a rule are refused by name: $name" for (name, key, rule) in (
