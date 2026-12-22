@@ -3,6 +3,14 @@
 ## 2.6.1 - 2026-12-22
 
 Patch release: faster threaded synapses, docstring and reference clean-up (issue #84) and new tests. No change of results.
+Version 2.6.0 was not registered: updating from 2.5.0 brings the changes of both sections.
+
+### Breaking changes (from 2.5.0)
+
+- **`Poisson` is no longer exported.** Use `PoissonPopulation`, or `SNNModels.Poisson` (same type, deprecated).
+- **`SpikingNeuralNetworks` 2.1.0 and earlier**: `SNN.Poisson(...)` raises an `UndefVarError` with this version. Use `SNN.SNNModels.PoissonPopulation`, or `SpikingNeuralNetworks` 2.2.0, which
+  provides both names. The package itself loads.
+- **Saved files**: a model with a `PoissonPopulation` saved with this version cannot be read by 2.5.0 and earlier. Older files load here.
 
 ### Improved
 
