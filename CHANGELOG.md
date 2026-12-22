@@ -1,5 +1,15 @@
 # SNNModels changelog
 
+## Unreleased
+
+### Bug fixes that change results
+
+- `vSTDPDenseParameter`: the filters `u` and `v` of the postsynaptic potential, with and without `delay_uv`, no longer use `@turbo` or `@fastmath`. These rounded the vectorised part of the loop and its remainder differently, so the last bit of a neuron depended on its position and on the size of the population. RESULTS CHANGE: at most one unit in the last place of `u` and `v` per step; it can propagate to weights and spikes. Test: `test/partition/vstdp_dense_slices.jl`.
+
+### Added
+
+- **Partitioned simulation** (`partition`, `run_partitioned!`, `merge_records!`, `merged_weights`, `gather!`, `min_delay_steps`; `src/partition/`): a network is split into partitions that own a slice of every population and the synapses that end on it, and run on one thread each. `sim!(pm, duration)` and `train!(pm, duration)` run them. With the default exchange inside every step (`:in_step`) the results equal the serial run bit for bit for slices of at least 32 neurons; `:block` exchanges the spikes once per smallest delay. `neurons_per_thread` is unchanged.
+
 ## 2.6.1 - 2026-12-21
 
 Patch release: docstring and reference clean-up (issue #84) and new tests. No change of behaviour or of results.

@@ -1,0 +1,31 @@
+#=
+Partitioned simulation of one network on several cores.
+
+Purpose   `partition(model, nparts; dt)` splits a network into `nparts` smaller models that run at the same time and exchange their
+          spikes. Partition p owns a contiguous slice of every population and all the synapses that end on it, so every postsynaptic
+          variable and every weight has one writer.
+Inputs    the populations, connections and stimuli of a model (`compose`), and the time step.
+Outputs   a `PartitionedModel`, run with `sim!` / `train!`. Records are merged into the original populations; `gather!` writes the
+          final state back into the original model.
+
+Every presynaptic population is represented in a partition by a proxy (`Identity` with a fed spike list of the full size): a synapse
+`proxy -> local slice` is an ordinary `SpikingSynapse`, and the integrate, forward and plasticity functions run unchanged on the slices.
+
+Two exchange modes (keyword `exchange`):
+- `:in_step` (default). Serial order of a step: (A) stimuli, integration and spike detection of all populations; (B) all connections.
+  The partitions run A, meet at one barrier, and run B with the spikes of this same step. Any delay is allowed, zero included.
+- `:block`. The partitions meet every `D` steps, `D` <= smallest delay. The spikes of step t are read at step t + D, by synapses whose
+  delay is shortened by `D`, so they arrive on time. A plasticity rule sees the presynaptic spikes `D` steps late.
+=#
+
+include("barrier.jl")               # spin barrier between the workers, thread pinning
+include("exchange.jl")              # outboxes of the partitions and proxies of the source populations
+include("slicing.jl")               # slice bounds, slices of the populations
+include("slicing_connections.jl")   # slices of the synapses and of the post-side metaplasticity
+include("slicing_stimuli.jl")       # slices of the stimuli
+include("model.jl")                 # `Partition`, `PartitionedModel`, `partition`
+include("runner.jl")                # `run_partitioned!`, `sim!`, `train!`
+include("records.jl")               # monitors of the slices, `merge_records!`
+include("gather.jl")                # `merged_weights`, `gather!`
+
+export gather!, merged_weights, partition, PartitionedModel, run_partitioned!, merge_records!, min_delay_steps

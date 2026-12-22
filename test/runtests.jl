@@ -180,6 +180,13 @@ end
     _ts("threading_synapses",  "threading_synapses.jl")
 end
 
+# ── Partitioned runs (the checks that need several workers run with `julia -t N`, N > 1) ────
+@testset "Partition" verbose = true begin
+    _ts("partition_requests",     "partition/requests.jl")
+    _ts("partition_exactness",    "partition/exactness.jl")
+    _ts("vstdp_dense_slices",     "partition/vstdp_dense_slices.jl")
+end
+
 # ── Timing report ─────────────────────────────────────────────────────────────
 _total = time() - _suite_t0
 println("\n", "─"^55)

@@ -518,6 +518,17 @@ function plasticityvariables(param::T, Npre, Npost) where {T<:vSTDPDenseParamete
     return vSTDPDenseVariables(Npre = Npre, Npost = Npost, VFT = _vft(param))
 end
 
+# Low-pass filters `u`, `v` of the potential `V` (one entry per postsynaptic neuron). Without `@fastmath` and `@turbo`: these let the
+# compiler round the vectorised part of the loop and its remainder differently, so the bits of a neuron would depend on its position
+# and on the size of the population. `ivdep`: the three arrays are distinct.
+function _uv_filter!(u, v, V, dt, τu, τv)
+    @inbounds @simd ivdep for i in eachindex(u)
+        u[i] += dt * (-u[i] + V[i]) / τu
+        v[i] += dt * (-v[i] + V[i]) / τv
+    end
+    return nothing
+end
+
 """
     plasticity!(c::AbstractSparseSynapse, param::vSTDPDenseParameter, variables::vSTDPDenseVariables, dt::AbstractFloat, T::Time)
 
@@ -549,23 +560,15 @@ function plasticity!(
             x[j] += -dt * x[j] / τx + fireJ[j] / τx
         end
 
-        Is = 1:(length(rowptr)-1)
         D = _uv_delay_steps(param, dt)
         if D == 0
-            @turbo for i in eachindex(Is) # Iterate over postsynaptic neurons
-                u[i] += dt * (-u[i] + v_post[i]) / τu # postsynaptic neuron
-                v[i] += dt * (-v[i] + v_post[i]) / τv # postsynaptic neuron
-            end
+            _uv_filter!(u, v, v_post, dt, τu, τv)
         else
-            # u and v driven by the potential of D steps ago (`delay_uv`)
+            # u and v driven by the potential of D steps ago (`delay_uv`), which the current one then replaces
             off = _uv_delay_slot!(plasticity, v_post, D)
             vbuf = plasticity.vbuf
-            for i in eachindex(Is)
-                Vd = vbuf[off+i]
-                vbuf[off+i] = v_post[i]
-                u[i] += dt * (-u[i] + Vd) / τu
-                v[i] += dt * (-v[i] + Vd) / τv
-            end
+            _uv_filter!(u, v, view(vbuf, (off+1):(off+length(u))), dt, τu, τv)
+            copyto!(vbuf, off + 1, v_post, 1, length(u))
         end
         for j in eachindex(fireJ) # Iterate over presynaptic neurons
             if fireJ[j]
