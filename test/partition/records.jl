@@ -155,16 +155,16 @@ end
     @test isempty(first(fire_events(net.P[1]))) && isempty(net.P[1].records[:start_time])
 end
 
-@testset "steps with the same recorded time" begin
-    # The clock is a Float64, the recorded times are Float32: after 2^21 ms two steps out of three have the same time. The spikes must
-    # keep the order of the steps.
-    run!(net, simulate!) = (Random.seed!(3); clock = Time{Float64}(2.0^21); simulate!(net, clock); net)
+@testset "every step has its own recorded time in a long simulation" begin
+    # after 2^21 ms two steps out of three were the same `Float32`
+    run!(net, simulate!) = (Random.seed!(3); clock = Time(2.0^21; dt = PDT); simulate!(net, clock); net)
     strong_input(E, I) = [PoissonStimulus(E, :ge; param = PoissonFixed(rate = 20kHz, μ = 3.0f0))]
     build() = recorded_network((E, I) -> monitor!(E, :fire); stimuli = strong_input)
     A = run!(build(), (net, time) -> run_serial!(net; chunks = [40.0f0], time))
     B = run!(build(), (net, time) -> run_partitions!(net, 3; chunks = [40.0f0], time))
-    times, neurons = fire_events(A.P[1])
-    @test !issorted(collect(zip(times, neurons)))                  # the case is reached
+    times, neurons = fire_events(B.P[1])
+    @test eltype(times) === Float64 && issorted(collect(zip(times, neurons)))
+    @test length(unique(times)) > 1.5length(unique(Float32.(times)))        # the case is reached
     @test isempty(record_differences(A, B))
 end
 

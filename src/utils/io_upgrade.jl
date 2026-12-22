@@ -11,11 +11,17 @@ the stored types it names the concrete current type (`JLD2.Upgrade`), and the `r
 (every parameter scalar, so the coefficient stores are the constant ones). `ChunkPtr` (cache of the threaded kernels, gate of the step) is read as
 an empty one whatever its stored layout, so files of every version load. All other types go through `JLD2.default_typemap`.
 
+Files of format 2 and earlier hold times in Float32: the clock `Time` (time in the precision of the model, `Int32` step counter, no base),
+`last_spike` of the short-term plasticity, `last_pre`/`last_post` of the STDP rules and the times of the perturbation stores. The clock is
+rebuilt by `rconvert` and starts from the stored time and counter, which are not corrected. JLD2 itself converts the vectors to the
+Float64 type of the current fields; so for the sums kept in Float64 (`AccumulatorVector`: `WT` of `AggregateScaling`). Spike records (dictionaries) stay Float32 until they are continued (`_fire_times!` in record.jl).
+
 The files written now carry the entry `FORMAT_KEY` (value `FORMAT_VERSION`); `check_format_version` rejects a newer one with a readable message.
 =#
 
-# format of the files written by `SNNsave`: 1 = SNNModels <= 2.4.0 (no entry), 2 = heterogeneous parameter forms
-const FORMAT_VERSION = 2
+# format of the files written by `SNNsave`: 1 = SNNModels <= 2.4.0 (no entry), 2 = heterogeneous parameter forms,
+# 3 = Float64 times and Int64 step counter
+const FORMAT_VERSION = 3
 const FORMAT_KEY = "snnmodels_format"
 
 # concrete current types for the stored precision `FT` and receptor names `names`
@@ -46,10 +52,18 @@ function upgrade_typemap(f::JLD2.JLDFile, path::String, params::Vector)
     return t === nothing ? JLD2.default_typemap(f, path, params) : JLD2.Upgrade(t)
 end
 
+# types that have the field `last_call` (time of the last step), with the same type parameters as before it was added
+const _EXTENDED_VARIABLES = Dict("SNNModels.MarkramSTPVariables" => MarkramSTPVariables, "SNNModels.STDPVariables" => STDPVariables,
+    "SNNModels.STDPTripletVariables" => STDPTripletVariables)
+
 # the current type for a stored type (`path`, `params`), or nothing if the stored type is not an old one
 function _upgrade_target(path::String, params::Vector)
     if path == "SNNModels.ChunkPtr" && isempty(params)
         return ChunkPtr       # the cache of the threaded kernels and the gate of the step: written by every version, always read empty
+    elseif path == "SNNModels.Time" && length(params) == 1
+        return Time{params[1]}
+    elseif path in keys(_EXTENDED_VARIABLES)
+        return _EXTENDED_VARIABLES[path]{params...}
     elseif path == "SNNModels.GLIFParameter" && length(params) == 2 && params[2] isa Type
         return _upgrade_targets(_stored_precision(params[2]), (:r1,)).param
     elseif path == "SNNModels.AlphaCurrentSynapse" && length(params) == 2 && params[2] <: Tuple
@@ -60,6 +74,8 @@ function _upgrade_target(path::String, params::Vector)
         return SpikingSynapse{params..., params[2]}      # the type parameter `GT` (target variable) is the type of the stored `g`
     elseif path in ("SNNModels.PoissonStimulusLayer", "SNNModels.SpikeTimeStimulus") && length(params) == 3
         return (path == "SNNModels.SpikeTimeStimulus" ? SpikeTimeStimulus : PoissonStimulusLayer){params..., params[1]}
+    elseif path == "SNNModels.SpikeTimeStimulus" && length(params) == 4
+        return SpikeTimeStimulus{params...}              # same type; files of 2.6.2 and earlier lack the field `last_call`
     elseif path == "SNNModels.Poisson" && length(params) == 3
         # the population was renamed `PoissonPopulation` in 2.6.0; same fields and type parameters (VFT, IT, PP)
         return PoissonPopulation{params...}
@@ -79,13 +95,23 @@ end
 # the sub-row pointers refer to the arrays of the saved session and the gate restarts: an empty `ChunkPtr` is rebuilt on first use
 JLD2.rconvert(::Type{ChunkPtr}, ::NamedTuple) = ChunkPtr()
 
+# the clock: the stored time, step counter and dt; files of format 3 also hold the base of the time grid
+function JLD2.rconvert(::Type{Time{FT}}, nt::NamedTuple) where {FT}
+    clock = Time{FT}(nt.t, nt.tt, nt.dt)
+    haskey(nt, :t0) && ((clock.t0, clock.tt0) = (nt.t0, nt.tt0))
+    return clock
+end
+
 JLD2.rconvert(::Type{T}, nt::NamedTuple) where {FT,T<:GLIFParameter{FT}} = GLIFParameter(; FT, nt...)
 JLD2.rconvert(::Type{T}, nt::NamedTuple{(:τ, :names)}) where {T<:AlphaCurrentSynapse} =
     AlphaCurrentSynapse(; VFT = Vector{eltype(nt.τ)}, τ = nt.τ, names = nt.names)
 JLD2.rconvert(::Type{T}, nt::NamedTuple{(:N, :x, :I, :I_mean)}) where {T<:AlphaCurrentSynapseVars} =
     AlphaCurrentSynapseVars(; MFT = typeof(nt.x), VFT = typeof(nt.I_mean), nt..., coefs = AlphaConstCoefs())
 # connections and stimuli stored before the type parameter `GT`, and populations stored under the former name `Poisson`: the fields are the same
-JLD2.rconvert(::Type{T}, nt::NamedTuple) where {T<:Union{SpikingSynapse,PoissonStimulusLayer,SpikeTimeStimulus,PoissonPopulation}} = T(values(nt)...)
+JLD2.rconvert(::Type{T}, nt::NamedTuple) where {T<:Union{SpikingSynapse,PoissonStimulusLayer,PoissonPopulation}} = T(values(nt)...)
+# components that keep the time of their last step: not in files of 2.6.2 and earlier, `SNNload` sets it to the time of the clock in the file
+JLD2.rconvert(::Type{T}, nt::NamedTuple) where {T<:Union{SpikeTimeStimulus,MarkramSTPVariables,STDPVariables,STDPTripletVariables}} =
+    haskey(nt, :last_call) ? T(values(nt)...) : T(values(nt)..., [-Inf])
 function JLD2.rconvert(::Type{T}, nt::NamedTuple) where {T<:GLIF}
     haskey(nt, :param) && !haskey(nt, :coefs) || throw(MethodError(JLD2.rconvert, (T, nt)))
     return GLIF(; VFT = typeof(nt.v), MFT = typeof(nt.asc), IT = typeof(nt.N), nt...,

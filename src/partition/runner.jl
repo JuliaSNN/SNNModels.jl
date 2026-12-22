@@ -60,7 +60,7 @@ end
 # Phase A: clock, stimuli, populations; the spikes go to step `k` of outbox buffer `b`.
 function _phase_a!(part::Partition, pm::PartitionedModel, b::Int, k::Int, dtr, plastic::Bool)
     T = part.time
-    get_time(T) > 0 || _record_partition!(part, T)            # the sample at time 0, before the first step
+    get_time(T) > 0 || _record_partition!(part, T, true)      # the sample at time 0, before the first step
     update_time!(T, dtr[])
 
     _run_stimuli!(part, dtr)
@@ -174,7 +174,7 @@ _assign_partitions(nparts::Int, workers::Int) = [(div(nparts * (w - 1), workers)
 
 # ---- entry points ---------------------------------------------------------------------------------------------------------------
 
-function _check_run(pm::PartitionedModel, nsteps, workers, perturbation!, pbar, npt)
+function _check_request(pm::PartitionedModel, nsteps, workers, perturbation!, pbar, npt)
     perturbation! === nothing || throw(ArgumentError(
         "run_partitioned!: `perturbation!` is not supported (it needs the whole model at every step); run in chunks and change the " *
         "model between chunks"))
@@ -182,19 +182,13 @@ function _check_run(pm::PartitionedModel, nsteps, workers, perturbation!, pbar, 
     (npt === nothing || npt == 0) && neurons_per_thread() == 0 || throw(ArgumentError(
         "run_partitioned!: neurons_per_thread must be 0 (the partitions replace the threaded loops)"))
     nsteps % pm.D == 0 || throw(ArgumentError("run_partitioned!: nsteps = $nsteps must be a multiple of the exchange period D = $(pm.D)"))
-    _has_same_clock(pm) || throw(ArgumentError(
-        "run_partitioned!: the clock of the model is at $(get_time(pm.time)) ms (step $(get_step(pm.time))), but the partitions are at " *
-        "$(get_time(pm.parts[1].time)) ms (step $(get_step(pm.parts[1].time))): it was changed since the call of `partition` or the last run, or a run " *
-        "of the partitions has failed. Changes of the model do not reach the partitions: call `partition` again to start from the present state of the model"))
+    pm.nparts == 1 || _check_clock(pm)
     1 <= workers <= pm.nparts || throw(ArgumentError(
         "run_partitioned!: workers = $workers must be between 1 and the number of partitions $(pm.nparts)"))
     Threads.nthreads() >= workers || throw(ArgumentError(
         "run_partitioned!: $workers workers need as many Julia threads (have $(Threads.nthreads()))"))
     return nothing
 end
-
-# Every partition has a clock of its own, which goes on from its last run; that of the model follows at the end of a run. One partition uses that of the model.
-_has_same_clock(pm::PartitionedModel) = pm.time.t == pm.parts[1].time.t && pm.time.tt == pm.parts[1].time.tt
 
 """
     sim!(pm::PartitionedModel, duration; kwargs...)
@@ -204,8 +198,12 @@ _has_same_clock(pm::PartitionedModel) = pm.time.t == pm.parts[1].time.t && pm.ti
 Run a partitioned model for `duration` (ms), without (`sim!`) or with (`train!`, `plastic = true`) plasticity. Returns the wall time of
 the simulation loop in seconds. A run continues where the previous one stopped. A model with one partition is run by the serial loop.
 
-The clock of the model must not be changed between the runs of several partitions, e.g. by `reset_time!`, by a serial run of the model or by another
-partitioned model made from it: an `ArgumentError` at the start of the next run.
+# The clock between two runs
+`reset_time!(model)`, or `reset_time!(T)` for the clock `T` given to `partition`, resets the partitions too: the next run gives the results of a serial
+simulation that was reset at the same point. The stored spike times of the plasticity rules and the records are shifted, the spike list of a
+`SpikeTimeStimulus` starts again, and the periodic rules act one period later. Any other change of the clock is an `ArgumentError` at the start of the
+next run: a time written by hand, a serial run of the model, or a run of another partitioned model made from it. To go on at another time call `gather!`,
+set the clock, and call `partition` again.
 
 An exception during the loop (e.g. in the rate function of a stimulus) is fatal, as in the serial loop: the partitions stop at different
 points of a step, and neither they nor the records of the run can be used any more. Discard the partitioned model; with one partition
@@ -221,9 +219,9 @@ the original model too, since the run modifies it.
   before `partition` does.
 """
 function run_partitioned!(pm::PartitionedModel, nsteps::Integer; plastic::Bool = false, workers::Integer = pm.nparts, pin::Bool = true,
-                          merge::Bool = true, seed = nothing, duration = nsteps * pm.dt, perturbation! = nothing, pbar::Bool = false,
+                          merge::Bool = true, seed = nothing, duration = _elapsed(nsteps, _time_grid(pm.dt)...), perturbation! = nothing, pbar::Bool = false,
                           neurons_per_thread = nothing)
-    _check_run(pm, nsteps, workers, perturbation!, pbar, neurons_per_thread)
+    _check_request(pm, nsteps, workers, perturbation!, pbar, neurons_per_thread)
     seed === nothing || foreach(part -> _seed_streams!(part, Int(seed)), pm.parts)
 
     # the stimuli run on the streams of the partitions: the stream of the caller is put back at the end
@@ -240,26 +238,39 @@ end
 function _run_unsplit!(pm::PartitionedModel, nsteps::Int, duration, plastic::Bool)
     whole = only(pm.parts)
     (; P, C, S, time, rng) = whole
-    _allocate_records!(P, C, S, Float32(pm.dt), Float32(duration))
+    grid = _time_grid(pm.dt)
+    _check_run(time, nsteps, grid...)
+    _check_float32_times(S, grid[1])
+    _allocate_records!(P, C, S, pm.dt, duration)
 
     copy!(Random.default_rng(), rng)
     start = time_ns()
     with_flush_subnormals(true) do
-        _run_loop!(plastic ? _train_step! : _sim_step!, P, C, S, pm.dt, Ref(pm.dt), 1:nsteps, time, nothing, get_time(time))
+        _run_loop!(plastic ? _train_step! : _sim_step!, P, C, S, pm.dt, Ref(pm.dt), nsteps, grid, time, nothing, get_time(time))
     end
     elapsed = (time_ns() - start) * 1e-9
+    foreach(_check_sums, P)
     copy!(rng, Random.default_rng())
     return elapsed
 end
 
 function _run_split!(pm::PartitionedModel, nsteps::Int, duration, workers::Int, plastic::Bool, pin::Bool, merge::Bool)
+    # the limits of the clock and of the times given in Float32, as in the serial simulation
+    grid = _time_grid(pm.dt)
+    _check_run(pm.time, nsteps, grid...)
+    _check_float32_times(pm.stims, grid[1])
+
+    _start_clock!(pm)
     _open_records!(pm, nsteps, duration)
+    pm.interrupted = true
     elapsed = _run_workers!(pm, nsteps, workers, plastic, pin)
     _close_records!(pm)
 
     pm.nblocks += nsteps ÷ pm.D
     update_time!(pm.time, pm.parts[1].time)
     merge && merge_records!(pm)
+    pm.interrupted = false
+    foreach(part -> foreach(_check_sums, part.P), pm.parts)
     foreach(_check_parameters_kept, pm.parts)
     _check_common_values(pm)
     return elapsed
@@ -310,11 +321,10 @@ function _run_workers!(pm::PartitionedModel, nsteps::Int, workers::Int, plastic:
     return (time_ns() - start) * 1e-9
 end
 
-# Number of steps of the serial loop for the same arguments (see `sim!` and `train!`: only `sim!` converts the duration to the precision
-# of the clock).
-_number_of_steps(dt::FT, duration) where {FT} = length(zero(FT):dt:(duration-dt))
+# Number of steps of the serial loop for the same arguments.
+_number_of_steps(dt, duration) = _step_count(duration, first(_time_grid(dt)))
 
-sim!(pm::PartitionedModel{FT}, duration::Real; kwargs...) where {FT} =
-    run_partitioned!(pm, _number_of_steps(pm.dt, FT(duration)); duration, kwargs...)
+sim!(pm::PartitionedModel, duration::Real; kwargs...) =
+    run_partitioned!(pm, _number_of_steps(pm.dt, duration); duration, kwargs...)
 train!(pm::PartitionedModel, duration::Real; kwargs...) =
     run_partitioned!(pm, _number_of_steps(pm.dt, duration); plastic = true, duration, kwargs...)

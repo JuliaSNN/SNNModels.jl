@@ -62,6 +62,7 @@ partitions follow one another in the population, so that their spikes need no me
 synapses. `monitors[i]` are the recorded variables of population `i`, `monitor_settings[i]` the monitors from which they come. `layouts` and
 `conn_layouts` are the completed layouts of the populations and of the connections (`partition_layout`), empty if the model is not split. `D` is the
 exchange period in steps, `nblocks` the number of periods completed, `time` the clock of the original model, `streams` the kind of random streams.
+`interrupted`: a run has started and not ended, i.e. it was stopped by an error.
 """
 mutable struct PartitionedModel{FT<:AbstractFloat}
     const nparts::Int
@@ -84,4 +85,5 @@ mutable struct PartitionedModel{FT<:AbstractFloat}
     const conn_layouts::Vector{PartitionLayout}
     const time::Time{FT}
     nblocks::Int
+    interrupted::Bool
 end

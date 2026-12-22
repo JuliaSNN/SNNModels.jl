@@ -144,6 +144,8 @@ function SpikingSynapse(
         "receptor index out of range 1:$nrec (the target has $nrec receptors; found $(minimum(receptor)) to $(maximum(receptor)))"))
     isnothing(delaytime) || all(>=(0), delaytime) || throw(ArgumentError("delays must be non-negative"))
     RT = _receptor_type(nrec)
+    _check_int32_count(Npost, "number of postsynaptic neurons")
+    _check_int32_count(n, "number of synapses of one connection")
 
     # CSC order: by presynaptic neuron, then postsynaptic neuron; a stable sort keeps equal pairs in input order
     perm = sortperm(Int64.(j) .* Int64(Npost) .+ Int64.(i); alg = MergeSort)
@@ -211,9 +213,8 @@ function _receptor_tables!(c::SpikingSynapse, param::SpikingSynapseReceptorParam
     param.dt == FT(dt) && return nothing
     nsyn = length(param.delaytime)
     resize!(param.dsteps, nsyn)
-    # the tolerance absorbs the rounding error of the quotient (steps * dt) / dt
     for s in 1:nsyn
-        param.dsteps[s] = max(0, ceil(Int32, param.delaytime[s] / FT(dt) - FT(1e-4)))
+        param.dsteps[s] = _delay_in_steps(param.delaytime[s], FT(dt))
     end
     lo, hi = nsyn == 0 ? (0, 0) : extrema(param.dsteps)
     param.dconst = lo == hi ? Int(lo) : -1

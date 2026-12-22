@@ -67,7 +67,7 @@ function _held_by(c::AbstractConnection, layout::PartitionLayout, conns)
 end
 
 # State of a stimulus, without the vector that it writes, which belongs to a population.
-const _STIMULUS_STATE = (:fire, :spikes, :spiking, :next_spike, :next_index, :randcache)
+const _STIMULUS_STATE = (:fire, :spikes, :spiking, :next_spike, :next_index, :last_call, :randcache)
 function _held_by(s::AbstractStimulus)
     held = HeldObject[]
     ismutable(s) && push!(held, HeldObject(s, "", true))

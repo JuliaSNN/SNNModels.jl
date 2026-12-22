@@ -70,6 +70,7 @@ function _copy_layer_state!(dest::SpikeTimeStimulus, src::SpikeTimeStimulus)
     copyto!(dest.fire, src.fire)
     copyto!(dest.next_spike, src.next_spike)
     copyto!(dest.next_index, src.next_index)
+    copyto!(dest.last_call, src.last_call)
     copyto!(resize!(dest.spiking.idx, length(src.spiking.idx)), src.spiking.idx)
     dest.spiking.n = src.spiking.n
     return nothing

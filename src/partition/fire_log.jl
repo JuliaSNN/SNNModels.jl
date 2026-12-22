@@ -32,7 +32,8 @@ end
 
 Spikes of the neurons `slice` of a population. `neurons` holds the neurons that fired, as numbers of the whole population, step after step and
 ascending within a step; `steps`, `times` and `last` have one entry per step with spikes: the step counter, the time (ms) and the position in
-`neurons` of its last spike. `start_time` and `end_time` are the times of the first and last step logged (`NaN`: none).
+`neurons` of its last spike. `start_time` and `end_time` are the times of the first and last step logged (`NaN`: none); before a run, `end_time` is that of
+the last step in the record of the population.
 
 With a `subset`, `neurons` holds the places of the neurons that fired in the recorded list instead: the serial recorder writes the spikes of a step in
 the order of this list, and a neuron as often as it is listed.
@@ -41,23 +42,33 @@ mutable struct FireLog
     const slice::NeuronList
     const subset::Union{Nothing,RecordedSubset}
     const neurons::Vector{Int32}
-    const steps::Vector{Int32}
-    const times::Vector{Float32}
+    const steps::Vector{Int64}
+    const times::Vector{Float64}
     const last::Vector{Int}
-    start_time::Float32
-    end_time::Float32
+    start_time::Float64
+    end_time::Float64
 end
-FireLog(slice::NeuronList, subset = nothing) = FireLog(slice, subset, Int32[], Int32[], Float32[], Int[], NaN32, NaN32)
+FireLog(slice::NeuronList, subset = nothing) = FireLog(slice, subset, Int32[], Int64[], Float64[], Int[], NaN, NaN)
 
 function _clear_log!(log::FireLog)
     foreach(empty!, (log.neurons, log.steps, log.times, log.last))
-    log.start_time = log.end_time = NaN32
+    log.start_time = log.end_time = NaN
     return log
 end
 
-# Append the spikes of the population `p`, the slice of the log, at the time `T`.
-function _log_spikes!(log::FireLog, p::AbstractPopulation, T::Time)
-    time = Float32(get_time(T))
+# The clock went back by `shift` ms.
+function _shift_log!(log::FireLog, shift::Float64)
+    log.times .-= shift
+    log.start_time -= shift
+    log.end_time -= shift
+    return nothing
+end
+
+# Append the spikes of the population `p`, the slice of the log, at the time `T`. `first_sample`: the sample before the first step, which is not taken twice
+# after a reset (see `_record_keys!`).
+function _log_spikes!(log::FireLog, p::AbstractPopulation, T::Time, first_sample::Bool)
+    time = get_time(T)
+    first_sample && abs(log.end_time - time) <= _TIME_TOLERANCE && return nothing
     isnan(log.start_time) && (log.start_time = time)
     log.end_time = time
 

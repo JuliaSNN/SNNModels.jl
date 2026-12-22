@@ -30,7 +30,7 @@ function _lockstep(param; Npre = 200, Npost = 150, steps = 4000, rate = 0.02,
         plasticity!(syn, syn.param, _DT, T)
         ref || continue
         param isa STDPMexicanHat ? ref_plasticity!(r, param, st, _DT) :
-                                   ref_plasticity!(r, param, st, get_time(T); kw...)
+                                   ref_plasticity!(r, param, st, Float32(get_time(T)); kw...)   # Float32 reference; the clock is Float64
     end
     return syn.W, r.W
 end

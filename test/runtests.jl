@@ -43,6 +43,7 @@ _suite_t0 = time()
     _ts("record_203",     "utils/record_203_test.jl")
     _ts("record_spikeindex", "utils/record_spikeindex_test.jl")
     _ts("perturbation_compact", "utils/perturbation_compact_test.jl")
+    _ts("modelcopy_records", "utils/modelcopy_records_test.jl")
     _ts("structs",        "utils/structs_test.jl")
     _ts("het",            "utils/het_test.jl")
     _ts("util",           "utils/util_test.jl")
@@ -51,6 +52,19 @@ _suite_t0 = time()
     _ts("sparse_matrix",  "utils/sparse_matrix_test.jl")
     _ts("sparse_gen",     "utils/sparse_matrix_gen_test.jl")
     _ts("spatial",        "utils/spatial_test.jl")
+end
+
+# ── Clock ─────────────────────────────────────────────────────────────────────
+# exact time and step counter in runs of any length, and everything that reads them
+@testset "Clock" verbose = true begin
+    _ts("clock",           "clock/clock.jl")
+    _ts("periodic_events", "clock/periodic_events.jl")
+    _ts("user_times",      "clock/user_times.jl")
+    _ts("start_times",     "clock/start_times.jl")
+    _ts("old_files",       "clock/old_files.jl")
+    _ts("reset",           "clock/reset.jl")
+    _ts("late_trains",     "clock/late_trains.jl")
+    _ts("limits",          "clock/limits.jl")
 end
 
 # ── Populations ───────────────────────────────────────────────────────────────
@@ -153,6 +167,7 @@ end
 @testset "Analysis" verbose = true begin
     _ts("sttc",        "analysis/sttc.jl")
     _ts("spikes",      "analysis/spikes_test.jl")
+    _ts("train_precision", "analysis/train_precision_test.jl")
     _ts("populations", "analysis/populations_test.jl")
 end
 
@@ -204,6 +219,7 @@ end
     _ts("independent_streams",    "partition/independent_streams.jl")
     _ts("partition_turnover",     "partition/turnover.jl")
     _ts("partition_continuation", "partition/continuation.jl")
+    _ts("partition_clock",        "partition/clock.jl")
     _ts("partition_single",       "partition/single_partition.jl")
     _ts("partition_records",      "partition/records.jl")
     _ts("partition_allocations",  "partition/allocations.jl")

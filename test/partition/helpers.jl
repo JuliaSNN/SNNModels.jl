@@ -9,7 +9,9 @@ using Test, Random, Statistics
 using SNNModels
 @load_units
 const PSM = SNNModels
-const PDT = 0.1f0                     # time step of all partition tests (ms)
+# Time step (ms) of the partition tests; `test_exact` repeats its runs with the other one of `TIME_STEPS`. 0.1 ms is not a binary number, 0.125 ms is.
+const PDT = parse(Float32, get(ENV, "SNN_PARTITION_DT", "0.1"))
+const TIME_STEPS = (0.1f0, 0.125f0)
 
 # the partitions replace the threaded loops: another test file may have left them on
 set_neurons_per_thread!(0)
@@ -164,15 +166,15 @@ assign(net, nparts, kind) = [kind(Int(p.N), nparts) for p in net.P]
 # as many workers as the session has threads for: with one thread the partitions run one after the other on it
 available_workers(nparts) = min(nparts, Threads.nthreads())
 
-function run_serial!(net; chunks = [100.0f0], plastic = false, time = Time{PSM._model_float(net.P)}())
+function run_serial!(net; chunks = [100.0f0], plastic = false, dt = PDT, time = Time{PSM._model_float(net.P)}())
     for duration in chunks
-        (plastic ? train! : sim!)(net.P, net.C, net.S; dt = PDT, duration, time)
+        (plastic ? train! : sim!)(net.P, net.C, net.S; dt, duration, time)
     end
     return net
 end
 
-function run_partitions!(net, nparts; workers = available_workers(nparts), chunks = [100.0f0], plastic = false, kwargs...)
-    pm = partition(net.P, net.C, net.S, nparts; dt = PDT, kwargs...)
+function run_partitions!(net, nparts; workers = available_workers(nparts), chunks = [100.0f0], plastic = false, dt = PDT, kwargs...)
+    pm = partition(net.P, net.C, net.S, nparts; dt, kwargs...)
     for duration in chunks
         (plastic ? train! : sim!)(pm, duration; workers, pin = false)
     end
@@ -300,8 +302,21 @@ function test_exact(build; plastic = false, exchange = :in_step, owners = nothin
     A2, B = run_serial!(build(); chunks = split, plastic), build()
     pm = run_partitions!(B, 5; workers = available_workers(2), chunks = split, plastic, exchange, assignment = assign(B, 5, owners))
     @test isempty(differences(A2, B, pm))
+
+    # the other time step, with fewer partitions
+    dt = only(filter(!=(PDT), TIME_STEPS))
+    A3 = run_serial!(build(); chunks = split, plastic, dt)
+    for nparts in first(filter(>(1), counts), 2)
+        B = build()
+        D = exchange === :block ? _common_period(B.C, dt, split) : :auto
+        pm = run_partitions!(B, nparts; chunks = split, plastic, exchange, D, dt, assignment = assign(B, nparts, owners))
+        @test (dt, differences(A3, B, pm)) == (dt, String[])
+    end
     return A
 end
+# Longest exchange period that divides the runs `chunks` (ms).
+_common_period(C, dt, chunks) =
+    findlast(D -> all(duration -> round(Int, duration / dt) % D == 0, chunks), 1:min_delay_steps(C, dt))
 
 # Run `check()` only with at least `n` threads; otherwise the test is reported as skipped.
 function with_threads(check, n::Int, what::String)

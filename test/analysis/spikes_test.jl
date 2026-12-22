@@ -212,7 +212,7 @@ const _SPIKE_MODEL, _SPIKE_POP = _spike_model()
         st = spiketimes(_SPIKE_POP)
         @test st isa Spiketimes
         @test length(st) == _SPIKE_POP.N
-        @test all(s -> s isa Vector{Float32}, st)
+        @test all(s -> s isa Vector{Float64}, st)      # spike times are Float64, as the clock
     end
 
     @testset "Fix 8 — spiketimes(NamedTuple/Vector) no vcat O(N²): neuron count correct" begin
@@ -227,7 +227,7 @@ const _SPIKE_MODEL, _SPIKE_POP = _spike_model()
         # Vector dispatch
         st_v = spiketimes([pop1, pop2])
         @test length(st_v) == pop1.N + pop2.N
-        @test all(s -> s isa Vector{Float32}, st_v)
+        @test all(s -> s isa Vector{Float64}, st_v)    # spike times are Float64, as the clock
     end
 
     # ── Bug verification tests ────────────────────────────────────────────────

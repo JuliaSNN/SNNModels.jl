@@ -136,6 +136,9 @@ function gather!(pm::PartitionedModel)
         "gather!: with exchange = :block the spikes in flight are held in the exchange buffers; use exchange = :in_step"))
 
     _check_common_values(pm)
+    pm.interrupted && throw(ArgumentError(
+        "gather!: the last run was stopped by an error: the partitions are at different points of a step. Discard the partitioned model"))
+    _take_reset!(pm)
     for (i, pop) in enumerate(pm.pops)
         _gather_fields!(pop, [part.P[i] for part in pm.parts], pm.layouts[i], Pieces(pop.N, pm.slices[i]))
         _reset_rebuilt_state!(pop)

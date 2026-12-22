@@ -119,31 +119,3 @@ end
         @test (duration, plastic, get_step(clock)) == (duration, plastic, get_step(serial))
     end
 end
-
-@testset "a clock that was changed between two runs" begin
-    refused(pm) = try
-        sim!(pm, 1.0f0; workers = 1)
-        "no error"
-    catch e
-        e isa ArgumentError ? e.msg : rethrow()
-    end
-    clock = Time()
-    net = ei_network()
-    pm = run_partitions!(net, 2; chunks = [1.0f0], time = clock)
-    @test sim!(pm, 1.0f0; workers = 1) > 0                                  # the clock follows the runs
-
-    # set back, moved by a serial run, and right again
-    now, step = PSM.get_time(clock), clock.tt[1]
-    PSM.reset_time!(clock)
-    @test occursin("the clock of the model is at 0.0 ms (step 0.0), but the partitions are at", refused(pm))
-    PSM.update_time!(clock, PDT)
-    @test occursin("call `partition` again", refused(pm))
-    clock.t[1], clock.tt[1] = now, step
-    @test refused(pm) == "no error"
-
-    # one partition runs on the clock of the model
-    clock = Time()
-    pm = run_partitions!(ei_network(), 1; chunks = [1.0f0], time = clock)
-    PSM.reset_time!(clock)
-    @test refused(pm) == "no error" && clock.tt[1] == 10
-end

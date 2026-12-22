@@ -271,12 +271,12 @@ converted through [`current_value`](@ref); any other field is returned as it is.
 updates (`vSTDPParameter`), a scratch vector with the pending updates applied, overwritten by the next call. Read
 weights through it, or call [`sync_traces!`](@ref) first, whenever such a rule may be active.
 """
-plasticity_value(obj, group::Symbol, key::Symbol, T) = _value_in_group(obj, group, key, _time_ms(obj, T))
+plasticity_value(obj, group::Symbol, key::Symbol, T) = _value_in_group(obj, group, key, T)
 
 # One branch per field that holds a struct, so that the call is compiled for its type: a struct read with a `group` known only at run time would be copied to
 # the heap at every sample of the recorder.
-@generated function _value_in_group(obj, group::Symbol, key::Symbol, t::Real)
-    value(f) = :(current_value(getfield(obj, $f), _group_rule(obj, $f), key, t))
+@generated function _value_in_group(obj, group::Symbol, key::Symbol, T)
+    value(f) = :(current_value(getfield(obj, $f), _group_rule(obj, $f), key, _reading_time(getfield(obj, $f), T)))
     groups = [f for f in fieldnames(obj) if !(fieldtype(obj, f) <: Union{AbstractArray,AbstractDict,Number,AbstractString,Symbol})]
     branches = [:(group === $(QuoteNode(f)) && return $(value(QuoteNode(f)))) for f in groups]
     return Expr(:block, branches..., value(:group))
@@ -333,8 +333,18 @@ end
 _group_rule(c::AbstractSparseSynapse, group::Symbol) =
     group === :LTPVars ? c.LTPParam : group === :STPVars ? c.STPParam : nothing
 _group_rule(obj, group::Symbol) = nothing
-_time_ms(obj, T::Time) = get_time(T)
-_time_ms(obj, t::Real) = convert(float_type(obj), t)
+# Reading time (ms, Float64) of `plasticity_value`. If the clock went back and the rule has not made a step since, its stored times still
+# refer to the time of its last step: the values are those of that time.
+_reading_time(vars, t::Real) = _ms64(t)
+_reading_time(vars, T::Time) = get_time(T)
+function _reading_time(vars::Union{STPVariables,LTPVariables}, T::Time)
+    t = get_time(T)
+    hasfield(typeof(vars), :last_call) || return t
+    return _time_back(vars.last_call[1], ClockReading(T)) > 0 ? vars.last_call[1] : t
+end
+
+## Stored spike times
+include("sparse_plasticity/event_times.jl")
 
 ## STP
 include("sparse_plasticity/STP.jl")

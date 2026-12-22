@@ -11,10 +11,9 @@ function serial_bytes(net, plastic)
     run_serial!(net; chunks = [50.0f0], plastic)
     reserve_spike_lists!(net.C)
     step! = plastic ? PSM._train_step! : PSM._sim_step!
-    T, dtr = Time(50.0f0), Ref(PDT)
-    T.tt[1] = 500
+    T, dtr, grid = Time(50.0; dt = PDT), Ref(PDT), PSM._time_grid(PDT)
     PSM._allocate_records!(net.P, net.C, net.S, PDT, 150.0f0)
-    return bytes_of_steps(n -> PSM._run_loop!(step!, net.P, net.C, net.S, PDT, dtr, 1:n, T, nothing, 0.0f0))
+    return bytes_of_steps(n -> PSM._run_loop!(step!, net.P, net.C, net.S, PDT, dtr, n, grid, T, nothing, 0.0))
 end
 
 random_input(E, I) = [

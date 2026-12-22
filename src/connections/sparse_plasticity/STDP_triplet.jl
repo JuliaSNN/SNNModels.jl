@@ -75,10 +75,11 @@ end
     STDPTripletVariables(; Npre, Npost, r1 = zeros(Npre), r2 = zeros(Npre), o1 = zeros(Npost),
                          o2 = zeros(Npost), last_pre = zeros(Npre), last_post = zeros(Npost),
                          initialized = [false], active = [true], scale = ones(4),
-                         decay = fill(NaN, 9))
+                         decay = fill(NaN, 9), last_call = [-Inf])
 
 Traces of `STDPTriplet`: `r1`, `r2` (presynaptic, length Npre), `o1`, `o2` (postsynaptic, length
-Npost); last spike times `last_pre`, `last_post` (informational); `initialized` (one-off clamp done);
+Npost); last spike times `last_pre`, `last_post` (`Vector{Float64}`, informational, shifted when the clock goes back) and time `last_call`
+of the clock at the last step; `initialized` (one-off clamp done);
 `active` (the rule runs only if `any(active)`).
 
 !!! warning "The stored traces are not the trace values"
@@ -97,13 +98,16 @@ STDPTripletVariables
     r2::VFT = zeros(Float32, Npre)          # pre trace, τ_x (times scale[2])
     o1::VFT = zeros(Float32, Npost)         # post trace, τ_minus (times scale[3])
     o2::VFT = zeros(Float32, Npost)         # post trace, τ_y (times scale[4])
-    last_pre::VFT = zeros(Float32, Npre)    # Last pre-synaptic spike time
-    last_post::VFT = zeros(Float32, Npost)  # Last post-synaptic spike time
+    last_pre::TimeVector = zeros(Npre)    # Last pre-synaptic spike time
+    last_post::TimeVector = zeros(Npost)  # Last post-synaptic spike time
     initialized::VBT = [false]
     active::VBT = [true]
     scale::VDT = ones(4)        # factors of the stored traces (r1, r2, o1, o2)
     decay::VDT = fill(NaN, 9)   # cached dt, τs and decay factors (_decay_factors!)
+    last_call::TimeVector = [-Inf]   # time of the clock at the last step (follow_clock!)
 end
+
+_event_times(v::STDPTripletVariables) = (v.last_pre, v.last_post)
 
 function plasticityvariables(param::STDPTriplet, Npre, Npost)
     return STDPTripletVariables(Npre = Npre, Npost = Npost, VFT = _vft(param))

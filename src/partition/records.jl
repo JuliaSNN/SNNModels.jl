@@ -25,12 +25,16 @@ would overflow during the run, and point the dense records of the slices to thei
 function _open_records!(pm::PartitionedModel, nsteps::Int, duration)
     foreach(i -> _check_same_monitors(pm, i), eachindex(pm.pops))
     _drop_cleared_spikes!(pm)                            # a cleared record can be told until its buffer is allocated again
-    _allocate_records!(pm.pops, (), (), Float32(pm.dt), Float32(duration))
+    foreach(pop -> _follow_records!(pop, ClockReading(pm.parts[1].time), get_time(pm.parts[1].time)), pm.pops)
+    _allocate_records!(pm.pops, (), (), pm.dt, duration)
     for (i, pop) in enumerate(pm.pops), variable in pm.monitors[i]
         variable.dense && _ensure_samples!(pop, variable.key, pm.parts[1].time, nsteps)
         for (part, rows) in zip(pm.parts, variable.rows)
             rows === nothing || _open_rows!(part.P[i], pop, variable, rows)
         end
+    end
+    for part in pm.parts, (i, log) in part.firelogs
+        log.end_time = get(pm.pops[i].records[:end_time], :fire, NaN)
     end
     foreach(part -> _reserve_logs!(part, pm, nsteps), pm.parts)
     return nothing
@@ -57,9 +61,8 @@ end
 function _ensure_samples!(pop::AbstractPopulation, key::Symbol, T::Time, nsteps::Int)
     meta = pop.records[:meta]
     period = meta[:period][key]
-    first_step = Int(T.tt[1]) + (get_time(T) > 0)        # a model at time 0 is sampled before its first step
-    # the recorder reads the step counter as a Float32
-    samples = count(step -> Float32(step) % period == 0, first_step:(Int(T.tt[1])+nsteps))
+    before = get_step(T) - (get_time(T) == 0)            # a model at time 0 is sampled before its first step
+    samples = fld(get_step(T) + nsteps, period) - fld(before, period)
     missing_samples = samples - meta[:allocated][key]
     missing_samples > 0 && _extend_dense!(pop.records, meta, key, missing_samples)
     return nothing
@@ -76,7 +79,8 @@ function _open_rows!(q::AbstractPopulation, pop::AbstractPopulation, variable::M
     else
         q.records[:sr][key] = pop.records[:sr][key]
     end
-    q.records[:start_time][key] = NaN32                  # first sample of this run
+    q.records[:start_time][key] = NaN                    # first sample of this run
+    q.records[:end_time][key] = get(pop.records[:end_time], key, NaN)       # the sample at time 0 is not taken twice
     return nothing
 end
 
@@ -97,14 +101,15 @@ function _reserve_logs!(part::Partition, pm::PartitionedModel, nsteps::Int)
     return nothing
 end
 
-# Record the slices of a partition at the time `T`: dense variables into the rows of the original buffers, spikes into the logs.
-function _record_partition!(part::Partition, T::Time)
+# Record the slices of a partition at the time `T`: dense variables into the rows of the original buffers, spikes into the logs. `first_sample`: the sample
+# before the first step. The records of the original populations follow the clock once per run (`_open_records!`), those of the slices hold no time.
+function _record_partition!(part::Partition, T::Time, first_sample::Bool = false)
     for p in part.P
-        record!(p, T)
-        nothing                       # keeps the value of `record!` from being boxed
+        isempty(p.records) || _record!(p, T, first_sample)
+        nothing                       # keeps the value of `_record!` from being boxed
     end
     for (i, log) in part.firelogs
-        _log_spikes!(log, part.P[i], T)
+        _log_spikes!(log, part.P[i], T, first_sample)
     end
     return nothing
 end
@@ -118,6 +123,8 @@ function _close_records!(pm::PartitionedModel)
     for (i, pop) in enumerate(pm.pops), variable in pm.monitors[i]
         _close_variable!(pop, variable, [part.P[i].records for part in pm.parts])
     end
+    clock = pm.parts[1].time                             # the time of the last recorded step
+    foreach(pop -> _follow_records!(pop, ClockReading(clock), get_time(clock)), pm.pops)
     return nothing
 end
 
@@ -132,7 +139,7 @@ function _close_variable!(pop::AbstractPopulation, variable::MonitoredVariable, 
         _append_samples!(pop.records[key], variable, [records[p][key] for p in recording], rows[recording])
         foreach(p -> empty!(records[p][key]), recording)
     end
-    _extend_sample_times!(pop, key, one[:start_time][key], get(one[:end_time], key, NaN32))
+    _extend_sample_times!(pop, key, one[:start_time][key], get(one[:end_time], key, NaN))
     return nothing
 end
 
@@ -152,8 +159,9 @@ end
 # The first run sets the start of a record, every run its end; `start` is `NaN` when nothing was sampled.
 function _extend_sample_times!(pop, key::Symbol, start, stop)
     isnan(start) && return nothing
-    isnan(get(pop.records[:start_time], key, NaN32)) && (pop.records[:start_time][key] = start)
-    pop.records[:end_time][key] = stop
+    start_time, end_time = _sample_times!(pop.records, :start_time), _sample_times!(pop.records, :end_time)
+    isnan(get(start_time, key, NaN)) && (start_time[key] = start)
+    end_time[key] = stop
     return nothing
 end
 
@@ -168,6 +176,11 @@ original records during the run and need no merge. Spikes whose record was clear
 discarded, as the rest of the record.
 """
 function merge_records!(pm::PartitionedModel)
+    pm.nparts > 1 && _is_reset(pm) ? _take_reset!(pm) : _merge_logs!(pm)
+    return nothing
+end
+
+function _merge_logs!(pm::PartitionedModel)
     _drop_cleared_spikes!(pm)
     for (i, pop) in enumerate(pm.pops)
         logs = FireLog[log for part in pm.parts for (k, log) in part.firelogs if k == i]
@@ -194,7 +207,7 @@ function _append_spikes!(pop::AbstractPopulation, logs::Vector{FireLog}, in_orde
     buffer = MergeBuffer(in_order || !ascending ? 0 : pop.N, length(logs))
     merged = 0
     while merged < total
-        step = minimum(k -> next[k] > length(logs[k].steps) ? typemax(Int32) : logs[k].steps[next[k]], eachindex(logs))
+        step = minimum(k -> next[k] > length(logs[k].steps) ? typemax(Int64) : logs[k].steps[next[k]], eachindex(logs))
         start = n + merged + 1
         for (k, log) in enumerate(logs)
             if next[k] <= length(log.steps) && log.steps[next[k]] == step

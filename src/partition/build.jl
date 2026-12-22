@@ -80,8 +80,8 @@ end
 Split a network into `nparts` partitions, to be run on as many threads with `sim!(pm, duration)` or `train!(pm, duration)`.
 
 The populations, connections and stimuli are copied into the partitions: the original objects are not modified by a run, except their
-records and their clock, and changing them after the call does not reach the partitions. [`gather!`](@ref) writes the state back. The clock must not be
-changed between the runs (`ArgumentError` at the start of the next one).
+records and their clock, and changing them after the call does not reach the partitions. [`gather!`](@ref) writes the state back. The clock can
+be reset between two runs (`reset_time!`), but not changed otherwise: see [`run_partitioned!`](@ref).
 
 The components must be separate objects, as their constructors make them: two populations or two synapses with the same `id` (e.g. a `deepcopy`), an array
 or a mutable struct that two components hold and that a run may change, and a synapse or stimulus whose target vector was replaced after the
@@ -229,7 +229,7 @@ function partition(P::AbstractVector, C::AbstractVector, S::AbstractVector, npar
         copy!(Random.default_rng(), rng)
     end
     return PartitionedModel(Int(nparts), exchange, streams, D, dt, parts, pops, conns, stims, slices, sources, outboxes, in_order, turnovers,
-                            monitors, map(_monitor_settings, pops), layouts, conn_layouts, time, 0)
+                            monitors, map(_monitor_settings, pops), layouts, conn_layouts, time, 0, false)
 end
 
 function partition(model::NamedTuple, nparts::Integer; dt, assignment = nothing, kwargs...)
@@ -244,7 +244,7 @@ function _unsplit_model(P, C, S, dt::FT, exchange::Symbol, streams::Symbol, time
     whole = Partition{FT}(1, pops, conns, stims, Identity[], time, copy(Random.default_rng()))
     return PartitionedModel(1, exchange, streams, 1, dt, [whole], pops, conns, stims,
                             Vector{NeuronList}[[1:Int(p.N)] for p in pops], Int[], Vector{Outbox}[], Bool[], WholeTurnover[],
-                            Vector{MonitoredVariable}[], Dict{Symbol,Vector{Int}}[], PartitionLayout[], PartitionLayout[], time, 0)
+                            Vector{MonitoredVariable}[], Dict{Symbol,Vector{Int}}[], PartitionLayout[], PartitionLayout[], time, 0, false)
 end
 
 # Partition `p` of `network` (see `partition`: the parts of the model, the slices and what the partitions are cut from).
@@ -270,8 +270,8 @@ function _build_partition(network, p::Int, dt::FT, time, rng, streams::Symbol) w
     _seed_private_streams!(noise, rng, p)
     random = _random_updates(pops, layouts, [lists[p] for lists in slices], rng, streams)
 
-    # `time.dt` is not the step of the runs, but the recorder derives the sampling period of some variables from it, in a serial run too
-    clock = Time{FT}(; t = copy(time.t), tt = copy(time.tt), time.dt)
+    clock = Time{FT}()
+    update_time!(clock, time)                            # with the base of the time grid
     unchecked_draws = findall(_draws_unknown, layouts)
     merged_sources = [Int(pops[i].N) for (i, ordered) in zip(sources, in_order) if !ordered]
     merging = MergeBuffer(maximum(merged_sources; init = 0), length(slices[1]))
