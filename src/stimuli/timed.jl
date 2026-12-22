@@ -108,7 +108,7 @@ step only by its rounding is delivered in that step.
 - `rowptr`, `colptr`, `I`, `J`, `index`, `W`: sparse connectivity from `dsparse`.
 - `g::VFT`: target variable of `post` (shared); `VFT` follows the precision of `post`, as does `W`.
 - `next_spike::VFT`: time of the next spike (`Inf` when exhausted), rounded to the precision of `post`: for information, the
-  times compared with the clock are those of `param`.
+  times compared with the clock are those of `param`, and writing to `next_spike` has no effect. To skip or repeat spikes set `next_index`.
 - `next_index::Vector{Int}`: index of the next spike in `param` (`-1` when exhausted).
 - `fire::Vector{Bool}`: input neurons that fired in the last step (recordable with
   `monitor!(stim, :fire)`).
@@ -121,7 +121,8 @@ The spike times are times of the model. When the clock goes back, the stimulus g
 from the start of the list after a reset to 0 (see [`reset_time!`](@ref)).
 
 To reuse the stimulus with new spikes call `update_spikes!` or `shift_spikes!`, which also
-rewind `next_index`/`next_spike`.
+rewind `next_index`/`next_spike`. Both change the parameter object, which is shared: every stimulus built with the same `param` (e.g. the
+elements of a [`MultiCompartmentStimulusGroup`](@ref)) gets the new times, and is not rewound.
 
 # Example
 ```julia
@@ -267,7 +268,8 @@ function stimulate!(
     end
     spiking.n = 0
     t = get_time(time)
-    # the times are read from the list: `next_spike` is rounded to the precision of the target. `next_index == -1`: no spike left
+    # The times are read from the list: `next_spike` is rounded to the precision of the target.
+    # `next_index == -1` means that no spike is left.
     while 1 <= next_index[1] <= length(spiketimes) && _reached(spiketimes[next_index[1]], t, dt)
         j = neurons[next_index[1]] # loop on presynaptic neurons
         fire[j] = true
@@ -348,8 +350,8 @@ end
     shift_spikes!(spiketimes::Vector{<:AbstractFloat}, delay::Number)
 
 Add `delay` (ms, may be negative) to every element of `spiketimes`, in place. The sum is computed in `Float64`. In a `Vector{Float32}`
-the result is rounded: a warning (once per session) says so when the times reach 1048576 ms (17 min), where the spacing of `Float32`
-is 0.125 ms. Use a `Vector{Float64}`, the type built by [`SpikeTimeParameter`](@ref), for longer simulations.
+the result is rounded: a warning (once per session) says so when the times reach 524288 ms (9 min), where the spacing of `Float32`
+is 0.06 ms. Use a `Vector{Float64}`, the type built by [`SpikeTimeParameter`](@ref), for longer simulations.
 """
 function shift_spikes!(spiketimes::AbstractVector{<:AbstractFloat}, delay::Number)
     delay64 = _ms64(delay)
@@ -358,10 +360,11 @@ function shift_spikes!(spiketimes::AbstractVector{<:AbstractFloat}, delay::Numbe
     return spiketimes
 end
 
-# Warn (once) when the times of a Float32 spike list are too large for it, whatever the time step (0.1 ms or more between neighbours).
+# Warn (once) when the times of a Float32 spike list are too large for it, whatever the time step (more than 0.05 ms between neighbours,
+# from 2^19 ms).
 _check_spike_rounding(spiketimes) = nothing
 function _check_spike_rounding(spiketimes::AbstractVector{Float32})
-    any(t -> _float32_rounds(t, 0.1), spiketimes) || return nothing
+    any(t -> _float32_rounds(t, 0.05), spiketimes) || return nothing
     _warn_float32_times("Float32 spike list of a SpikeTimeStimulus",
                         "Build the parameter with `SpikeTimeParameter(spiketimes, neurons)`, which stores Float64 times.")
     return nothing

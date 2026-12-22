@@ -8,7 +8,7 @@ then act one step late or early. The functions here give a Float32 time the valu
 
 Inputs: a time from the user (spike list, interval, bound of a reader) and the time of the clock.
 Outputs: its Float64 value (`_ms64`, for constructors and readers), or the comparison itself (`_reached`, `_same_time`, called at every
-step). None allocates.
+step). The comparisons never allocate; `_ms64` does for a Float32 below about 1e-3 ms.
 
 At `dt = 0.125` ms and below 2^21 ms the clock is exact in Float32, and all of this reduces to the plain comparisons.
 =#
@@ -51,11 +51,12 @@ const _TIME_TOLERANCE = 1e-6
     _reached(a, t, dt)
 
 Whether the user time `a` is reached at the clock time `t` of a simulation with step `dt`: `a <= t`, up to rounding. A Float32 time
-that is above `t` only by its own rounding (it is not above `Float32(t)`, and less than half a step away) counts as reached. No allocation.
+that is above `t` only by its own rounding (it is not above `Float32(t)`, and less than half a step away) counts as reached; a `Float64`
+time is taken exactly. No allocation.
 """
 @inline function _reached(a::Real, t::Float64, dt::Real)
     a <= t + _TIME_TOLERANCE * dt && return true
-    return _is_float32_value(a) && a <= Float32(t) && a - t < dt / 2
+    return a isa Float32 && a <= Float32(t) && a - t < dt / 2
 end
 
 """
@@ -65,7 +66,7 @@ Whether the user time `a` and the clock time `t` are the same time up to roundin
 """
 @inline function _same_time(a::Real, t::Float64, dt::Real)
     abs(a - t) <= _TIME_TOLERANCE * dt && return true
-    return _is_float32_value(a) && a == Float32(t) && abs(a - t) < dt / 2
+    return a isa Float32 && a == Float32(t) && abs(a - t) < dt / 2
 end
 
 # Bound `x` given by the user, to compare with stored times of type `FT`: the same rounding for Float32 times, the decimal value for Float64.
@@ -84,7 +85,7 @@ _ms64_axis(x::AbstractVector) = x
 Say, once per session and message, that times were rounded to Float32 by more than 0.05 ms, and how to avoid it.
 """
 @noinline _warn_float32_times(what::String, alternatives::String) =
-    @warn "$what: the times are rounded, Float32 numbers are 0.125 ms apart from 17 min and 0.25 ms from 35 min. $alternatives" maxlog = 1 _id = Symbol(what)
+    @warn "$what: the times are rounded, Float32 numbers are 0.06 ms apart from 9 min, 0.125 ms from 17 min and 0.25 ms from 35 min. $alternatives" maxlog = 1 _id = Symbol(what)
 
 # Whether the time `t` given by the user may have lost the step it was meant for by a conversion to Float32: neighbouring Float32 numbers
 # are more than `spacing` (ms) apart. A whole number of ms is taken as intended where Float32 holds all of them (below 2^24 ms).

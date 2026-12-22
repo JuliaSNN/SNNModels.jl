@@ -34,7 +34,8 @@ plasticity, metaplasticity components).
   or after `reset_time!`) shifts the times they store, so that past events keep their age: see [`reset_time!`](@ref).
 - `perturbation!`: optional function called before every step as
   `perturbation!(; P, C, S, t, dt, start_time)`, with `t` the time (ms, `Float64`) since the start of the run (`0`, `dt`, `2dt`, ...),
-  `start_time` the model time at its start (`Float64`) and `dt` in the precision of the clock.
+  `start_time` the model time at its start (`Float64`) and `dt` in the precision of the clock. Compare `t` with `Float64` times: a `Float32`
+  threshold such as `k * 0.1f0` can lie just above the time it names and act one step later.
 - `pbar = false`: show a progress bar with the running firing rates of the populations that
   record `:fire`.
 - `neurons_per_thread = nothing`: chunk size of the threaded updates for this run (`nothing` keeps the current
@@ -296,7 +297,8 @@ or `STPParam`. Use [`train!`](@ref) for plastic networks.
   or after `reset_time!`) shifts the times they store, so that past events keep their age: see [`reset_time!`](@ref).
 - `perturbation!`: optional function called before every step as
   `perturbation!(; P, C, S, t, dt, start_time)`, with `t` the time (ms, `Float64`) since the start of the run (`0`, `dt`, `2dt`, ...),
-  `start_time` the model time at its start (`Float64`) and `dt` in the precision of the clock.
+  `start_time` the model time at its start (`Float64`) and `dt` in the precision of the clock. Compare `t` with `Float64` times: a `Float32`
+  threshold such as `k * 0.1f0` can lie just above the time it names and act one step later.
 - `pbar = false`: show a progress bar with the running firing rates of the populations that
   record `:fire`.
 - `neurons_per_thread = nothing`: chunk size of the threaded updates for this run (`nothing` keeps the current

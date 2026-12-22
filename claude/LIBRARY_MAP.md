@@ -114,10 +114,11 @@ Spiketimes = Vector{Vector{Float32}}  # one inner vec per neuron
 VBT = Vector{Bool}
 VIT = Vector{Int}
 
-mutable struct Time
-    t::Vector{Float32}   # [current_time_ms]; vector for mutability
-    tt::Vector{Int32}    # [current_timestep]
-    dt::Float32          # default 0.125ms
+mutable struct Time{FT}  # FT: precision of the model
+    t::Vector{Float64}   # [current_time_ms], computed from the counter; vector for mutability
+    tt::Vector{Int64}    # [current_timestep]
+    dt::FT               # default 0.125ms; writing it rebuilds the time grid
+    t0, tt0, dt64, steps_per_ms   # base of the time grid
 end
 ```
 
@@ -480,7 +481,7 @@ neurons(stim)                   # → vector of targeted neuron indices
 
 **`SpikeTimeStimulus`** (timed.jl):
 - CSR sparse structure identical to SpikingSynapse
-- Delivers to `g` at exact times via `next_spike`/`next_index` cursors (O(1) per step, no search)
+- Delivers to `g` at exact times via the `next_index` cursor (O(1) per step, no search)
 - `SpikeTimeParameter` constructors:
   ```julia
   SpikeTimeParameter(times::Vector, neurons::Vector{Int})            # sorts; times stored in Float64
@@ -776,7 +777,7 @@ obj.records[:perturbation][variable::Symbol][condition::String]
     = PerturbationStore         # mutable; dense: data::Vector{Float32} (N x sum(T), column-major),
                                 #   offsets (CSR, length+1: window j = columns offsets[j]:offsets[j+1]-1),
                                 #   tstart, tend, ids, next_id
-    | PerturbationSpikeStore    # mutable; :fire: times::Vector{Float32}, neuron::Vector{Int32}, offsets (CSR),
+    | PerturbationSpikeStore    # mutable; :fire: times::Vector{Float64}, neuron::Vector{Int32}, offsets (CSR),
                                 #   tstart, tend, ids, next_id
 ```
 Both have `version` (1) and `N`. Window ids (`ids`, argument `n` of `clear_*`) are never reused: `next_id` is

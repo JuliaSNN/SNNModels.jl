@@ -3,7 +3,7 @@
 ## Unreleased
 
 Correctness release: the simulation time and the step counter are exact for any run length. Results at `dt = 0.125` ms below 2097 s (35 min) are bit-identical
-to 2.6.2; other long runs change, see below. Models that reset their clock and models with `AggregateScaling` change at any length. There is no option to
+to 2.6.2, except for `Float64` spike lists with times off the grid of time steps (see "Changed types"); other long runs change, see below. Models that reset their clock and models with `AggregateScaling` change at any length. There is no option to
 reproduce the old behaviour.
 
 ### Fixed (RESULTS CHANGE)
@@ -55,7 +55,10 @@ No limit of a counter or of a time is passed silently any more.
 - `get_time` returns `Float64` for every model precision; `t` and `start_time` in `perturbation!`, and the time given to the `rate` function of `PoissonVariable`, are `Float64`. A user function restricted to `t::Float32` must accept `Float64`.
 - `get_step` returns an `Int` (was a `Float32`). `Time.t` is a `Vector{Float64}` and `Time.tt` a `Vector{Int64}`; `eltype(time.t)` no longer gives the precision of the model, use `float_type(time)`. `T.t[1]` and `T.tt[1]` can still be written: the clock continues from there. `get_interval` returns a `Float64` range with one point per step.
 - `SpikeTimeParameter(...)` stores the spike times in `Float64` (the keyword form keeps the vector given); a `Float32` time is read as its decimal value (`10.3f0` is 10.3 ms). The stimulus always shares the parameter object given by the user, in both precisions. `PoissonInterval` stores its intervals in `Float64`.
-  A `Float64` spike time is compared exactly with the clock: one that lies above the end of a step by less than the `Float32` rounding is now delivered in the next step.
+  A `Float64` spike time is compared exactly with the clock: one that lies above the end of a step by less than the `Float32` rounding is now delivered in the next step, the first that ends at or after the spike (2.6.2 delivered it one step early, at any `dt`).
+  A `Float32` time from 2^19 ms (9 min) on is no longer exact enough for steps of 0.1 ms and gives a warning.
+- The delivery of a `SpikeTimeStimulus` reads the times of its list: writing to `stim.next_spike` (to skip or postpone a spike) has no effect any more, set `stim.next_index` or change the list.
+- `t` in `perturbation!` and in the `rate` function of `PoissonVariable` being `Float64`, a comparison with a `Float32` threshold can change by one step: `0.3f0` is 0.300000012, so `t >= 0.3f0` holds from 0.4 ms at `dt = 0.1` ms. Use `Float64` thresholds.
 - `last_spike` of the short-term plasticity, `last_pre`/`last_post` of the STDP rules, recorded spike times, `start_time`/`end_time` of the records and the times of the perturbation stores (layout version 2) are `Float64`. A recorded spike takes 12 bytes instead of 8.
 - `spiketimes(p)` still returns `Spiketimes` (`Float32`), with a warning when this rounds by more than 0.05 ms. New: `spiketimes(Float64, p; interval)` returns the exact times and the keyword `origin` gives times relative to a reference. The statistics on populations use the exact times, and those on
   spike trains accept `Float64` trains. New population methods of `ISI_CV`.

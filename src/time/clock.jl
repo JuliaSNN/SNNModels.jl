@@ -42,7 +42,7 @@ end
     _step_count(duration, dt64, what = "duration") -> Int
 
 Number of steps of `dt64` ms in a run of `duration` ms, the same for `sim!` and `train!`: the nearest integer to `duration / dt64` when
-they agree within the rounding of `duration`, else the last whole step; 0 for a negative duration. Throws an
+they agree within one Float32 spacing of `duration` (a Float64 duration often comes from a product with a Float32 number, as the unit constants), else the last whole step; 0 for a negative duration. Throws an
 `ArgumentError` that names the quantity (`what`) if it is not finite or if the number of steps does not fit an `Int`.
 """
 function _step_count(duration::Real, dt64::Float64, what::String = "duration")
@@ -52,9 +52,8 @@ function _step_count(duration::Real, dt64::Float64, what::String = "duration")
     abs(steps) < 2.0^63 || throw(ArgumentError(
         "$what = $duration ms is $steps steps of $dt64 ms: more than an Int64 step count holds ($(typemax(Int64)))"))
     nearest = round(steps)
-    # 1e-6 step covers the rounding of a Float64 duration; one computed in Float32 (`100.7f0`) is known to one Float32 spacing only
-    from_float32 = _is_float32_value(duration) && !isinteger(duration)
-    tolerance = 1e-6 + (from_float32 ? eps(Float32(duration)) / dt64 : 0.0)
+    # `1000.0 * 0.7f0` is 699.999988: the error of a Float32 factor is one Float32 spacing of the result
+    tolerance = 1e-6 + eps(Float32(duration)) / dt64
     count = abs(steps - nearest) <= tolerance ? nearest : floor(steps)
     return max(0, Int(count))
 end
@@ -109,7 +108,7 @@ the written values; for an earlier time see [`reset_time!`](@ref).
 # Fields
 - `t::Vector{Float64}`: current time (ms), `t[1]`.
 - `tt::Vector{Int64}`: number of integration steps performed, `tt[1]`.
-- `dt::FT`: time step (ms) of the last update.
+- `dt::FT`: time step (ms) of the last update. Writing it rebuilds the time grid; the next `update_time!` sets it to the step of the run.
 - `t0`, `tt0`, `dt64`, `steps_per_ms`: base of the time grid: `t[1] = t0 + (tt[1] - tt0) / steps_per_ms`, or
   `t0 + (tt[1] - tt0) * dt64` if 1 ms is not a whole number of steps (`steps_per_ms = 0`). `dt64` is the decimal value of `dt`.
 
@@ -137,6 +136,9 @@ mutable struct Time{FT<:AbstractFloat}
     end
 end
 
+# positional form with vectors: the precision of the model is that of `dt`
+Time(t::AbstractVector{<:Real}, tt::AbstractVector{<:Integer}, dt::FT) where {FT<:AbstractFloat} = Time{FT}(t, tt, dt)
+
 Time{FT}(; t = [0.0], tt = [0], dt = FT(0.125)) where {FT<:AbstractFloat} = Time{FT}(_ms64.(t), tt, dt)
 Time(; kwargs...) = Time{Float32}(; kwargs...)
 
@@ -154,19 +156,27 @@ Time(time::Number; dt::Real = 0.125f0) = Time{Float32}(time; dt)
 # Take the current pair (time, step) as the base of the grid. A time so large that a step would not change it is refused here.
 function _set_base!(T::Time)
     _resolves_steps(T.t[1], T.dt64) || _clock_resolution_error(T.t[1], T.dt64)
-    T.t0, T.tt0 = 0.0, 0
     # a time that lies on the grid of step 0 keeps that base: its later values are rounded once, as in a run from 0
-    _grid_time(T) == T.t[1] || (T.t0 = T.t[1]; T.tt0 = T.tt[1])
+    T.t0, T.tt0 = 0.0, 0
+    if _grid_time(T) != T.t[1]
+        T.t0, T.tt0 = T.t[1], T.tt[1]
+    end
     return T
 end
 
 # New `dt`, or time / counter written from outside: continue from the current values. Not inlined: rare.
 @noinline function _rebase!(T::Time{FT}, dt::FT) where {FT}
     if dt != T.dt
-        T.dt = dt
         T.dt64, T.steps_per_ms = _time_grid(dt)
+        setfield!(T, :dt, dt)
     end
     return _set_base!(T)
+end
+
+# `T.dt = dt` from outside: the grid always belongs to the stored `dt`
+function Base.setproperty!(T::Time{FT}, name::Symbol, value) where {FT}
+    name === :dt && return (_rebase!(T, FT(value)); value)
+    return setfield!(T, name, convert(fieldtype(Time{FT}, name), value))
 end
 
 """
@@ -190,7 +200,8 @@ end
 
 function update_time!(T::Time{FT}, other::Time) where {FT}
     T.t[1], T.tt[1] = other.t[1], other.tt[1]
-    T.dt, T.dt64, T.steps_per_ms = FT(other.dt), other.dt64, other.steps_per_ms
+    setfield!(T, :dt, FT(other.dt))
+    T.dt64, T.steps_per_ms = other.dt64, other.steps_per_ms
     T.t0, T.tt0 = other.t0, other.tt0
     return nothing
 end

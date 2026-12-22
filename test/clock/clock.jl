@@ -139,11 +139,35 @@ const FLOAT32_STOP_MS = 2.0^21
             @test get_time(T) == 600_000.1 && get_step(T) == 6_000_001
             @test t[1] == 600_000.0
             @test get_time(Time{FT}(; t = Float32[0.5], tt = [4], dt = 0.125)) == 0.5
+            # positional form: the precision is that of dt
+            T = Time(Float32[0], Int32[0], FT(0.1))
+            @test T isa Time{FT} && get_time(advance!(T, FT(0.1), 3)) == 0.3
         end
         # a Float32 start time means its decimal value
         @test get_time(Time(0.3f0; dt = 0.1f0)) == 0.3
         @test get_step(Time(0.3f0; dt = 0.1f0)) == 3
         @test get_step(Time(DAY_MS; dt = 0.01f0)) == 8_640_000_000   # beyond Int32
+    end
+
+    @testset "a dt written from outside takes effect: $old to $new" for (old, new) in ((0.125f0, 0.1f0), (0.1f0, 0.125f0), (0.1f0, 0.3f0))
+        exact(dt) = parse(Float64, string(dt))
+        # before any step, and in the middle of a run
+        for steps_before in (0, 80)
+            T = advance!(Time(; dt = old), old, steps_before)
+            T.dt = new
+            @test get_dt(T) === new
+            advance!(T, new, 1000)
+            @test get_time(T) ≈ steps_before * exact(old) + 1000 * exact(new) atol = 1e-9
+            @test get_step(T) == steps_before + 1000
+        end
+        # written, then run with another dt
+        T = Time(; dt = old); T.dt = new
+        @test get_time(advance!(T, old, 1000)) == 1000 * exact(old)
+        model = compose(; E = IF(N = 1), silent = true)
+        model.time.dt = new
+        sim!(model, 900.0; dt = new)
+        @test get_time(model) ≈ 900 atol = 1e-9
+        @test_throws ArgumentError (T.dt = 0)
     end
 
     @testset "get_interval has one point per step" begin
@@ -170,6 +194,9 @@ end
             (10.0f0, 0.1f0, 100), (10.0, 0.1f0, 100), (10.0, 0.1, 100), (10, 0.125, 80),
             (100.0, 0.1f0, 1000), (100.0f0, 0.05f0, 2000), (1000.0, 0.05f0, 20_000),
             (0.3, 0.1f0, 3), (0.3f0, 0.1f0, 3), (0.7f0, 0.1f0, 7), (100.7f0, 0.1f0, 1007), (100.7, 0.1f0, 1007),
+            # Float64 products with a Float32 factor, a dt that is not a decimal number
+            (1000.0 * 0.7f0, 0.1f0, 7000), (1000.0 * 0.9f0, 0.1f0, 9000), (100.0 * 0.7f0, 0.1f0, 700), (1000.0 * 0.6f0, 0.1f0, 6000),
+            (1000.0 * 0.01f0, 0.01f0, 1000), (1000.0, 1.0f0 / 3, 3000), (1000.0f0, 1.0f0 / 3, 3000), (1000.0, 0.3f0, 3333),
             (10.06, 0.125, 80), (10.06f0, 0.125f0, 80),   # a duration between two steps: the last whole step
             (0.05, 0.1f0, 0), (0.0, 0.1f0, 0), (-5.0, 0.1f0, 0),
             (100_000.0, 0.1f0, 1_000_000), (100_000.0f0, 0.1f0, 1_000_000),

@@ -13,7 +13,7 @@ abstract type PoissonStimulusParameter <: AbstractStimulusParameter end
 Rate parameter of a [`PoissonStimulus`](@ref) whose rate is a function of time.
 
 At every step the rate is `rate(get_time(time), variables)`: `rate` must accept the current
-time (ms, a `Float64`) and the `variables` dictionary and return a rate in library units (use `Hz`).
+time (ms, a `Float64`; compare it with `Float64` times, a threshold such as `k * 0.1f0` can act one step later) and the `variables` dictionary and return a rate in library units (use `Hz`).
 `variables` can be changed at runtime with `set_variable!(stim, key, value)`.
 
 # Fields
@@ -104,6 +104,14 @@ PoissonInterval
     μ::R = 1.0f0
     active::VBT = [true]
 end
+
+# Bounds given in Float32 are read as their decimal value (`20.3f0` as 20.3 ms), like the spike lists. A `Float64` list is stored as it is and
+# stays shared with the user.
+function snn_kw_finalize(::Type{T}, f::NamedTuple) where {T<:PoissonInterval{<:Any,Vector{Vector{Float64}}}}
+    f.intervals isa Vector{Vector{Float64}} && return f
+    return merge(f, (; intervals = _float64_intervals(f.intervals)))
+end
+_float64_intervals(intervals) = Vector{Float64}[Float64[_ms64(bound) for bound in interval] for interval in intervals]
 
 # the bounds are times: they keep their type and are shared with the parameter given by the user
 function convert_precision(param::PoissonInterval{R,VVFT}, ::Type{T}) where {R,VVFT,T<:AbstractFloat}

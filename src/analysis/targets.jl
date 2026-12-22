@@ -215,7 +215,7 @@ computed on the spikes inside `[t0, t1] = [interval[1], interval[end]]`. ``P_A``
 of spikes of A with a spike of B within ``\pm\Delta t``; ``T_A`` is the length of the union of the
 windows ``[s - \Delta t, s + \Delta t]`` around the spikes of A, clipped to `[t0, t1]`, divided by
 `t1 - t0`. A term with ``P T = 1`` (0/0) is 1, as in Elephant; the result is 0 if either train has
-no spike in the interval. The inputs are not modified.
+no spike in the interval. The inputs are not modified; a `Float32` and a `Float64` train can be combined.
 
 The coefficient saturates when ``\Delta t`` times the firing rate is about 1 or more (``T \to 1``):
 choose ``\Delta t`` much shorter than the inter-spike interval.
@@ -239,6 +239,10 @@ function STTC(spiketrainA::Vector{T}, spiketrainB::Vector{T}, Δt::Real, interva
     B = _restrict(_sorted(spiketrainB), t0, t1)
     _sttc_pair(A, B, _tile_fraction(A, Δt, t0, t1), _tile_fraction(B, Δt, t0, t1), Δt)
 end
+
+# trains of different precisions: computed in Float64
+STTC(A::Vector{<:AbstractFloat}, B::Vector{<:AbstractFloat}, Δt::Real, interval::AbstractVector) =
+    STTC(Vector{Float64}(A), Vector{Float64}(B), Δt, interval)
 
 """
     tile_interval(spiketrainA::Vector{<:AbstractFloat}, Δt::Real, interval::AbstractVector)

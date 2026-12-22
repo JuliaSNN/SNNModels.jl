@@ -63,6 +63,7 @@ end
     _ts("start_times",     "clock/start_times.jl")
     _ts("old_files",       "clock/old_files.jl")
     _ts("reset",           "clock/reset.jl")
+    _ts("late_trains",     "clock/late_trains.jl")
     _ts("limits",          "clock/limits.jl")
 end
 

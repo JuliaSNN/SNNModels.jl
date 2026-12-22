@@ -188,7 +188,9 @@ end
             @test first(firing_rate(E; interval = grid(start), time_average = true)) ≈
                   first(firing_rate(reference; interval = grid(0.0), time_average = true))
             # bins of one step: the spikes are all on bin edges
-            bins(p, t0) = first(bin_spiketimes(p; interval = range(t0; step = Float64(string(dt) |> x -> parse(Float64, x)), length = 4000), do_sparse = false))
+            bin_width = parse(Float64, string(dt))
+            bin_edges(t0) = range(t0; step = bin_width, length = 4000)
+            bins(p, t0) = first(bin_spiketimes(p; interval = bin_edges(t0), do_sparse = false))
             @test bins(E, start) == bins(reference, 0.0)
             @test bins(E, start)[:, 2:end] |> sum == count(t -> 0 < t < 4000 * dt - 1e-3, reduce(vcat, spiketimes(Float64, reference)))
             @test all(isapprox.(isi(E), isi(reference); atol = 1e-5))

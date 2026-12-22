@@ -126,6 +126,17 @@ end
         end
     end
 
+    @testset "Float64 spikes off the grid of steps: start $start ms, dt = $dt" for start in (0.0, 600_000.0, 2_100_000.0, 4_200_000.0, 86_400_000.0),
+        dt in (0.1f0, 0.125f0, 0.05f0)
+
+        # delivered in the first step that ends at or after the spike, also for times that are Float32 numbers (multiples of 0.25 ms and 1/32 ms)
+        rng = MersenneTwister(6)
+        relative = sort(vcat(rand(rng, N ÷ 2) .* 90, rand(rng, 1:360, N ÷ 4) ./ 4, rand(rng, 1:2880, N ÷ 4) ./ 32))
+        steps_per_ms = round(Int, 1 / dt)
+        expected = [ceil(Int, t * steps_per_ms - 1e-5) for t in relative]
+        @test _delivery_steps(SpikeTimeParameter(start .+ relative, collect(1:N)), N, start, dt, nsteps) == expected
+    end
+
     @testset "the list is Float64 and shared with the user" begin
         for FT in (Float32, Float64)
             E = IF(N = 5, VFT = Vector{FT}, param = IFParameter(; FT), synapse = DoubleExpSynapse(; FT), spike = PostSpike(; FT))
@@ -188,6 +199,22 @@ end
         E64 = IF(N = 3, VFT = Vector{Float64}, param = IFParameter(FT = Float64), synapse = DoubleExpSynapse(FT = Float64), spike = PostSpike(FT = Float64))
         stim = Stimulus(PoissonInterval(rate = 1kHz, intervals = [[1.0f0, 2.0f0]]), E64, :ge)
         @test float_type(stim.param) == Float64 && stim.param.intervals isa Vector{Vector{Float64}}
+        # bounds in Float32 are read as decimal values; a Float64 list stays shared
+        @test PoissonInterval(rate = 1kHz, intervals = [Float32[10.3, 20.7]]).intervals == [[10.3, 20.7]]
+        bounds = [[1.0, 2.0]]
+        @test PoissonInterval(rate = 1kHz, intervals = bounds).intervals === bounds
+        stim = Stimulus(PoissonInterval(rate = 1kHz), E, :ge)
+        set_intervals!(stim, [Float32[10.3, 20.7]])
+        @test stim.param.intervals == [[10.3, 20.7]]
+        # a parameter with Float32 storage, as read from older files: one warning when bounds are rounded
+        old = PoissonInterval{Float32,Vector{Vector{Float32}}}(1.0f0, [Float32[1, 2]], 1.0f0, [true])
+        stim = Stimulus(old, E, :ge)
+        logger = Test.TestLogger(respect_maxlog = true)
+        SNNModels.Logging.with_logger(logger) do
+            set_intervals!(stim, [[10.3, 20.7]])
+            foreach(_ -> set_intervals!(stim, [[2_100_000.1, 2_100_000.4]]), 1:2)
+        end
+        @test count(r -> occursin("Float32 intervals", r.message), logger.logs) == 1
         # intervals set at run time on the default (empty) list
         stim = Stimulus(PoissonInterval(rate = 1kHz), E, :ge)
         set_intervals!(stim, [[2_100_000.1, 2_100_000.3]])
