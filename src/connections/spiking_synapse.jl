@@ -154,14 +154,17 @@ rule types are `LTPParameter` and `STPParameter`.
 - `records::Dict`: recorded variables.
 - `pre_spikes`, `post_spikes`: `SpikeIndex` lists of the neurons of `pre`/`post` that fired in the current step,
   shared by `forward!` and the event-driven rules (the population's own list when it keeps one).
-- `chunkptr::ChunkPtr`: cached sub-row pointers of the threaded kernels.
+- `chunkptr::ChunkPtr`: cached sub-row pointers of the threaded kernels and the threading decision of the step (not saved).
 
 # Threading
 With `neurons_per_thread > 0` (see `set_neurons_per_thread!`) and more than one thread, `forward!` and the
 event-driven STDP, iSTDP and STP updates are partitioned by postsynaptic range, with the chunks of the
 postsynaptic population. Each target receives its additions in serial order, so results are bit-identical
-for any number of threads. Synapses with fewer than `SNNModels.SYN_MIN_OPS[]` operations per step run serially;
-vSTDP and `iSTDPPotential` are always serial.
+for any number of threads. A synapse without plasticity runs serially in the steps with fewer than `SNNModels.SYN_MIN_OPS[]`
+operations (spikes times fan-out). A plastic synapse has one decision per step for all its kernels (delivery, weight passes,
+short-term plasticity): threaded when the running mean of its operations per step (window of 32 steps) reaches 1.25 times
+`SYN_MIN_OPS[]`, serial again below 0.75 times; `0` threads all, `typemax(Int)` none. The per-step kernels of vSTDP and
+`iSTDPPotential` are always serial, so only the delivery counts for the decision of such a synapse.
 
 # Notes
 - Precision: the synapse has the floating-point type `FT` of the target population (`float_type(post)`). `W`, `ρ`,
@@ -486,7 +489,7 @@ function forward!(c::SpikingSynapse, param::SpikingSynapseParameter, dt::Abstrac
     @unpack colptr, I, W, g = c
     spikes = presynaptic_spikes(c)
     Npost = length(c.fireI)
-    ptr = _syn_chunk_ptr(c.chunkptr, Npost, colptr, I, spikes)
+    ptr = _delivery_chunk_ptr(c, Npost, spikes, 0)
     # function barrier: the kernels are specialised on the efficacy (a vector, or `nothing` for ρ = 1) before any fork
     _forward_nodelay!(g, W, _efficacy_or_nothing(c), I, colptr, ptr, spikes, Npost)
 end
@@ -529,7 +532,43 @@ _efficacy_or_nothing(c) = isempty(c.ρ) ? nothing : c.ρ
 _chunkptr(c::SpikingSynapse) = c.chunkptr
 presynaptic_spikes(c::SpikingSynapse) = spike_list!(c.pre_spikes, c.fireJ)
 postsynaptic_spikes(c::SpikingSynapse) = spike_list!(c.post_spikes, c.fireI)
-prepare_spikes!(c::SpikingSynapse) = (_arm!(c.pre_spikes); _arm!(c.post_spikes))
+
+# A plastic synapse (long- or short-term rule) has one gate per step: delivery, STDP and STP take the same side (see `gate_step!`).
+@inline _is_plastic(c::SpikingSynapse) = !(c.LTPParam isa NoLTP && c.STPParam isa NoSTP)
+
+# Operations of one step of a plastic synapse, those of the kernels that can run threaded: the spikes times fan-out of the delivery
+# and, when the rule threads its weight passes, of those passes; plus the arrival pass of the delayed delivery (`Npost / 4`, as in
+# `forward!`). A rule with serial passes (`_rule_threads`) adds nothing for them: they do not gain from the fork.
+function _plastic_step_ops(c::SpikingSynapse)
+    ops = _spike_ops(presynaptic_spikes(c), c.colptr)
+    _rule_threads(c.LTPParam) && (ops += _spike_ops(postsynaptic_spikes(c), c.rowptr))
+    c.param isa SpikingSynapseDelayParameter && (ops += length(c.fireI) >> 2)
+    return ops
+end
+
+@inline function _step_gate!(c::SpikingSynapse)
+    cp = c.chunkptr
+    if Threads.nthreads() == 1 || nchunks(length(c.fireI), _BPC[]) == 1
+        gate_serial!(cp)
+    else
+        gate_step!(cp, _plastic_step_ops(c))
+    end
+    return nothing
+end
+
+function prepare_spikes!(c::SpikingSynapse)
+    _arm!(c.pre_spikes)
+    _arm!(c.post_spikes)
+    _is_plastic(c) && _step_gate!(c)
+    return nothing
+end
+
+# sub-row pointer table of the delivery of this step, or `nothing`: the gate of the step for a plastic synapse, the operations of the
+# step (`ops0` more from the caller) against `SYN_MIN_OPS` for the others
+@inline function _delivery_chunk_ptr(c::SpikingSynapse, Npost::Int, spikes, ops0::Int)
+    _is_plastic(c) && return _plastic_chunk_ptr(c.chunkptr, Npost, c.colptr, c.I)
+    return _syn_chunk_ptr(c.chunkptr, Npost, c.colptr, c.I, spikes, ops0)
+end
 release_spikes!(c::SpikingSynapse) = (_disarm!(c.pre_spikes); _disarm!(c.post_spikes))
 
 
@@ -551,7 +590,7 @@ function forward!(c::SpikingSynapse, param::SpikingSynapseDelayParameter, dt::Ab
     pos = param.pos[1]
     spikes = presynaptic_spikes(c)
     # the arrival pass over the Npost targets counts as Npost / 4 operations
-    ptr = _syn_chunk_ptr(c.chunkptr, Npost, colptr, I, spikes, Npost >> 2)
+    ptr = _delivery_chunk_ptr(c, Npost, spikes, Npost >> 2)
     # function barrier on the efficacy (vector or `nothing`) and on the delays (one per synapse, or one for all: delay_kernels.jl)
     d = length(delaysteps) == 1 ? delaysteps[1] : delaysteps
     _forward_delay!(g, W, _efficacy_or_nothing(c), I, colptr, ptr, spikes, Npost, d, buffer, pos, nslots)

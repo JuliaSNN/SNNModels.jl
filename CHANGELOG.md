@@ -1,5 +1,24 @@
 # SNNModels changelog
 
+## Unreleased
+
+Performance fix for plastic synapses with `neurons_per_thread > 0`. No change of results: bit-identical for every setting and thread count.
+
+### Improved
+
+- **One threading decision per plastic synapse.** The delivery, the weight passes of the STDP rules and the short-term plasticity of a synapse with a rule used to count different operations against `SYN_MIN_OPS`
+  (the delayed delivery added `Npost / 4` for its arrival pass, the weight passes did not), so at thresholds of 2000 to 3000 the delivery ran threaded and the weight passes serial, and the weights written by one
+  core were read by the others. Now `prepare_spikes!` decides once per step and synapse, from the running mean (window of 32 steps) of the operations of the synapse, and every kernel reads the decision. The decision switches to
+  threaded at 1.25 times `SYN_MIN_OPS[]` and back below 0.75 times, so it does not flip when the activity fluctuates around the threshold; it depends on the spikes only, never on time. `SYN_MIN_OPS[] = 0` threads every plastic
+  synapse and `typemax(Int)` none. A synapse without plasticity keeps the rule of the operations of the step. The weight passes of vSTDP, vSTDPDense and `iSTDPPotential` are serial: only the delivery counts for the decision of their synapse.
+  AdEx with STDP, 10 000 neurons, ms per simulated second at `neurons_per_thread = 512`, threshold 3000 (4 threads / 8 threads): 388 to 249 and 270 to 243; at threshold 2000: 364 to 248 and 293 to 243. Other networks change by
+  less than the repeat noise (see the pull request for the table); the default threshold stays 3000.
+- The state of the decision is kept in `ChunkPtr` (not part of the saved state: `upgrade_typemap` reads a stored `ChunkPtr` as an empty one, so files of 2.5.0 and 2.6.1 load, and files written by this version load in 2.6.1 with a JLD2 warning about the two dropped fields).
+
+### Tests
+
+- `test/threading_gate.jl`: decision rule (0, `typemax(Int)`, hysteresis, no flipping, restart after a serial run), the kernels of a plastic synapse take the side of the gate, no allocation, bit-identity when the side changes during a run, loading of models saved by 2.5.0 and 2.6.1 (`test/data/chunkptr/`).
+
 ## 2.6.1 - 2026-12-22
 
 Patch release: faster threaded synapses, docstring and reference clean-up (issue #84) and new tests. No change of results.
