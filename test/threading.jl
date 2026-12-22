@@ -214,6 +214,11 @@ end
         chosen = (SM.neurons_per_thread(), SM.SYN_MIN_OPS[])
         @test any(r -> r.neurons_per_thread == chosen[1] && (r.neurons_per_thread == 0 || r.syn_min_ops == chosen[2]), rows)
 
+        # threading off as the choice keeps the threshold
+        SM.set_neurons_per_thread!(256); SM.SYN_MIN_OPS[] = 1234
+        tune(set = true, candidates = [Inf])
+        @test (SM.neurons_per_thread(), SM.SYN_MIN_OPS[]) == (0, 1234)
+
         # an error during the timing restores both globals
         SM.set_neurons_per_thread!(256); SM.SYN_MIN_OPS[] = 1234
         @test_throws Exception tune(set = true, candidates = [128, 512], syn_min_ops = [-5])

@@ -61,7 +61,8 @@ reported with the median over `repeats`. `train = false` times `sim!`; `train = 
 plasticity and its kernels (they use the same threshold) and is the right choice for plastic networks.
 
 The chosen pair is the first in the order threading off, larger threshold, larger chunk whose time is within 3 % of the
-fastest, so noise does not pick a setting. With `set = true` both globals are set to it; with `set = false`, or if an error
+fastest, so noise does not pick a setting. With `set = true` both globals are set to it (when it is threading
+off, the threshold keeps its value); with `set = false`, or if an error
 occurs, both keep their previous values. Returns a vector of named tuples
 `(neurons_per_thread, syn_min_ops, nchunks, us_per_step, speedup)`; `nchunks` is the largest over the populations, `speedup`
 is relative to threading off, `syn_min_ops` is `Inf` for threading off. With one Julia thread nothing is measured and
@@ -131,7 +132,8 @@ function set_optimal_neurons_per_thread!(model; candidates = [128, 256, 512, 102
 
     if set
         set_neurons_per_thread!(rows[best].neurons_per_thread)
-        SYN_MIN_OPS[] = cands[best].ops
+        # threading off says nothing about the threshold: keep it, so that threading switched on later by hand is not left serial
+        cands[best].bpc == 0 || (SYN_MIN_OPS[] = cands[best].ops)
     end
     return rows
 end
