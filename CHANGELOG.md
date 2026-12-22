@@ -9,14 +9,6 @@
 
 ### Improved
 
-- **One threading decision per plastic synapse.** The delivery, the weight passes of the STDP rules and the short-term plasticity of a synapse with a rule used to count different operations against `SYN_MIN_OPS`
-  (the delayed delivery added `Npost / 4` for its arrival pass, the weight passes did not), so at thresholds of 2000 to 3000 the delivery ran threaded and the weight passes serial, and the weights written by one
-  core were read by the others. Now `prepare_spikes!` decides once per step and synapse, from the running mean (window of 32 steps) of the operations of the synapse, and every kernel reads the decision. The decision switches to
-  threaded at 1.25 times `SYN_MIN_OPS[]` and back below 0.75 times, so it does not flip when the activity fluctuates around the threshold; it depends on the spikes only, never on time. `SYN_MIN_OPS[] = 0` threads every plastic
-  synapse and `typemax(Int)` none. A synapse without plasticity keeps the rule of the operations of the step. The weight passes of vSTDP, vSTDPDense and `iSTDPPotential` are serial: only the delivery counts for the decision of their synapse.
-  AdEx with STDP, 10 000 neurons, ms per simulated second at `neurons_per_thread = 512`, threshold 3000 (4 threads / 8 threads): 388 to 249 and 270 to 243; at threshold 2000: 364 to 248 and 293 to 243. Other networks change by
-  less than the repeat noise (see the pull request for the table); the default threshold stays 3000.
-- The state of the decision is kept in `ChunkPtr` (not part of the saved state: `upgrade_typemap` reads a stored `ChunkPtr` as an empty one, so files of 2.5.0 and 2.6.1 load, and files written by this version load in 2.6.1 with a JLD2 warning about the two dropped fields). Results unchanged.
 - **No allocation per step** in networks with delayed synapses that are plastic or have one delay per synapse: 48 bytes per synapse and step before, in `sim!` and `train!`. The call of the delay kernel had more signatures than the compiler resolves in advance. Results unchanged.
 - The dense recorder allocates nothing per sample for the variables of a population (it allocated at every sample before); `AdditiveNorm` and `AggregateScaling` reuse their buffers. Results unchanged.
 - **`synaptic_turnover!`** (`RandomTurnover`, `ActivityDependentTurnover`) no longer builds a set of candidate targets per presynaptic neuron, nor the whole sparse matrix again: the memory of an event is proportional to the neurons and to the synapses that move. Same draws, same synapses, tested against the direct implementation (`test/syn/turnover_reference.jl`).
@@ -32,6 +24,21 @@
 - **Declared layout of a component** (`partition_layout`, `PartitionLayout`; `src/partition/layout/`): one description per type says what every field holds (one entry per neuron, per presynaptic neuron, per synapse, a common value, ...), what the component sends to the other partitions and whose random numbers it draws. The slices of a partition, `gather!` and the records read it; all supported types of the library are declared. Populations, synaptic models and plasticity rules of a user are accepted by `partition`: the layout of a plain population is inferred by building it with other numbers of neurons, and a field that can be read in two ways, e.g. a parameter array with as many entries as neurons, raises an `ArgumentError` that names the type and the field to declare. During a run, a value inferred to be common that differs between the partitions, and random numbers that are not declared, are errors that name the population. Test: `test/partition/layout.jl`.
 - **Partitions of scattered neurons**: `partition(...; assignment)` gives the partition of every neuron, one vector per population (or a `NamedTuple` by the names of the populations of a model made by `compose`), for example to keep neighbouring neurons together. The neurons keep their numbers in the connections, the records, `merged_weights` and `gather!`. If the partitions of a population do not follow one another in ascending order, its spikes are merged by neuron at every step, without allocation, so that the additions into a neuron keep the order of the serial run. The results equal the serial run bit for bit; for `SingleExpSynapse`, `CurrentSynapse` and `vSTDPParameter`, whose loops are rounded according to the place of a neuron, this holds for at least 32 neurons per partition in multiples of 16 (see the docstring; a warning is given otherwise, and the measured differences are a few units in the last place). Without an `assignment` the slices are contiguous as before. Tests: `test/partition/scattered.jl`, `test/partition/neurons.jl`.
 - `partition` accepts monitors of matrices whose last dimension is the neurons (e.g. `:ports` of `DoubleAlphaCurrentSynapse`), and a partitioned run of `GLIF` and `ExtendedIF` allocates nothing per step.
+
+## 2.6.2 - 2026-12-22
+
+Patch release: performance fix for plastic synapses with `neurons_per_thread > 0`. No change of results: bit-identical for every setting and thread count.
+
+### Improved
+
+- **One threading decision per plastic synapse.** The delivery, the weight passes of the STDP rules and the short-term plasticity of a synapse with a rule used to count different operations against `SYN_MIN_OPS`
+  (the delayed delivery added `Npost / 4` for its arrival pass, the weight passes did not), so at thresholds of 2000 to 3000 the delivery ran threaded and the weight passes serial, and the weights written by one
+  core were read by the others. Now `prepare_spikes!` decides once per step and synapse, from the running mean (window of 32 steps) of the operations of the synapse, and every kernel reads the decision. The decision switches to
+  threaded at 1.25 times `SYN_MIN_OPS[]` and back below 0.75 times, so it does not flip when the activity fluctuates around the threshold; it depends on the spikes only, never on time. `SYN_MIN_OPS[] = 0` threads every plastic
+  synapse and `typemax(Int)` none. A synapse without plasticity keeps the rule of the operations of the step. The weight passes of vSTDP, vSTDPDense and `iSTDPPotential` are serial: only the delivery counts for the decision of their synapse.
+  Against 2.6.1 with `neurons_per_thread = 512` (4 / 8 threads): AdEx with STDP, 10 000 neurons, 14 % / 9 % faster, with normalisation 13 % / 8 %; no network of the comparison (33 cases) is slower. The default
+  threshold stays 3000.
+- The state of the decision is kept in `ChunkPtr` (not part of the saved state: `upgrade_typemap` reads a stored `ChunkPtr` as an empty one, so files of 2.5.0 and 2.6.1 load, and files written by this version load in 2.6.1 with a JLD2 warning about the two dropped fields).
 
 ### Tests
 
