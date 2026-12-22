@@ -6,7 +6,7 @@ Types of the partitioned model and its construction from a model (`partition`).
     Partition
 
 Model of one partition: the slices of the populations `P`, the synapses that end on them `C`, their stimuli `S`, one proxy per source
-population and a private clock.
+population, a private clock and a private copy of the random stream of the model.
 """
 mutable struct Partition{FT<:AbstractFloat}
     id::Int
@@ -15,8 +15,7 @@ mutable struct Partition{FT<:AbstractFloat}
     S::Vector{AbstractStimulus}
     proxies::Vector{Identity}
     time::Time{FT}
-    rng::Random.Xoshiro          # private copy of the random stream of the model
-    rng_local::Random.Xoshiro    # stream of the stochastic connections, different in every partition
+    rng::Random.Xoshiro          # copy of the random stream of the model; equal in all partitions after every step
 end
 
 """
@@ -24,7 +23,8 @@ end
 
 Result of [`partition`](@ref). `parts` are the partitions, `pops`, `conns` and `stims` the original objects (`stims` without the empty
 stimuli), `slices[i][p]` the neurons of population `i` in partition `p`. `sources` are the indices of the populations that send spikes and
-`outboxes[k][p]` the spikes of the `k`-th source emitted by partition `p`. `D` is the exchange period in steps, `nblocks` the number of
+`outboxes[k][p]` the spikes of the `k`-th source emitted by partition `p`. `turnovers` are the structural rules, which act on whole
+synapses. `D` is the exchange period in steps, `nblocks` the number of
 periods completed, `time` the clock of the original model.
 """
 mutable struct PartitionedModel{FT<:AbstractFloat}
@@ -39,6 +39,7 @@ mutable struct PartitionedModel{FT<:AbstractFloat}
     const slices::Vector{Vector{UnitRange{Int}}}
     const sources::Vector{Int}
     const outboxes::Vector{Vector{Outbox}}
+    const turnovers::Vector{WholeTurnover}
     const time::Time{FT}
     nblocks::Int
 end
@@ -59,6 +60,8 @@ function _exchange_period(C, exchange::Symbol, D, dt)
         D === :auto || D == 1 || throw(ArgumentError("partition: exchange = :in_step exchanges at every step, D must be :auto or 1"))
         return 1
     elseif exchange === :block
+        any(c -> c isa Turnover, C) && throw(ArgumentError(
+            "partition: RandomTurnover moves synapses between partitions and needs them at the same step: not supported with exchange = :block, use :in_step"))
         undelayed = [c.name for c in C if _is_transmitting(c) && min_delay_steps((c,), dt) == 0]
         isempty(undelayed) || throw(ArgumentError(
             "partition: synapse(s) $undelayed have zero delay: in :block mode a spike cannot reach another partition in the step it is emitted; use exchange = :in_step"))
@@ -98,8 +101,15 @@ bit, if every slice starts on a multiple of 16 neurons and has at least 32 neuro
 some models differ by rounding errors.
 
 # Random numbers
-Every partition holds a copy of the random stream of the calling task, taken at the call of `partition`; the stream of the caller is not
-changed.
+The stream of the model starts from the stream of the calling task at the call of `partition`, so `Random.seed!` before the call sets it.
+Every partition holds a copy of it and makes all the draws of the serial simulation, using those of its own neurons: the results do not
+depend on the number of partitions. Neither `partition` nor the runs change the stream of the caller; `gather!` sets it to the stream of
+the model.
+
+# Parameters of the stimuli
+Every partition has its own copy of the parameters, with the state they may hold (e.g. `PoissonVariable.variables`). The rate function
+of a `PoissonVariable` is called once per step in every partition: it must keep its state in `variables`, not in global variables, and
+must not read the network (a reference to the arrays of the network in the parameters is an `ArgumentError`).
 
 # Example
 ```julia
@@ -124,7 +134,6 @@ function partition(P::AbstractVector, C::AbstractVector, S::AbstractVector, npar
     conns = AbstractConnection[c for c in C]
     stims = AbstractStimulus[s for s in S if !(s isa EmptyStimulus)]
     slices = [_slices(Int(p.N), nparts, align) for p in pops]
-
     _warn_inexact_slices(pops, slices)
 
     # source populations: those with an outgoing synapse
@@ -134,13 +143,16 @@ function partition(P::AbstractVector, C::AbstractVector, S::AbstractVector, npar
 
     # the constructors draw identifiers from the stream of the caller: it is saved first and restored at the end
     rng = copy(Random.default_rng())
-    network = (; pops, conns, stims, slices, index, sources)
-    parts = try
-        [_build_partition(network, p, dt, exchange === :block ? D : 0, time, rng) for p in 1:nparts]
+    shift = exchange === :block ? D : 0
+    parts, turnovers = try
+        network = (; pops, conns, stims, slices, index, sources, state = _network_state(pops, conns, time),
+                   delays = Dict(c.id => _delay_for_slices(c, dt, shift) for c in conns if _is_transmitting(c)))
+        built = [_build_partition(network, p, dt, time, rng) for p in 1:nparts]
+        (built, _whole_turnovers(conns, slices, index, dt))
     finally
         copy!(Random.default_rng(), rng)
     end
-    return PartitionedModel(Int(nparts), exchange, D, dt, parts, pops, conns, stims, slices, sources, outboxes, time, 0)
+    return PartitionedModel(Int(nparts), exchange, D, dt, parts, pops, conns, stims, slices, sources, outboxes, turnovers, time, 0)
 end
 
 function partition(model::NamedTuple, nparts::Integer; dt, kwargs...)
@@ -148,46 +160,44 @@ function partition(model::NamedTuple, nparts::Integer; dt, kwargs...)
     return partition(pop, syn, stim, nparts; dt, time = model.time, kwargs...)
 end
 
-# Partition `p` of `network`; `shift`: steps by which the proxies are late.
-function _build_partition(network, p::Int, dt::FT, shift::Int, time, rng) where {FT}
-    (; pops, conns, stims, slices, index, sources) = network
+# Partition `p` of `network` (see `partition`: the parts of the model, the slices and what the partitions are cut from).
+function _build_partition(network, p::Int, dt::FT, time, rng) where {FT}
+    (; pops, stims, slices, index, sources, state) = network
 
     P = AbstractPopulation[_slice_population(pop, slices[i][p]) for (i, pop) in enumerate(pops)]
     foreach(_mirror_monitors!, pops, P)
     proxies = Identity[_proxy(pops[i]) for i in sources]
+    C = _build_connections(network, p, P, proxies)
 
-    C = _build_connections(network, p, P, proxies, dt, shift)
     S = AbstractStimulus[]
-    for s in stims
+    for (s, param) in zip(stims, _copy_parameters(stims, state))
         i = index[s.targets[:post]]
-        push!(S, _slice_stimulus(s, P[i], slices[i][p]))
+        push!(S, _slice_stimulus(s, param, pops[i], P[i], slices[i][p]))
     end
 
-    clock = Time{FT}(; t = [get_time(time)], tt = Int32[get_step(time)], dt)
-    return Partition{FT}(p, P, C, S, proxies, clock, copy(rng), Random.Xoshiro(0x5eed + p))
+    clock = Time{FT}(; t = copy(time.t), tt = copy(time.tt), dt)
+    return Partition{FT}(p, P, C, S, proxies, clock, copy(rng))
 end
 
 # Connections of partition `p`, in the order of the model. The synapses are built first: the metaplasticity objects refer to them.
-function _build_connections(network, p::Int, P, proxies, dt, shift::Int)
-    (; conns, slices, index, sources) = network
+function _build_connections(network, p::Int, P, proxies)
+    (; conns, slices, index, sources, delays) = network
     proxy_of = Dict(i => proxy for (i, proxy) in zip(sources, proxies))
 
     sliced = Dict{String,SpikingSynapse}()
     for c in conns
         _is_transmitting(c) || continue
         pre, post = index[c.targets[:pre]], index[c.targets[:post]]
-        sliced[c.id] = _slice_synapse(c, proxy_of[pre], P[post], slices[post][p], dt, shift)
+        sliced[c.id] = _slice_synapse(c, proxy_of[pre], P[post], slices[post][p], delays[c.id])
     end
-
     return AbstractConnection[_build_connection(c, sliced, network, p, P) for c in conns]
 end
 
 _build_connection(c::SpikingSynapse, sliced, network, p, P) = sliced[c.id]
 _build_connection(::EmptySynapse, sliced, network, p, P) = EmptySynapse()
 function _build_connection(c, sliced, network, p, P)
-    for id in c.targets[:synapses]
-        haskey(sliced, id) || throw(ArgumentError("partition: $(nameof(typeof(c))) acts on the synapse $id, which is not in the model"))
-    end
+    ids = c.targets[:synapses]
+    all(id -> haskey(sliced, id), ids) || throw(ArgumentError("partition: $(nameof(typeof(c))) acts on a synapse that is not in the model"))
     post = network.index[c.targets[:post]]
-    return _slice_metaplasticity(c, [sliced[id] for id in c.targets[:synapses]], P[post], network.slices[post][p])
+    return _slice_metaplasticity(c, [sliced[id] for id in ids], P[post], network.slices[post][p])
 end

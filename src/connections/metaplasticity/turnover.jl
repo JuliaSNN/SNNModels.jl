@@ -136,6 +136,9 @@ end
 
 function forward!(c::Turnover, param::T) where {T<:TurnoverParam} end
 
+# number of steps between two turnover events
+_turnover_period(param::TurnoverParam, dt::AbstractFloat) = max(1, round(Int, param.τ / dt))
+
 """
     plasticity!(c::Turnover, param::RandomTurnover, dt::AbstractFloat, T::Time)
 
@@ -143,7 +146,7 @@ Every `max(1, round(Int, τ / dt))` steps, rewire each synapse with probability
 `param.threshold` (see `RandomTurnover`). Called only by `train!`.
 """
 function plasticity!(c::Turnover, param::RandomTurnover, dt::AbstractFloat, T::Time)
-    if get_step(T) % max(1, round(Int, param.τ / dt)) == 0
+    if get_step(T) % _turnover_period(param, dt) == 0
         resize!(c.p_values, length(c.synapse.W))
         rand!(c.p_values)
         c.p_rewire[1] = param.threshold
@@ -167,10 +170,7 @@ function plasticity!(c::Turnover, param::ActivityDependentTurnover, dt::Abstract
         post[i] += (-post[i]*dt + synapse.fireI[i])/τpost
     end
 
-    ##
-    @unpack τ = param
-    tt = get_step(T)
-    if tt % max(1, round(Int, τ / dt)) == 0
+    if get_step(T) % _turnover_period(param, dt) == 0
         resize!(p_values, length(synapse.W))
         @simd for j in eachindex(synapse.fireJ)
             for s in postsynaptic_idxs(synapse, j)

@@ -185,6 +185,9 @@ end
     _ts("partition_requests",     "partition/requests.jl")
     _ts("partition_exactness",    "partition/exactness.jl")
     _ts("vstdp_dense_slices",     "partition/vstdp_dense_slices.jl")
+    _ts("replayed_stimuli",       "partition/replayed_stimuli.jl")
+    _ts("partition_turnover",     "partition/turnover.jl")
+    _ts("partition_continuation", "partition/continuation.jl")
 end
 
 # ── Timing report ─────────────────────────────────────────────────────────────

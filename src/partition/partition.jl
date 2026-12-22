@@ -16,6 +16,9 @@ Two exchange modes (keyword `exchange`):
   The partitions run A, meet at one barrier, and run B with the spikes of this same step. Any delay is allowed, zero included.
 - `:block`. The partitions meet every `D` steps, `D` <= smallest delay. The spikes of step t are read at step t + D, by synapses whose
   delay is shortened by `D`, so they arrive on time. A plasticity rule sees the presynaptic spikes `D` steps late.
+
+Random numbers: every partition holds a copy of the stream of the model and consumes all the draws of the serial step in the serial
+order, so the copies stay equal and the results do not depend on the number of partitions.
 =#
 
 include("barrier.jl")               # spin barrier between the workers, thread pinning
@@ -23,9 +26,12 @@ include("exchange.jl")              # outboxes of the partitions and proxies of 
 include("slicing.jl")               # slice bounds, slices of the populations
 include("slicing_connections.jl")   # slices of the synapses and of the post-side metaplasticity
 include("slicing_stimuli.jl")       # slices of the stimuli
+include("replay_stimuli.jl")        # stimuli with private noise per neuron
+include("merging.jl")               # per-synapse arrays of the partitions in the order of the whole synapse
+include("turnover.jl")              # structural turnover of the whole synapse
 include("model.jl")                 # `Partition`, `PartitionedModel`, `partition`
 include("runner.jl")                # `run_partitioned!`, `sim!`, `train!`
 include("records.jl")               # monitors of the slices, `merge_records!`
-include("gather.jl")                # `merged_weights`, `gather!`
+include("gather.jl")                # state of the partitions written back: `merged_weights`, `gather!`
 
 export gather!, merged_weights, partition, PartitionedModel, run_partitioned!, merge_records!, min_delay_steps

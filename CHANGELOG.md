@@ -8,7 +8,7 @@
 
 ### Added
 
-- **Partitioned simulation** (`partition`, `run_partitioned!`, `merge_records!`, `merged_weights`, `gather!`, `min_delay_steps`; `src/partition/`): a network is split into partitions that own a slice of every population and the synapses that end on it, and run on one thread each. `sim!(pm, duration)` and `train!(pm, duration)` run them. With the default exchange inside every step (`:in_step`) the results equal the serial run bit for bit for slices of at least 32 neurons; `:block` exchanges the spikes once per smallest delay. `neurons_per_thread` is unchanged.
+- **Partitioned simulation** (`partition`, `run_partitioned!`, `merge_records!`, `merged_weights`, `gather!`, `min_delay_steps`; `src/partition/`): a network is split into partitions that own a slice of every population and the synapses that end on it, and run on one thread each. `sim!(pm, duration)` and `train!(pm, duration)` run them. With the default exchange inside every step (`:in_step`) the results equal the serial run bit for bit for slices of at least 32 neurons; `:block` exchanges the spikes once per smallest delay. Random input (`PoissonStimulus`, `PoissonStimulusLayer`, `CurrentNoise`) and `RandomTurnover` make the draws of the serial run, so the results do not depend on the number of partitions. `gather!` writes the state back, and the model can be continued serially. Unsupported components raise an `ArgumentError` that names them. `neurons_per_thread` is unchanged.
 
 ## 2.6.1 - 2026-12-21
 

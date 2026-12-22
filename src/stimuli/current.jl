@@ -173,14 +173,19 @@ Draw one noise sample per stimulated neuron from `param.I_dist` and set, for eac
 `i = p.neurons[k]`, `p.I[i] = (I_base[i] + ξ[k]) * (1 - α[i]) + p.I[i] * α[i]`.
 """
 function stimulate!(p, param::CurrentNoise, time::Time, dt::Float32)
-    @unpack I, neurons, randcache = p
-    @unpack I_base, I_dist, α = param
-    rand!(I_dist, randcache)
-    # randcache has one entry per stimulated neuron: index it by position k, not by neuron id i
+    rand!(param.I_dist, p.randcache)
+    _apply_current_noise!(p.I, p.neurons, eachindex(p.neurons), p.randcache, param.I_base, param.α)
+    return nothing
+end
+
+# Set the current of `neurons`; `positions[k]` is the place in `randcache` of the number drawn for `neurons[k]` (`randcache` has one
+# entry per stimulated neuron, in the order of the stimulus, not of the neuron ids).
+function _apply_current_noise!(I, neurons, positions, randcache, I_base, α)
     @inbounds @simd for k in eachindex(neurons)
         i = neurons[k]
-        I[i] = (I_base[i] + randcache[k])*(1-α[i]) + I[i] * (α[i])
+        I[i] = (I_base[i] + randcache[positions[k]])*(1-α[i]) + I[i] * (α[i])
     end
+    return nothing
 end
 
 export CurrentStimulus, CurrentParameter, stimulate!, CurrentNoise

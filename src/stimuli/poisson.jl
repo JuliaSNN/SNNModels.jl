@@ -315,25 +315,33 @@ function stimulate!(
     time::Time,
     dt::AbstractFloat,
 )
-    param.active[1] || return nothing
-    λ = Float64(get_poisson_rate(param, time) * dt)
+    λ = _poisson_mean(param, time, dt)
     λ > 0 || return nothing
     μ = param.μ
     @unpack neurons, g, inbox = p
-    T = eltype(g)
-    n = length(neurons)
-    pos = 0
-    @inbounds while true
-        x = -log1p(-rand()) / λ        # gap to the next neuron with a spike
-        pos + 1.0 + x >= n + 1.0 && break
-        pos += 1 + floor(Int, x)
-        i = neurons[pos]
-        g[i] += μ * T(_zt_poisson(λ))
+    _draw_poisson_counts!(length(neurons), λ) do k, count
+        @inbounds i = neurons[k]
+        @inbounds g[i] += μ * eltype(g)(count)
         _touch!(inbox, i)
     end
     return nothing
 end
 
+# Mean number of input spikes per neuron in this step (0 when the stimulus is switched off).
+_poisson_mean(param::PoissonStimulusParameter, time::Time, dt) =
+    param.active[1] ? Float64(get_poisson_rate(param, time) * dt) : 0.0
+
+# One step of `n` independent Poisson counts of mean `λ > 0`: calls `deliver!(k, count)` for every `k` in `1:n` with a non-zero count, in
+# ascending order. The numbers drawn do not depend on `deliver!`.
+@inline function _draw_poisson_counts!(deliver!::F, n::Int, λ::Float64) where {F}
+    k = 0
+    while true
+        gap = -log1p(-rand()) / λ        # neurons skipped before the next one with a spike
+        k + 1.0 + gap >= n + 1.0 && return nothing
+        k += 1 + floor(Int, gap)
+        deliver!(k, _zt_poisson(λ))
+    end
+end
 
 
 export PoissonStimulus,

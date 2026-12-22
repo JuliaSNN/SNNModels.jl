@@ -26,6 +26,16 @@ end
     test_exact(build)
 end
 
+@testset "stored efficacy without a short-term rule, empty connection" begin
+    build() = begin
+        net = ei_network(; delay = 8)
+        PSM.materialize_efficacy!(net.C[1]) .= rand(Float32, length(net.C[1].W))
+        push!(net.C, EmptySynapse())
+        net
+    end
+    test_exact(build)
+end
+
 @testset "populations" begin
     populations = (
         (; excitatory = N -> AdEx(; N, name = "E"), μ_layer = 10.0),

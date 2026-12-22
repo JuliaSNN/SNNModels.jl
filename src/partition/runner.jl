@@ -23,7 +23,7 @@ function _phase_a!(part::Partition, pm::PartitionedModel, b::Int, k::Int, dtr, p
     record_zero!(part.P, part.C, part.S, T)
     update_time!(T, dtr[])
 
-    # the stimuli draw from the task-local stream: it is replaced by the private stream of the partition
+    # the stimuli draw from the task-local stream: it is replaced by the stream of the partition
     if !isempty(part.S)
         copy!(Random.default_rng(), part.rng)
         for s in part.S
@@ -47,12 +47,29 @@ end
 
 # Phase B: the connections, in the order of the model. The proxies hold the presynaptic spikes.
 function _phase_b!(part::Partition, dtr, plastic::Bool)
-    copy!(Random.default_rng(), part.rng_local)
     for c in part.C
         _step_connection!(c, dtr, part.time, plastic)
     end
-    copy!(part.rng_local, Random.default_rng())
     _retire_all_spikes!(part.P)
+    return nothing
+end
+
+# Phase B of a step with a turnover event: all partitions run connection `k` before any runs a turnover at a later position, since the
+# rewiring needs the state of the whole synapse at that point of the step.
+function _phase_b_with_turnover!(pm::PartitionedModel, mine, barrier::PartitionBarrier, dtr)
+    for k in eachindex(pm.conns)
+        i = findfirst(t -> t.connection == k, pm.turnovers)
+        if i !== nothing && _is_event(pm.turnovers[i], pm.parts[first(mine)].time)
+            _run_turnover!(pm.turnovers[i], pm.parts, mine, barrier, pm.dt)
+        else
+            for p in mine
+                _step_connection!(pm.parts[p].C[k], dtr, pm.parts[p].time, true)
+            end
+        end
+    end
+    for p in mine
+        _retire_all_spikes!(pm.parts[p].P)
+    end
     return nothing
 end
 
@@ -76,7 +93,14 @@ function _loop_in_step!(pm::PartitionedModel, mine, nsteps::Int, barrier::Partit
         barrier_wait!(barrier)
         for p in mine
             _feed_proxies!(pm.parts[p], pm, b, 1)
-            _phase_b!(pm.parts[p], dtr, plastic)
+        end
+        clock = pm.parts[first(mine)].time              # equal in all partitions
+        if plastic && any(turnover -> _is_event(turnover, clock), pm.turnovers)
+            _phase_b_with_turnover!(pm, mine, barrier, dtr)
+        else
+            for p in mine
+                _phase_b!(pm.parts[p], dtr, plastic)
+            end
         end
     end
     return nothing
@@ -147,7 +171,7 @@ the simulation loop in seconds. A run continues where the previous one stopped.
 - `workers = pm.nparts`: number of threads; with fewer workers than partitions, a worker runs several partitions.
 - `pin = true`: pin every worker to one core during the run (Linux, more than one worker).
 - `merge = true`: move the records into the original populations at the end (see [`merge_records!`](@ref)).
-- `seed`: re-seed the random stream of all partitions.
+- `seed`: re-seed the random stream of the model.
 """
 function run_partitioned!(pm::PartitionedModel, nsteps::Integer; plastic::Bool = false, workers::Integer = pm.nparts, pin::Bool = true,
                           merge::Bool = true, seed = nothing, duration = nsteps * pm.dt, perturbation! = nothing, pbar::Bool = false,
@@ -158,18 +182,13 @@ function run_partitioned!(pm::PartitionedModel, nsteps::Integer; plastic::Bool =
         _allocate_records!(part.P, part.C, part.S, Float32(pm.dt), Float32(duration))
     end
 
-    barrier = PartitionBarrier(workers)
-    assignment = _assign_partitions(pm.nparts, Int(workers))
-    cores = pin && workers > 1 ? _cores(_thread_affinity()) : Int[]
-    start = time_ns()
-    if workers == 1
-        _run_worker!(pm, 1, assignment[1], Int(nsteps), barrier, plastic, cores)
-    else
-        Threads.@threads :static for w in 1:workers
-            _run_worker!(pm, w, assignment[w], Int(nsteps), barrier, plastic, cores)
-        end
+    # the stimuli run on the streams of the partitions: the stream of the caller is put back at the end
+    caller_rng = copy(Random.default_rng())
+    elapsed = try
+        _run_workers!(pm, Int(nsteps), Int(workers), plastic, pin)
+    finally
+        copy!(Random.default_rng(), caller_rng)
     end
-    elapsed = (time_ns() - start) * 1e-9
 
     pm.nblocks += nsteps ÷ pm.D
     update_time!(pm.time, pm.parts[1].time)
@@ -177,6 +196,27 @@ function run_partitioned!(pm::PartitionedModel, nsteps::Integer; plastic::Bool =
     return elapsed
 end
 
-sim!(pm::PartitionedModel, duration::Real; kwargs...) = run_partitioned!(pm, round(Int, duration / pm.dt); duration, kwargs...)
+# Run the loop on `workers` threads; returns its wall time in seconds.
+function _run_workers!(pm::PartitionedModel, nsteps::Int, workers::Int, plastic::Bool, pin::Bool)
+    barrier = PartitionBarrier(workers)
+    assignment = _assign_partitions(pm.nparts, workers)
+    cores = pin && workers > 1 ? _cores(_thread_affinity()) : Int[]
+    start = time_ns()
+    if workers == 1
+        _run_worker!(pm, 1, assignment[1], nsteps, barrier, plastic, cores)
+    else
+        Threads.@threads :static for w in 1:workers
+            _run_worker!(pm, w, assignment[w], nsteps, barrier, plastic, cores)
+        end
+    end
+    return (time_ns() - start) * 1e-9
+end
+
+# Number of steps of the serial loop for the same arguments (see `sim!` and `train!`: only `sim!` converts the duration to the precision
+# of the clock).
+_number_of_steps(dt::FT, duration) where {FT} = length(zero(FT):dt:(duration-dt))
+
+sim!(pm::PartitionedModel{FT}, duration::Real; kwargs...) where {FT} =
+    run_partitioned!(pm, _number_of_steps(pm.dt, FT(duration)); duration, kwargs...)
 train!(pm::PartitionedModel, duration::Real; kwargs...) =
-    run_partitioned!(pm, round(Int, duration / pm.dt); plastic = true, duration, kwargs...)
+    run_partitioned!(pm, _number_of_steps(pm.dt, duration); plastic = true, duration, kwargs...)

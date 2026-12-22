@@ -10,10 +10,10 @@ Spikes emitted by one partition for one source population, in two buffers used i
 `ids[b]` holds the global neuron indices of `D` steps, in step order; `last[b][k]+1 : last[b][k+1]` are the entries of the `k`-th
 step. `offset` is the global index of the first neuron of the slice, minus 1.
 """
-struct Outbox
-    ids::NTuple{2,Vector{Int32}}
-    last::NTuple{2,Vector{Int32}}
-    offset::Int
+mutable struct Outbox                     # mutable: passed by reference to a dynamically dispatched function, without a copy per step
+    const ids::NTuple{2,Vector{Int32}}
+    const last::NTuple{2,Vector{Int32}}
+    const offset::Int
 end
 
 function Outbox(Nlocal::Integer, D::Integer, offset::Integer)

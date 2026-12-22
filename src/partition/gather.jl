@@ -1,21 +1,6 @@
 #=
-State of the partitions written back into the original model, and per-synapse arrays in the order of the original synapses.
+State of the partitions written back into the original model.
 =#
-
-# ---- per-synapse arrays ---------------------------------------------------------------------------------------------------------
-
-# Per-synapse array of connection `k` in the CSC order of the unsliced synapse: columns by presynaptic neuron and, within a column, the
-# partitions in order. `getter(synapse)` returns the array of a partition.
-function _merge_per_synapse(pm::PartitionedModel, k::Integer, getter::F) where {F}
-    synapses = [part.C[k] for part in pm.parts]
-    arrays = [getter(c) for c in synapses]
-    merged = similar(first(arrays), 0)
-    sizehint!(merged, sum(length, arrays))
-    for j in 1:(length(first(synapses).colptr)-1), (c, array) in zip(synapses, arrays)
-        append!(merged, view(array, c.colptr[j]:(c.colptr[j+1]-1)))
-    end
-    return merged
-end
 
 """
     merged_weights(pm::PartitionedModel, k) -> Vector
@@ -23,7 +8,7 @@ end
 Current weights of the `k`-th connection of the model, in the order of the weights of the unsliced synapse (columns by presynaptic neuron,
 ascending postsynaptic index within a column).
 """
-merged_weights(pm::PartitionedModel, k::Integer) = _merge_per_synapse(pm, k, c -> plasticity_value(c, :W))
+merged_weights(pm::PartitionedModel, k::Integer) = _merge_per_synapse(pm.parts, k, c -> plasticity_value(c, :W))
 
 # ---- populations ----------------------------------------------------------------------------------------------------------------
 
@@ -50,48 +35,60 @@ end
 
 # ---- connections ----------------------------------------------------------------------------------------------------------------
 
-"""
-    _rule_field_kinds(param, Npre) -> Dict{Symbol,Symbol}
+function _gather_connection!(c::SpikingSynapse, pm::PartitionedModel, k::Integer)
+    synapses = [part.C[k] for part in pm.parts]
+    any(t -> t.synapse == k, pm.turnovers) && _gather_structure!(c, synapses, pm.slices[_target_position(pm, c)])
 
-Whether each vector of the state of the plasticity rule `param` has one entry per presynaptic neuron (`:pre`), per postsynaptic
-neuron (`:post`), or neither (`:other`). Read from a probe built with two sizes that differ.
-"""
-function _rule_field_kinds(param, Npre::Integer)
-    # a rule with one parameter per presynaptic neuron accepts only the real `Npre`
-    Npost = Npre + 17
-    probe = plasticityvariables(param, Npre, Npost)
-    kind(x) = !(x isa AbstractVector) ? :other : length(x) == Npre ? :pre : length(x) == Npost ? :post : :other
-    return Dict(f => kind(getfield(probe, f)) for f in fieldnames(typeof(probe)))
+    _assign!(c.W, _merge_columns(synapses, [q.W for q in synapses]))
+    _assign!(c.ρ, _merge_efficacy(synapses))
+    _gather_rule!(c, synapses, :LTPVars)
+    _gather_rule!(c, synapses, :STPVars)
+    c.param isa SpikingSynapseDelayParameter && _gather_delay!(c.param, synapses, pm.dt, length(c.fireI))
+    return nothing
 end
 
-function _gather_rule!(c::SpikingSynapse, pm::PartitionedModel, k::Integer, group::Symbol)
+_target_position(pm::PartitionedModel, c) = findfirst(p -> p.id == c.targets[:post], pm.pops)
+
+# Structure and delays of a synapse that was rewired. The object `c` and its rules stay the same.
+function _gather_structure!(c::SpikingSynapse, synapses, slices)
+    colptr, I = _merge_colptr(synapses), _merge_targets(synapses, slices)
+    W = _merge_columns(synapses, [q.W for q in synapses])
+    _set_sparse_storage!(c, _rowptr_int32(I, length(c.rowptr) - 1), colptr, I, _column_index(colptr), W)
+    invalidate_chunk_ptr!(c.chunkptr)
+    c.param isa SpikingSynapseDelayParameter && (c.param.delaytime = _merge_delaytime(synapses))
+    return nothing
+end
+
+# Spikes in flight. All partitions have the same ring slots and presynaptic lists; each has the buffer rows of its own neurons.
+function _gather_delay!(param::SpikingSynapseDelayParameter, synapses, dt, Npost::Int)
+    param.dt[1] = NaN                                     # the delays in steps are computed again
+    _delay_steps!(param, dt, Npost)
+
+    slices = [c.param for c in synapses]
+    param.buffer = all(p -> isempty(p.buffer), slices) ? copy(first(slices).buffer) : reduce(vcat, [p.buffer for p in slices])
+    param.spike_ring = map(copy, first(slices).spike_ring)
+    copyto!(param.pos, first(slices).pos)
+    copyto!(param.drain, first(slices).drain)
+    return nothing
+end
+
+# State of the rule in `group` (`:LTPVars` or `:STPVars`): the inverse of `_slice_rule!`.
+function _gather_rule!(c::SpikingSynapse, synapses, group::Symbol)
     vars = getfield(c, group)
     vars isa NoVariables && return nothing
-    kinds = _rule_field_kinds(group === :LTPVars ? c.LTPParam : c.STPParam, length(c.colptr) - 1)
-
-    for f in fieldnames(typeof(vars))
-        x = getfield(vars, f)
-        (x isa AbstractVector && f !== :Wcur) || continue           # `Wcur`: scratch of `vSTDPParameter`
-        values = [getfield(getfield(part.C[k], group), f) for part in pm.parts]
-        if kinds[f] === :pre
-            x .= first(values)                                      # the same in every partition
-        elseif kinds[f] === :post
-            x .= reduce(vcat, values)
-        elseif length(x) == length(c.W)
-            x .= _merge_per_synapse(pm, k, q -> getfield(getfield(q, group), f))
-        elseif length(first(values)) == length(x)
-            x .= first(values)
-        end
+    for (f, kind) in _rule_field_kinds(_rule_param(c, group), length(c.colptr) - 1)
+        kind === :scratch && continue
+        slices = [getfield(getfield(q, group), f) for q in synapses]
+        _assign!(getfield(vars, f), _merge_rule_field(kind, slices, synapses))
     end
     return nothing
 end
 
-function _gather_connection!(c::SpikingSynapse, pm::PartitionedModel, k::Integer)
-    c.W .= _merge_per_synapse(pm, k, q -> q.W)
-    length(c.ρ) == length(c.W) && (c.ρ .= _merge_per_synapse(pm, k, q -> q.ρ))
-    _gather_rule!(c, pm, k, :LTPVars)
-    _gather_rule!(c, pm, k, :STPVars)
-    return nothing
+function _merge_rule_field(kind::Symbol, slices, synapses)
+    kind === :post && return reduce(vcat, slices)
+    kind === :synapse && return all(isempty, slices) ? first(slices) : _merge_columns(synapses, slices)
+    kind === :post_slots && return vec(reduce(vcat, [reshape(x, length(q.fireI), :) for (x, q) in zip(slices, synapses)]))
+    return first(slices)                                  # `:pre`, `:shared`: equal in all partitions
 end
 
 _gather_connection!(c::SynapseNormalization, pm::PartitionedModel, k::Integer) = _gather_fields!(c, pm, k, (:W0, :W1, :μ))
@@ -105,31 +102,87 @@ function _gather_fields!(c, pm::PartitionedModel, k::Integer, fields)
     return nothing
 end
 
-# ---- whole model ----------------------------------------------------------------------------------------------------------------
+function _gather_connection!(c::Turnover, pm::PartitionedModel, k::Integer)
+    rule = only(t.rule for t in pm.turnovers if t.connection == k)
+    _assign!(c.p_values, rule.p_values)
+    _assign!(c.p_rewire, rule.p_rewire)
+    return nothing
+end
 
-function _check_gather(c)
-    c isa Turnover && throw(ArgumentError(
-        "gather!: the partitions rewire their own synapses (turnover), the structure of the original synapse cannot be rebuilt"))
-    c isa SpikingSynapse && c.param isa SpikingSynapseDelayParameter && throw(ArgumentError(
-        "gather!: synapse $(c.name) has a delay; its spikes in flight are held in the partitions"))
+# ---- stimuli --------------------------------------------------------------------------------------------------------------------
+
+# `s`: original stimulus, `q`: the stimulus of a partition; the state of a stimulus is the same in all of them.
+_gather_stimulus!(s::PoissonStimulus, q) = _restore_state!(s.param, q.param)
+_gather_stimulus!(s::CurrentStimulus, q) = nothing        # its parameter is constant, its target is a field of the population
+function _gather_stimulus!(s::Union{PoissonStimulusLayer,SpikeTimeStimulus}, q)
+    _restore_state!(s.param, q.param)
+    _copy_layer_state!(s, q)
     return nothing
 end
 
 """
+    _restore_state!(dest, src)
+
+Give the parameter `dest` the values of its copy `src`. Arrays, dictionaries and mutable structs are updated in place, so that other
+references to them (another stimulus, the user) see the new values; nothing in `dest` refers to `src` afterwards.
+"""
+function _restore_state!(dest, src)
+    for f in fieldnames(typeof(dest))
+        (isdefined(dest, f) && isdefined(src, f)) || continue
+        x, y = getfield(dest, f), getfield(src, f)
+        if _is_updated_in_place(x, y)
+            _restore_state!(x, y)
+        elseif ismutable(dest) && !isconst(typeof(dest), f)
+            setfield!(dest, f, deepcopy(y))
+        end
+    end
+    return nothing
+end
+
+function _restore_state!(dest::AbstractDict, src::AbstractDict)
+    foreach(key -> delete!(dest, key), setdiff(collect(keys(dest)), keys(src)))
+    for (key, y) in src
+        x = get(dest, key, nothing)
+        _is_updated_in_place(x, y) ? _restore_state!(x, y) : (dest[key] = deepcopy(y))
+    end
+    return nothing
+end
+
+function _restore_state!(dest::AbstractArray, src::AbstractArray)
+    dest isa Vector && resize!(dest, length(src))
+    copyto!(dest, deepcopy(src))
+    return nothing
+end
+
+# Whether `y` can be written into the object `x`: a container or a mutable struct of the same type and, for an array that cannot be
+# resized, of the same size. Immutable structs are entered: their fields may be mutable (`PoissonVariable`).
+_is_updated_in_place(x, y) = typeof(x) === typeof(y) && !isbits(x) && !(x isa Union{AbstractString,Symbol,Type,Module})
+_is_updated_in_place(x::AbstractArray, y::AbstractArray) = typeof(x) === typeof(y) && (x isa Vector || size(x) == size(y))
+
+# ---- whole model ----------------------------------------------------------------------------------------------------------------
+
+"""
     gather!(pm::PartitionedModel) -> pm
 
-Write the state of the partitions into the original populations and connections (neuron state, weights, plasticity variables), set the
-clock of the model and the random stream of the caller, so that the model can be continued with `sim!` / `train!` or saved. Not
-supported, with an `ArgumentError`: models with delayed synapses or with turnover.
+Write the state of the partitions into the original model: neuron state, structure and weights of the synapses, spikes in flight,
+plasticity variables, state of the stimuli and clock. The random stream of the caller is set to that of the model. The model can then be
+continued with `sim!` / `train!`, with the results of a serial run, saved, or partitioned again.
+
+Not supported with `exchange = :block` for a model with synapses (`ArgumentError`): the partitions hold spikes that the serial model has
+delivered to its delay buffers.
 """
 function gather!(pm::PartitionedModel)
-    foreach(_check_gather, pm.conns)
+    pm.exchange === :block && !isempty(pm.sources) && throw(ArgumentError(
+        "gather!: with exchange = :block the spikes in flight are held in the exchange buffers; use exchange = :in_step"))
+
     for (i, pop) in enumerate(pm.pops)
         _gather_population!(pop, [part.P[i] for part in pm.parts])
     end
     for (k, c) in enumerate(pm.conns)
         _gather_connection!(c, pm, k)
     end
+    foreach(_gather_stimulus!, pm.stims, pm.parts[1].S)
+
     update_time!(pm.time, pm.parts[1].time)
     copy!(Random.default_rng(), pm.parts[1].rng)
     return pm
