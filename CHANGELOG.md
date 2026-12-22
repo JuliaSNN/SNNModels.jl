@@ -14,9 +14,11 @@ Version 2.6.0 was not registered: updating from 2.5.0 brings the changes of both
 
 ### Improved
 
-- **Threaded synapses start at 1000 operations per step** (`SNNModels.SYN_MIN_OPS[]`, was 8000; spikes times fan-out). With the old value the spike delivery of most networks stayed on one core.
-  Only runs with `neurons_per_thread > 0` are affected; results are bit-identical for any value. Balanced networks of 50 000 neurons at 8 threads: 1.4 times faster (LIF) and 1.6 times faster (AdEx with STDP); networks of 10 000 neurons and
-  fewer: no gain (threading often does not pay there, see `set_optimal_neurons_per_thread!`). `SNNModels.SYN_MIN_OPS[] = 8000` restores the old threshold.
+- **Threaded synapses start at 3000 operations per step** (`SNNModels.SYN_MIN_OPS[]`, was 8000; spikes times fan-out). With the old value the spike delivery of most networks stayed on one core.
+  Only runs with `neurons_per_thread > 0` are affected; results are bit-identical for any value. With 4 threads the value 3000 gives the plastic networks their gain (AdEx with STDP, 50 000 neurons: 1360 ms per simulated second at 8000, 986 at 3000)
+  and no measured network loses more than about 4 % against 8000; a threshold of 1000 is faster for LIF at 50 000 neurons (506, 496 and 369 ms at 8000, 3000 and 1000) but slower for small dense populations (8 populations: 1132, 1178 and 1327 ms; serial 1026 ms).
+  Networks of 10 000 neurons and fewer gain little, and threading often does not pay there. `SNNModels.SYN_MIN_OPS[] = 8000` restores the old threshold.
+- **`set_optimal_neurons_per_thread!` also chooses the synapse threshold.** The keyword `syn_min_ops = [1000, 3000, 8000]` lists the candidates (a single value keeps the threshold fixed), timed jointly with the `neurons_per_thread` candidates; every returned row has the new field `syn_min_ops`. Candidates are timed interleaved after a warm-up (`warmup`, in steps), and threading off and the larger threshold are preferred unless another candidate is faster by more than 3 %. `train = true` times `train!` instead of `sim!`, which includes the plasticity kernels. With `set = false`, or on an error, both settings keep their previous values.
 
 ### Tests
 

@@ -155,3 +155,70 @@ end
         @test a.g == b.g && a.h == b.h && a.fire == b.fire && a.spikecount == b.spikecount
     end
 end
+
+# ---------------------------------------------------------------------------------------------------------------------------------
+# set_optimal_neurons_per_thread!: joint choice of neurons_per_thread and SYN_MIN_OPS
+
+# Small plastic recurrent network (STDP on the recurrent synapse), driven by a constant current
+function _tuner_model(; N = 1200)
+    E = _pop(:IF, :current, N)
+    C = SM.SpikingSynapse(E, E, :ge; conn = (p = 0.1, μ = 2.0), LTPParam = SM.STDPGerstner(A_pre = 5e-3, A_post = -5e-3))
+    return SM.compose(; E, C, silent = true)
+end
+
+@testset "set_optimal_neurons_per_thread!" begin
+    model = _tuner_model()
+    tune(; kw...) = SM.set_optimal_neurons_per_thread!(model; steps = 20, repeats = 2, warmup = 40, verbose = false, kw...)
+
+    if Threads.nthreads() == 1
+        # one thread: nothing is measured, threading stays off, the threshold is kept
+        SM.set_neurons_per_thread!(512)
+        ops0 = SM.SYN_MIN_OPS[]
+        rows = tune()
+        @test length(rows) == 1 && rows[1].neurons_per_thread == 0 && haskey(rows[1], :syn_min_ops)
+        @test SM.neurons_per_thread() == 0 && SM.SYN_MIN_OPS[] == ops0
+    else
+        @test SM.SYN_MIN_OPS[] == 3000                                         # default threshold
+        SM.set_neurons_per_thread!(0)
+        before = (SM.neurons_per_thread(), SM.SYN_MIN_OPS[])
+        t_before = SM.get_time(model.time)
+        spikes_before = copy(model.pop.E.fire)
+
+        # fields, grid, a single threading-off row
+        rows = tune(set = false, candidates = [128, 512, Inf], syn_min_ops = [1000, 8000])
+        for f in (:neurons_per_thread, :syn_min_ops, :nchunks, :us_per_step, :speedup)
+            @test all(r -> haskey(r, f), rows)
+        end
+        @test length(rows) == 1 + 2 * 2
+        @test count(r -> r.neurons_per_thread == 0, rows) == 1
+        @test only(filter(r -> r.neurons_per_thread == 0, rows)).syn_min_ops == Inf
+        @test all(r -> r.us_per_step > 0 && r.speedup > 0, rows)
+        @test Set((r.neurons_per_thread, r.syn_min_ops) for r in rows if r.neurons_per_thread > 0) ==
+              Set((n, o) for n in (128, 512) for o in (1000, 8000))
+
+        # set = false leaves both globals and the original model untouched
+        @test (SM.neurons_per_thread(), SM.SYN_MIN_OPS[]) == before
+        @test SM.get_time(model.time) == t_before && model.pop.E.fire == spikes_before
+
+        # a single value keeps the threshold fixed
+        rows = tune(set = false, candidates = [128, 512], syn_min_ops = 5000)
+        @test all(r -> r.neurons_per_thread == 0 || r.syn_min_ops == 5000, rows) && length(rows) == 3
+
+        # train = true times train! on the plastic copy; the model keeps its weights
+        w0 = copy(model.syn.C.W)
+        rows = tune(set = false, train = true, candidates = [256, Inf], syn_min_ops = [1000])
+        @test length(rows) == 2 && model.syn.C.W == w0
+
+        # set = true sets both globals to the chosen row
+        rows = tune(set = true, candidates = [128, 512, Inf], syn_min_ops = [1000, 3000])
+        chosen = (SM.neurons_per_thread(), SM.SYN_MIN_OPS[])
+        @test any(r -> r.neurons_per_thread == chosen[1] && (r.neurons_per_thread == 0 || r.syn_min_ops == chosen[2]), rows)
+
+        # an error during the timing restores both globals
+        SM.set_neurons_per_thread!(256); SM.SYN_MIN_OPS[] = 1234
+        @test_throws Exception tune(set = true, candidates = [128, 512], syn_min_ops = [-5])
+        @test_throws Exception SM.set_optimal_neurons_per_thread!(model; steps = 20, repeats = 1, warmup = 0, dt = "x", verbose = false)
+        @test (SM.neurons_per_thread(), SM.SYN_MIN_OPS[]) == (256, 1234)
+    end
+    SM.set_neurons_per_thread!(0); SM.SYN_MIN_OPS[] = 3000
+end
