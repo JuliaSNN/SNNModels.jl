@@ -3,7 +3,7 @@ Records of a partitioned run: the same samples, spikes and sample times as the s
 recorded before.
 
 Inputs    networks with every kind of monitor, run in one or several chunks.
-Outputs   tests: the records equal those of the serial run; the bytes and the time of a short run after a long one; what is refused.
+Outputs   tests: the records equal those of the serial run; the bytes of a short run after a long one; what is refused.
 =#
 @isdefined(test_exact) || include("helpers.jl")
 
@@ -107,19 +107,38 @@ end
     @test fire_events(net.P[1]) == events
 end
 
-@testset "records cleared between two runs" begin
-    build() = recorded_network((E, I) -> monitor!(E, [:v, :fire]; sr = 1kHz))
-    clock = Time()
-    A = run_serial!(build(); chunks = [30.0f0], time = clock)
-    PSM.clear_records!(A.P)
-    run_serial!(A; chunks = [20.0f0], time = clock)
+@testset "records cleared between two runs, merge = $merge" for merge in (true, false)
+    build() = recorded_network((E, I) -> (monitor!(E, [:v, :fire]; sr = 1kHz); monitor!(I, :fire)))
+    # 30 ms, `clear!(P)`, 20 ms: with `merge = false` the spikes of the first run are still in the partitions when they are cleared
+    clear_all!(P) = PSM.clear_records!(P)
+    clear_fire!(P) = PSM.clear_records!(P[1], :fire)         # one variable of one population
+    set_again!(P) = (PSM.clear_monitor!(P[1]); monitor!(P[1], [:v, :fire]; sr = 1kHz))
 
-    B = build()
-    pm = run_partitions!(B, 3; chunks = [30.0f0])
-    PSM.clear_records!(B.P)
-    sim!(pm, 20.0f0; workers = 1)
-    @test isempty(record_differences(A, B))
-    @test A.P[1].records[:start_time][:v] > 30
+    for clear! in (clear_all!, clear_fire!, set_again!)
+        clock = Time()
+        A = run_serial!(build(); chunks = [30.0f0], time = clock)
+        clear!(A.P)
+        run_serial!(A; chunks = [20.0f0], time = clock)
+        @test !isempty(first(fire_events(A.P[1])))
+
+        B = build()
+        pm = partition(B.P, B.C, B.S, 3; dt = PDT)
+        sim!(pm, 30.0f0; workers = 1, merge)
+        clear!(B.P)
+        sim!(pm, 20.0f0; workers = 1, merge)
+        merge_records!(pm)
+        @test (nameof(clear!), record_differences(A, B)) == (nameof(clear!), String[])
+        clear! === clear_all! && @test A.P[1].records[:start_time][:v] > 30 && A.P[1].records[:start_time][:fire] > 30
+    end
+end
+
+@testset "records cleared before the merge" begin
+    net = recorded_network((E, I) -> monitor!(E, :fire))
+    pm = partition(net.P, net.C, net.S, 2; dt = PDT)
+    sim!(pm, 30.0f0; workers = 1, merge = false)
+    PSM.clear_records!(net.P)
+    merge_records!(pm)
+    @test isempty(first(fire_events(net.P[1]))) && isempty(net.P[1].records[:start_time])
 end
 
 @testset "steps with the same recorded time" begin
@@ -159,22 +178,41 @@ end
 
 # ---- cost -----------------------------------------------------------------------------------------------------------------------
 
-# Smallest bytes and time (s) of ten runs of 5 ms after `history` ms, with buffers that hold the whole simulation.
-function short_run_cost(history)
+# Network and partitions after a run of `history` ms, with buffers that hold the whole simulation.
+function run_with_history(history)
     net = recorded_network((E, I) -> monitor!(E, [:v, :w, :fire]; sr = 10kHz, monitor_time = 2100ms, monitor_rate = 100Hz))
     pm = partition(net.P, net.C, net.S, 2; dt = PDT)
-    run(duration) = sim!(pm, duration; workers = 1, pin = false)
-    foreach(run, (5.0f0, 5.0f0, history))
-    costs = [@timed(run(5.0f0)) for _ in 1:10]
-    return (; bytes = minimum(c.bytes for c in costs), time = minimum(c.time for c in costs))
+    foreach(duration -> short_run!(pm, duration), (5.0f0, 5.0f0, history))
+    return net, pm
 end
+short_run!(pm, duration = 5.0f0) = sim!(pm, duration; workers = 1, pin = false)
+
+# Smallest number of bytes of ten short runs after `history` ms.
+short_run_bytes(history) = (pm = last(run_with_history(history)); minimum(_ -> (@allocated short_run!(pm)), 1:10))
 
 @testset "the cost of a run does not depend on the history" begin
-    short_run_cost(5.0f0)                                            # compilation
-    after_short, after_long = short_run_cost(5.0f0), short_run_cost(2000.0f0)      # the long history holds 48 MB of samples
-    @test after_long.bytes < after_short.bytes + 10_000
-    @test after_long.bytes < 200_000                                 # one sample of the history per step would be 240 kB
-    @test after_long.time < 3 * after_short.time
+    short_run_bytes(5.0f0)                                           # compilation
+    after_short, after_long = short_run_bytes(5.0f0), short_run_bytes(2000.0f0)    # the long history holds 48 MB of samples
+    @test after_long < after_short + 10_000
+    @test after_long < 200_000                                       # one sample of the history per step would be 240 kB
+end
+
+@testset "a run does not rewrite the history" begin
+    # The bytes do not show work done in place, such as sorting all the events again. Marks that such work would move are written over the
+    # history: descending times for the spikes, a constant for the samples.
+    net, pm = run_with_history(50.0f0)
+    fire, v = net.P[1].records[:fire], net.P[1].records[:v]
+    times, neurons = fire[:times_buf], fire[:neurons_buf]
+    events, samples = written_events(net.P[1]), n_samples(net.P[1], :v)
+    @test events > 1
+    times[1:events] .= -(1:events)
+    neurons[1:events] .= events:-1:1
+    v[:, 1:samples] .= 1.0f6
+
+    short_run!(pm)
+    @test fire[:times_buf] === times && fire[:neurons_buf] === neurons && net.P[1].records[:v] === v
+    @test times[1:events] == -(1:events) && neurons[1:events] == events:-1:1 && all(==(1.0f6), v[:, 1:samples])
+    @test written_events(net.P[1]) > events && n_samples(net.P[1], :v) == samples + 50
 end
 
 # ---- refused --------------------------------------------------------------------------------------------------------------------
@@ -195,10 +233,31 @@ end
     T = Tripod(; N = 64, name = "T")
     monitor!(T, [:ic])
     @test_throws "no value per neuron" partition(network([T])..., 2; dt = PDT)
+end
 
-    # monitors set after the partition
-    net = recorded_network((E, I) -> monitor!(E, [:v]))
-    pm = partition(net.P, net.C, net.S, 2; dt = PDT)
-    monitor!(net.P[1], [:w])
-    @test_throws "monitors of the population E have changed" sim!(pm, 1.0f0; workers = 1)
+@testset "monitors changed after the partition" begin
+    refused = "monitors of the population E have changed"
+    # `before!` sets the monitors at the call of `partition`, `after!` changes them
+    function test_refused(before!, after!)
+        net = recorded_network((E, I) -> before!(E))
+        pm = partition(net.P, net.C, net.S, 2; dt = PDT)
+        after!(net.P[1])
+        @test_throws refused sim!(pm, 1.0f0; workers = 1)
+        return nothing
+    end
+    both!(E) = monitor!(E, [:v, :fire])
+    remove!(E, key) = filter!(!=(key), E.records[:data])
+
+    # added
+    test_refused(E -> monitor!(E, [:v]), E -> monitor!(E, [:w]))
+    test_refused(E -> monitor!(E, [:v]), E -> monitor!(E, :fire))
+    test_refused(E -> nothing, E -> monitor!(E, :fire))
+    # removed
+    test_refused(both!, E -> remove!(E, :v))
+    test_refused(both!, E -> remove!(E, :fire))
+    test_refused(both!, PSM.clear_monitor!)
+    # restricted to a subset of the neurons
+    test_refused(both!, E -> E.records[:indices][:fire] = [1, 2])
+    test_refused(both!, E -> (PSM.clear_monitor!(E); monitor!(E, [:v, (:fire, [1, 2])])))
+    test_refused(both!, E -> (PSM.clear_monitor!(E); monitor!(E, [(:v, [1, 2]), :fire])))
 end

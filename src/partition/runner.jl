@@ -173,11 +173,16 @@ end
 Run a partitioned model for `duration` (ms), without (`sim!`) or with (`train!`, `plastic = true`) plasticity. Returns the wall time of
 the simulation loop in seconds. A run continues where the previous one stopped. A model with one partition is run by the serial loop.
 
+An exception during the loop (e.g. in the rate function of a stimulus) is fatal, as in the serial loop: the partitions stop at different
+points of a step, and neither they nor the records of the run can be used any more. Discard the partitioned model; with one partition
+the original model too, since the run modifies it.
+
 # Keywords
 - `workers = pm.nparts`: number of threads; with fewer workers than partitions, a worker runs several partitions.
 - `pin = true`: pin every worker to one core during the run (Linux, more than one worker).
 - `merge = true`: append the recorded spikes to the records of the original populations at the end. With `false` they stay in the
   partitions until [`merge_records!`](@ref) or the end of a later run; the other recorded variables are written in place in both cases.
+  `clear_records!` on the original populations also discards the spikes that are not merged yet.
 - `seed`: re-seed the random stream of the model, and the private streams of `streams = :independent` with it, as `Random.seed!(seed)`
   before `partition` does.
 """

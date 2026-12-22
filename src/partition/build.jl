@@ -77,8 +77,9 @@ records and their clock, and changing them after the call does not reach the par
 # One partition
 With `nparts = 1` the serial loop of `sim!` / `train!` runs on the original objects, without copies, exchange or barrier: a run modifies
 them. The result is that of the serial simulation for both values of `streams` and of `exchange` (`D` is not used), and does not differ
-from that of several partitions with `streams = :replay`. Every component that the serial simulation accepts is accepted. The random
-stream follows the same rules as with several partitions (see "Random numbers").
+from that of several partitions with `streams = :replay`. Every component that the serial simulation accepts is accepted, but
+`neurons_per_thread > 0` is refused as with several partitions (`ArgumentError`): one partition is one thread. The random stream
+follows the same rules as with several partitions (see "Random numbers").
 
 # Arguments
 - `dt`: time step of the runs (ms).

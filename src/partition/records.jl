@@ -8,6 +8,7 @@ Outputs   the records of the original populations. `_mirror_monitors!` sets the 
 Dense variables: the buffer of the original population is sized before the loop, and every partition writes the rows of its own neurons
 directly into it: nothing is copied after the run. Two partitions write to a common cache line only at the bound of their slices.
 `:fire`: every partition appends its spikes to a list of its own (`FireLog`); the lists, each sorted by step, are merged after the run.
+Spikes that wait for a merge belong to the record: they are dropped if the record is cleared.
 The cost of both is proportional to the samples and spikes of the run, not to those recorded before.
 =#
 
@@ -53,10 +54,11 @@ Before a run of `nsteps` steps: size the buffers of the original populations as 
 would overflow during the run, and point the dense records of the slices to their rows.
 """
 function _open_records!(pm::PartitionedModel, nsteps::Int, duration)
+    foreach(i -> _check_same_monitors(pm, i), eachindex(pm.pops))
+    _drop_cleared_spikes!(pm)                            # a cleared record can be told until its buffer is allocated again
     _allocate_records!(pm.pops, (), (), Float32(pm.dt), Float32(duration))
     for (i, pop) in enumerate(pm.pops)
         slices = [part.P[i] for part in pm.parts]
-        _check_same_monitors(pop, first(slices))
         haskey(pop.records, :data) || continue
         for key in _dense_keys(pop)
             _ensure_samples!(pop, key, pm.parts[1].time, nsteps)
@@ -67,11 +69,27 @@ function _open_records!(pm::PartitionedModel, nsteps::Int, duration)
     return nothing
 end
 
-# The slices were given their monitors by `partition`.
-function _check_same_monitors(pop::AbstractPopulation, q::AbstractPopulation)
-    dense(p) = haskey(p.records, :data) ? Set(_dense_keys(p)) : Set{Symbol}()
-    dense(pop) == dense(q) || throw(ArgumentError(
+# The slices were given the monitors of population `i` by `partition`: the dense variables in their records, `:fire` as a log. A monitor
+# of a subset of the neurons is always a change, since `partition` refuses it.
+function _check_same_monitors(pm::PartitionedModel, i::Int)
+    pop, part = pm.pops[i], first(pm.parts)
+    monitored = get(pop.records, :data, Symbol[])
+    mirrored = copy(get(part.P[i].records, :data, Symbol[]))
+    any(log -> first(log) == i, part.firelogs) && push!(mirrored, :fire)
+
+    unchanged = Set(monitored) == Set(mirrored) && !any(key -> haskey(pop.records[:indices], key), monitored)
+    unchanged || throw(ArgumentError(
         "run_partitioned!: the monitors of the population $(pop.name) have changed since the call of `partition`"))
+    return nothing
+end
+
+# Forget the spikes not yet merged whose record was cleared by the user (`clear_records!`, or `clear_monitor!` and `monitor!`). Every run
+# allocates at least one slot in the `:fire` buffer of the original population, so an empty buffer means that it was cleared since.
+function _drop_cleared_spikes!(pm::PartitionedModel)
+    for part in pm.parts, (i, log) in part.firelogs
+        records = pm.pops[i].records
+        haskey(records, :fire) && !isempty(records[:fire][:times_buf]) || _clear_log!(log)
+    end
     return nothing
 end
 
@@ -121,8 +139,12 @@ function _record_partition!(part::Partition, T::Time)
     return nothing
 end
 
-# After a run: the samples written by the partitions become part of the records of the original populations.
+# After a run: the samples written by the partitions become part of the records of the original populations. The times of the `:fire` record
+# are set here too, whether its spikes are merged now or later.
 function _close_records!(pm::PartitionedModel)
+    for (i, log) in first(pm.parts).firelogs             # all the partitions logged the same steps
+        _extend_sample_times!(pm.pops[i], :fire, log.start_time, log.end_time)
+    end
     for (pop, q) in zip(pm.pops, first(pm.parts).P)      # all the slices took the same samples
         haskey(pop.records, :data) || continue
         for key in _dense_keys(pop)
@@ -148,9 +170,11 @@ end
 
 Append the spikes logged by the partitions to the `:fire` records of the original populations, by ascending time and neuron as in a serial run,
 and empty the logs. A run does it at its end unless it is called with `merge = false`. The samples of the other variables are written into the
-original records during the run and need no merge.
+original records during the run and need no merge. Spikes whose record was cleared (`clear_records!` on the original population) are
+discarded, as the rest of the record.
 """
 function merge_records!(pm::PartitionedModel)
+    _drop_cleared_spikes!(pm)
     for (i, pop) in enumerate(pm.pops)
         logs = FireLog[log for part in pm.parts for (k, log) in part.firelogs if k == i]
         isempty(logs) && continue
@@ -163,7 +187,6 @@ end
 # Linear merge: the logs are sorted by step, and within a step the slices follow one another in the order of the neurons.
 function _append_spikes!(pop::AbstractPopulation, logs::Vector{FireLog})
     meta = pop.records[:meta]
-    _extend_sample_times!(pop, :fire, first(logs).start_time, first(logs).end_time)
     total = sum(log -> length(log.neurons), logs)
     total == 0 && return nothing
 

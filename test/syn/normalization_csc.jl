@@ -180,6 +180,17 @@ end
     end
 end
 
+@testset "AggregateScaling: the rescaling uses the parameter it is given" begin
+    E, _, EE, _ = _norm_synapses(Float32)
+    scaling = AggregateScaling(E, [EE]; param = AggregateScalingParameter(E.N, 5Hz; Wmin = 0.01))
+    # `WT` is the sum at construction: with any `Wmin` the summed weights stay equal to it
+    SNNModels.plasticity!(scaling, AggregateScalingParameter(E.N, 5Hz; Wmin = 0.02))
+    summed = zeros(Float32, E.N)
+    foreach((i, w) -> summed[i] += w, EE.I, EE.W)
+    connected = scaling.Wt .> 0
+    @test any(connected) && summed[connected] ≈ scaling.WT[connected]
+end
+
 # ── Threaded passes (neurons_per_thread > 0): same bits for every setting ─────
 # Meaningful with several threads (`julia -t 4`); with one thread the serial passes run and the comparisons are trivial.
 

@@ -2,19 +2,20 @@
 
 ## Unreleased
 
-### Bug fixes that change results
+### Changes that alter results
 
 - `vSTDPDenseParameter`: the filters `u` and `v` of the postsynaptic potential, with and without `delay_uv`, no longer use `@turbo` or `@fastmath`. These rounded the vectorised part of the loop and its remainder differently, so the last bit of a neuron depended on its position and on the size of the population. RESULTS CHANGE: at most one unit in the last place of `u` and `v` per step; it can propagate to weights and spikes. Test: `test/partition/vstdp_dense_slices.jl`.
-
-### Changed
-
-- `synaptic_turnover!` calls the sampling weight `p_new(post, pre)` only for the presynaptic neurons that have a synapse to rewire, in the course of the draws. A `p_new` that returns the same value for the same neurons gives the same result as before; one that draws random numbers does not.
+- `synaptic_turnover!` calls the sampling weight `p_new(post, pre)` only for the presynaptic neurons that have a synapse to rewire, in the course of the draws. RESULTS CHANGE for a `p_new` that draws random numbers or keeps a state between its calls; a `p_new` that always returns the same value for the same pair of neurons gives the same result as before.
 
 ### Improved
 
 - **No allocation per step** in networks with delayed synapses that are plastic or have one delay per synapse: 48 bytes per synapse and step before, in `sim!` and `train!`. The call of the delay kernel had more signatures than the compiler resolves in advance. Results unchanged.
-- The dense recorder allocates nothing per sample for the variables of a population (`IF`: 448 bytes per sample before); `AdditiveNorm` and `AggregateScaling` reuse their buffers. Results unchanged.
+- The dense recorder allocates nothing per sample for the variables of a population (it allocated at every sample before); `AdditiveNorm` and `AggregateScaling` reuse their buffers. Results unchanged.
 - **`synaptic_turnover!`** (`RandomTurnover`, `ActivityDependentTurnover`) no longer builds a set of candidate targets per presynaptic neuron, nor the whole sparse matrix again: the memory of an event is proportional to the neurons and to the synapses that move. Same draws, same synapses, tested against the direct implementation (`test/syn/turnover_reference.jl`).
+
+### Fixed
+
+- `plasticity!(c::AggregateScaling, param)` takes `Wmin` from `param` for the whole rescaling; it added the `Wmin` of `c.param` to the weights. `train!` passes `c.param`: its results are unchanged. Test: `test/syn/normalization_csc.jl`.
 
 ### Added
 

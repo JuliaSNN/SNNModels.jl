@@ -228,9 +228,10 @@ function plasticity!(c::AggregateScaling, param::AggregateScalingParameter)
         # neurons without input weight cannot be rescaled
         μ[i] = Wt[i] > 0 ? max(WT[i] - μ[i] * Wmin, zero(eltype(Wt))) / Wt[i] : one(eltype(μ))
     end
-    # apply (the parameter object is passed as it is stored: a number would be allocated for the dynamic call)
+    # apply. The dynamic call copies `param` to the heap; the object stored in `c`, which is the same parameter in `train!`, is already there.
+    is_stored = c.param === param
     for syn in synapses
-        _apply_scaling!(syn.W, syn.I, μ, Wt, c.param)
+        is_stored ? _apply_scaling!(syn.W, syn.I, μ, Wt, c.param) : _apply_scaling!(syn.W, syn.I, μ, Wt, param)
     end
 end
 
