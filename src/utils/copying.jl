@@ -17,7 +17,7 @@ filled by `monitor!`:
 
 - the variables listed in `records[:data]` are replaced by empty buffers (`:fire` by an empty
   spike-record dictionary with `:time`, `:neurons`, `:times_buf`, `:neurons_buf`; every other
-  variable by an empty `Vector{Float32}`), so monitors stay configured but hold no data;
+  variable by an empty vector: `Vector{Float32}` for a dense record, the type of the record for a list of snapshots), so monitors stay configured but hold no data;
 - `:start_time` and `:end_time` are replaced by empty dictionaries;
 - `:perturbation` is replaced by an empty dictionary.
 
@@ -156,6 +156,22 @@ function modelcopy_internal(x::GenericMemoryRef, stackdict::IdDict)
 end
 
 
+# Empty buffer of the variable `key`: a dense record is reallocated at the next run whatever its size, a list of snapshots keeps its type.
+function _empty_record(records, key::Symbol)
+    meta = get(records, :meta, nothing)
+    dense = meta isa AbstractDict && get(get(meta, :mode, Dict{Symbol,Symbol}()), key, :legacy) === :dense
+    record = records[key]
+    return dense || !(record isa AbstractVector) ? Float32[] : empty(record)
+end
+
+# No slot of the empty buffers is left to write: the counts copied from the original would point into them.
+function _clear_allocated!(records)
+    meta = get(records, :meta, nothing)
+    meta isa AbstractDict && haskey(meta, :allocated) || return nothing
+    map!(zero, values(meta[:allocated]))
+    return nothing
+end
+
 function modelcopy_internal(x::Union{Dict,IdDict}, stackdict::IdDict)
     if haskey(stackdict, x)
         return stackdict[x]::typeof(x)
@@ -172,7 +188,7 @@ function modelcopy_internal(x::Union{Dict,IdDict}, stackdict::IdDict)
             # Records dict: preserve schema keys, wipe timing and data buffers.
             if k === :start_time || k === :end_time
                 # Empty timing dicts — stale warmup timestamps must not survive into the copy.
-                dest[k] = Dict{Symbol,Float32}()
+                dest[k] = Dict{Symbol,Float64}()
                 continue
             end
             # Perturbation accumulation lives on the original model only — pert_model
@@ -184,19 +200,20 @@ function modelcopy_internal(x::Union{Dict,IdDict}, stackdict::IdDict)
             if k in x[:data]
                 if k === :fire
                     dest[modelcopy_internal(k, stackdict)] = Dict{Symbol,AbstractVector}(
-                        :time        => Vector{Float32}(),
+                        :time        => Vector{Float64}(),
                         :neurons     => Vector{Vector{Int}}(),
-                        :times_buf   => Vector{Float32}(),
+                        :times_buf   => Vector{Float64}(),
                         :neurons_buf => Vector{Int32}(),
                     )
                 else
-                    dest[modelcopy_internal(k, stackdict)] = Vector{Float32}()
+                    dest[modelcopy_internal(k, stackdict)] = _empty_record(x, k)
                 end
                 continue
             end
         end
         dest[modelcopy_internal(k, stackdict)] = modelcopy_internal(v, stackdict)
     end
+    haskey(x, :data) && _clear_allocated!(dest)
     dest
 end
 

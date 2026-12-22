@@ -2,12 +2,21 @@ using Interpolations
 using StatsBase
 using DSP
 
+# Spike times of one neuron, and of a set of neurons (one vector each). The library returns them in Float64 (`Spiketimes`); every function
+# below also takes Float32 trains.
+const SpikeTrain = Vector{<:AbstractFloat}
+const SpikeTrains = Vector{<:Vector{<:AbstractFloat}}
 
 """
-    spiketimes(p; interval=nothing) -> Spiketimes
+    spiketimes(p; interval = nothing, origin = nothing) -> Spiketimes
+    spiketimes(Float32, p; interval = nothing, origin = nothing) -> Vector{Vector{Float32}}
 
-Return spike times for every neuron in `p` as a `Spiketimes`
-(`Vector{Vector{Float32}}`), one inner vector per neuron.
+Return the spike times (ms) of every neuron in `p`, one inner vector per neuron.
+
+The first form returns the recorded times, which are exact (`Float64`, as the clock); `spiketimes(Float64, p)` is the same. The second form
+rounds them to `Float32`, which takes half the memory. It is exact below 2097 s at `dt = 0.125` ms; with other time steps, and in longer runs, the
+rounding grows with the time (up to 0.06 ms after 17 min and 0.125 ms after 35 min; a warning, once per session, says when it exceeds 0.05
+ms). `origin` keeps the precision of `Float32` by returning times relative to a time close to the spikes.
 
 Dispatches on the fire recording format stored in `p.records[:fire]`:
 - **COO / dense** (`meta[:mode][:fire] == :dense`): reads the pre-allocated
@@ -22,13 +31,15 @@ Dispatches on the fire recording format stored in `p.records[:fire]`:
 
 # Keyword arguments
 - `interval`: optional `(t0, t1)` tuple or any `AbstractRange`. Spikes satisfy
-  `t > t0` and `t < t1` (both bounds strict). Pass `nothing` (default) to return
+  `t > t0` and `t < t1` (both bounds strict, compared with the exact times). Pass `nothing` (default) to return
   all recorded spikes.
+- `origin`: optional time (ms) subtracted from every spike time, in `Float64`, before the conversion to the output type.
+  `interval` is still given in simulation time.
 
 # Notes
 - Neurons are indexed `1:p.N` in the output vector; empty inner vectors mean
   the neuron never fired or fired outside the requested interval.
-- The returned `Spiketimes` is always freshly allocated (safe to mutate).
+- The returned vectors are always freshly allocated (safe to mutate).
 - In the legacy format fewer than two recorded spike events return empty trains.
 
 # Example
@@ -41,82 +52,93 @@ model = SNN.compose(; E, silent = true)
 sim!(model, 1s)
 st = SNN.spiketimes(E)                          # all spikes
 st2 = SNN.spiketimes(E; interval = (200ms, 500ms))
+st3 = SNN.spiketimes(E; interval = (200ms, 500ms), origin = 200ms)   # times from the start of the window
+small = SNN.spiketimes(Float32, E)              # rounded to Float32
 ```
 """
+spiketimes(p::Union{AbstractPopulation,AbstractStimulus}; kwargs...) = spiketimes(Float64, p; kwargs...)
+
 function spiketimes(
-    p::T;
+    ::Type{T},
+    p::Union{AbstractPopulation,AbstractStimulus};
     interval = nothing,
+    origin = nothing,
     kwargs...,
-) where {T<:Union{AbstractPopulation,AbstractStimulus}}
-    # COO fire format: flat parallel arrays (times_buf, neurons_buf), one entry per spike.
+) where {T<:Union{Float32,Float64}}
+    origin64 = isnothing(origin) ? 0.0 : _ms64(origin)
     rec = p.records[:fire]
     meta = get(p.records, :meta, nothing)
     is_dense = meta !== nothing &&
         get(get(meta, :mode, Dict()), :fire, :legacy) === :dense &&
         haskey(rec, :times_buf)
-    if is_dense
-        return _spiketimes_coo(p, rec, meta, interval)
-    end
+    trains = [T[] for _ in 1:p.N]
+    rounding = is_dense ? _read_coo_trains!(trains, rec, meta, interval, origin64) :
+               _read_legacy_trains!(trains, rec, interval, origin64)
+    _check_train_rounding(rounding)
+    return trains
+end
 
-    _spiketimes = _init_spiketimes(p.N)
+# COO fire format: flat parallel arrays (times_buf, neurons_buf), one entry per spike, in chronological order (the sim writes in
+# order), so the interval is found by binary search. Returns the largest rounding error of the times written in `trains`.
+function _read_coo_trains!(trains, rec, meta, interval, origin::Float64)
+    times_buf = rec[:times_buf]
+    written = length(times_buf) - get(meta[:allocated], :fire, 0)
+    written <= 0 && return 0.0
+    first_spike, last_spike = 1, written
+    if !isnothing(interval)
+        lo = _time_bound(eltype(times_buf), interval[1])
+        hi = _time_bound(eltype(times_buf), interval[end])
+        first_spike = searchsortedlast(times_buf, lo, 1, written, Base.Order.Forward) + 1
+        last_spike = searchsortedfirst(times_buf, hi, 1, written, Base.Order.Forward) - 1
+    end
+    return _fill_trains!(trains, times_buf, rec[:neurons_buf], first_spike:last_spike, origin)
+end
+
+# function barrier: typed buffers
+function _fill_trains!(trains::Vector{Vector{T}}, times_buf, neurons_buf, spikes, origin::Float64) where {T}
+    rounding = 0.0
+    @inbounds for i in spikes
+        t = Float64(times_buf[i]) - origin
+        push!(trains[neurons_buf[i]], T(t))
+        rounding = max(rounding, abs(T(t) - t))
+    end
+    return rounding
+end
+
+# Legacy format: one entry per step with spikes, `:time` (time of the step) and `:neurons` (vector of neurons).
+function _read_legacy_trains!(trains::Vector{Vector{T}}, rec, interval, origin::Float64) where {T}
     firing_time = rec[:time]
     neurons = rec[:neurons]
+    length(firing_time) < 2 && return 0.0
+    bounds = isnothing(interval) ? (0, firing_time[end] + 1) : (interval[1], interval[end])
+    lo, hi = _time_bound.(eltype(firing_time), bounds)
+    first_step = findfirst(t -> t > lo, firing_time)
+    last_step = findlast(t -> t < hi, firing_time)
+    (isnothing(first_step) || isnothing(last_step)) && return 0.0
 
-    # @warn "No spikes in population"
-    if length(firing_time) < 2
-        return _spiketimes
-    end
-    if isnothing(interval)
-        interval = (0, firing_time[end]+1)
-    end
-    tt0, tt1 = findfirst(x -> x > interval[1], firing_time),
-    findlast(x -> x < interval[end], firing_time)
-    if isnothing(tt0) || isnothing(tt1)
-        return _spiketimes
-    end
-    for tt = tt0:tt1
-        for n in neurons[tt]
-            push!(_spiketimes[n], firing_time[tt])
+    rounding = 0.0
+    for step in first_step:last_step
+        t = Float64(firing_time[step]) - origin
+        rounding = max(rounding, abs(T(t) - t))
+        for n in neurons[step]
+            push!(trains[n], T(t))
         end
     end
-    return _spiketimes
+    return rounding
 end
 
-# Read COO fire buffers. `wp` = number of written spikes.
-# times_buf[1:wp] is chronologically sorted (sim writes in order), so
-# interval filtering uses binary search: O(log(wp)) + O(spikes_in_interval).
-function _spiketimes_coo(p, rec, meta, interval)
-    _spiketimes = _init_spiketimes(p.N)
-    times_buf = rec[:times_buf]
-    neurons_buf = rec[:neurons_buf]
-    wp = length(times_buf) - get(meta[:allocated], :fire, 0)
-    wp <= 0 && return _spiketimes
-    if isnothing(interval)
-        @inbounds for i in 1:wp
-            push!(_spiketimes[neurons_buf[i]], times_buf[i])
-        end
-    else
-        lo = Float32(interval[1])
-        hi = Float32(interval[end])
-        lo_idx = searchsortedlast(times_buf, lo, 1, wp, Base.Order.Forward) + 1
-        hi_idx = searchsortedfirst(times_buf, hi, 1, wp, Base.Order.Forward) - 1
-        @inbounds for i in lo_idx:hi_idx
-            push!(_spiketimes[neurons_buf[i]], times_buf[i])
-        end
-    end
-    return _spiketimes
+function _check_train_rounding(rounding::Float64)
+    rounding > _FLOAT32_TIME_ERROR || return nothing
+    _warn_float32_times("spike times returned in Float32",
+                        "Use `spiketimes(p)` for the exact times, or `spiketimes(Float32, p; interval, origin)` for times relative to `origin`.")
+    return nothing
 end
-
-function _init_spiketimes(N)
-    return Spiketimes([Vector{Float32}() for _ in 1:N])
-end
-
-
 
 """
     spiketimes(Ps; kwargs...) -> Spiketimes
+    spiketimes(Float32, Ps; kwargs...) -> Vector{Vector{Float32}}
 
-Concatenate spike times from all populations in `Ps` into a single `Spiketimes`
+Concatenate spike times from all populations in `Ps` into a single
 vector. Neurons from the first population occupy indices `1:Ps[1].N`, the second
 population `Ps[1].N+1 : Ps[1].N+Ps[2].N`, and so on.
 
@@ -126,20 +148,15 @@ single-population `spiketimes` dispatch (e.g. `interval`).
 
 See also: `spiketimes_split` to keep each population's trains separate.
 """
-function spiketimes(Ps::NamedTuple; kwargs...)
-    st = Vector{Vector{Float32}}()
-    for p in Ps
-        append!(st, spiketimes(p; kwargs...))
-    end
-    return Spiketimes(st)
-end
+spiketimes(Ps::Union{NamedTuple,Vector{<:Union{AbstractPopulation,AbstractStimulus}}}; kwargs...) = spiketimes(Float64, Ps; kwargs...)
 
-function spiketimes(Ps::Vector{T}; kwargs...) where {T<:Union{AbstractPopulation,AbstractStimulus}}
-    st = Vector{Vector{Float32}}()
+function spiketimes(::Type{T}, Ps::Union{NamedTuple,Vector{<:Union{AbstractPopulation,AbstractStimulus}}};
+                    kwargs...) where {T<:Union{Float32,Float64}}
+    trains = Vector{T}[]
     for p in Ps
-        append!(st, spiketimes(p; kwargs...))
+        append!(trains, spiketimes(T, p; kwargs...))
     end
-    return Spiketimes(st)
+    return trains
 end
 
 """
@@ -149,17 +166,11 @@ Return, for each element of `Ps` that has a `:fire` record, its `spiketimes(p; k
 together with the vector of the population names. Elements without a `:fire` record are skipped.
 """
 function spiketimes_split(Ps; kwargs...)
-    st_ps = Vector{Vector{Vector{Float32}}}()
-    names = Vector{String}()
-    for p in Ps
-        haskey(p.records, :fire) || continue
-        _st = spiketimes(p; kwargs...)
-        push!(st_ps, Spiketimes(_st))
-        push!(names, p.name)
-    end
-    return st_ps, names
+    recorded = _with_fire_record(Ps)
+    return Spiketimes[spiketimes(p; kwargs...) for p in recorded], String[p.name for p in recorded]
 end
 
+_with_fire_record(Ps) = [p for p in Ps if haskey(p.records, :fire)]
 
 """
     spikecount(pop::AbstractPopulation, Trange::AbstractVector, neurons::Vector{Int})
@@ -222,8 +233,8 @@ function alpha_kernel(;τ=25ms, interval, kwargs...)
     return alpha_kernel
 end
 """
-    merge_spiketimes(spikes::Vector{Spiketimes}; start::Float32 = 0.0f0) -> Spiketimes
-    merge_spiketimes(spikes::Spiketimes) -> Vector{Float32}
+    merge_spiketimes(spikes::Vector{Spiketimes}; start::Real = 0.0f0) -> Spiketimes
+    merge_spiketimes(spikes::Spiketimes) -> Vector{Float64}
 
 Merge the spike trains of several simulations of the same network, neuron by neuron.
 
@@ -232,25 +243,26 @@ With `start > 0`, the spikes of the `k`-th element are shifted by `start * (k - 
 other. The result is sorted per neuron. The neurons are split over `Threads.nthreads()` tasks;
 the function is not meant to be called from several threads at once.
 
-The `Spiketimes` method returns all spikes of all neurons in one sorted vector.
+The `Spiketimes` method returns all spikes of all neurons in one sorted vector. `Float32` trains are accepted; the result is `Float64`, also
+where the shifted input is rounded.
 """
-function merge_spiketimes(spikes::Vector{Spiketimes}; start::Float32=0.0f0)
-    if start > 0.0f0
-        for sp in eachindex(spikes)
-            for n in eachindex(spikes[sp])
-                spikes[sp][n] .+= start * (sp - 1)
-            end
-        end
-    end
-    neurons = [Vector{Float32}() for _ = 1:length(spikes[1])]
+function merge_spiketimes(spikes::Vector{<:SpikeTrains}; start::Real=0.0f0)
+    delay = start > 0 ? _ms64(start) : 0.0
+    neurons = [Float64[] for _ = 1:length(spikes[1])]
     neuron_ids = collect(1:length(spikes[1]))
     sub_indices = k_fold(neuron_ids, Threads.nthreads())
     sub_neurons = [neuron_ids[x] for x in sub_indices]
     Threads.@threads for p in eachindex(sub_indices)
-        for spiketimes in spikes
+        for (k, trains) in enumerate(spikes)
             for (n, id) in zip(sub_indices[p], sub_neurons[p])
-                push!(neurons[n], spiketimes[id]... )
+                append!(neurons[n], Float64.(trains[id]) .+ delay * (k - 1))
             end
+        end
+    end
+    # the input is shifted too, in its own precision
+    if delay > 0
+        for (k, trains) in enumerate(spikes), train in trains
+            train .+= delay * (k - 1)
         end
     end
     return sort!.(neurons)
@@ -273,8 +285,8 @@ function k_fold(vector, k, do_shuffle = false)
 end
 
 
-function merge_spiketimes(spikes::Spiketimes;)
-    sort(vcat(spikes...))
+function merge_spiketimes(spikes::SpikeTrains;)
+    return sort!(reduce(append!, spikes; init = Float64[]))
 end
 
 """
@@ -293,8 +305,7 @@ sets the time grid for binning and convolution. If it is omitted, it is built as
 `tt0:sampling:ttf` with the keyword arguments `sampling = 20ms`, `tt0 = 0` and `ttf` = last spike
 time.
 
-A population (or stimulus) is converted with `spiketimes` first. The method for a collection
-of populations (e.g. `model.pop`) applies `spiketimes_split` and returns one rate object per
+A population (or stimulus) gives the result of its `spiketimes(p)`. `Float32` trains are accepted as well. The method for a collection of populations (e.g. `model.pop`) returns one rate object per
 population with a `:fire` record (`mean_pop = true` averages each over its neurons).
 
 # Keyword arguments
@@ -340,7 +351,7 @@ mean_rates, _ = SNN.firing_rate(E; interval = 0:1ms:2s, time_average = true)
 ```
 """
 function firing_rate(
-    spiketimes::Spiketimes;
+    spiketimes::SpikeTrains;
     interval::AbstractVector = [],
     interpolate = true,
     pop_average = false,
@@ -401,17 +412,20 @@ function _retrieve_interval(interval, st; sampling = 20ms, ttf = -1, tt0 = -1, k
     if isempty(interval)
         max_time =
             all(isempty.(st)) ? 1.0f0 : maximum(Iterators.flatten(st))
-        tt0 = tt0 > 0 ? Float32(tt0) : 0.0f0
-        ttf = ttf > 0 ? Float32(ttf) : max_time
-        interval = tt0:sampling:ttf
+        # the grid has the precision of the trains
+        T = eltype(eltype(st))
+        tt0 = tt0 > 0 ? _time_bound(T, tt0) : zero(T)
+        ttf = ttf > 0 ? _time_bound(T, ttf) : max_time
+        interval = T === Float32 ? (tt0:sampling:ttf) : (tt0:_ms64(sampling):ttf)
     end
     return interval
 end
 
 function time_average_fr(spiketimes, interval, pop_average)
-    lo = Float32(interval[1])
-    hi = Float32(interval[end])
-    dur_s = (hi - lo) / 1000f0
+    T = eltype(eltype(spiketimes))
+    lo = _time_bound(T, interval[1])
+    hi = _time_bound(T, interval[end])
+    dur_s = Float32(hi - lo) / 1000f0
     rates = Vector{Float32}(undef, length(spiketimes))
     @inbounds for n in eachindex(spiketimes)
         count = 0
@@ -438,14 +452,14 @@ function firing_rate(
 end
 
 function firing_rate(populations; mean_pop = false, kwargs...)
-    spiketimes_pop, names_pop = spiketimes_split(populations)
+    recorded = _with_fire_record(populations)
     fr_pop = []
     interval = nothing
-    for n in eachindex(spiketimes_pop)
-        rates, interval = firing_rate(spiketimes_pop[n]; pop_average = mean_pop, kwargs...)
+    for p in recorded
+        rates, interval = firing_rate(spiketimes(p); pop_average = mean_pop, kwargs...)
         push!(fr_pop, rates)
     end
-    return fr_pop, interval, names_pop
+    return fr_pop, interval, String[p.name for p in recorded]
 end
 
 """
@@ -460,7 +474,7 @@ the histogram of all spike times over the bin edges `interval` and the left bin 
 `interval[1:end-1]`.
 """
 function average_firing_rate(
-    spiketimes::Spiketimes;
+    spiketimes::SpikeTrains;
     interval::AbstractVector = [],
 )
     rates, interval = firing_rate(
@@ -472,13 +486,13 @@ function average_firing_rate(
 end
 
 function average_firing_rate(populations; interval)
-    st = spiketimes(populations)
-    return sort(vcat(st...)) |> x -> fit(Histogram, x, interval).weights,
-    interval[1:(end-1)]
+    spikes = sort(vcat(spiketimes(populations)...))
+    edges = eltype(spikes) === Float32 ? interval : _ms64_axis(interval)
+    return fit(Histogram, spikes, edges).weights, interval[1:(end-1)]
 end
 
 """
-    compute_cross_correlogram(spike_times1::Vector{Float32}, spike_times2 = Float32[];
+    compute_cross_correlogram(spike_times1::Vector{<:AbstractFloat}, spike_times2 = Float32[];
                               bin_width = 1ms, max_lag = 100.0, shift_predictor = false)
 
 Return `(lags, corr)`: the cross-correlogram (`DSP.xcorr`) of the spike trains of two neurons
@@ -488,8 +502,8 @@ autocorrelogram if `spike_times2` is empty (with the zero-lag bin set to 0), for
 `shift_predictor = true` the second train is shifted by 1000 ms.
 """
 function compute_cross_correlogram(
-    spike_times1::Vector{Float32},
-    spike_times2::Vector{Float32} = Float32[];
+    spike_times1::SpikeTrain,
+    spike_times2::SpikeTrain = similar(spike_times1, 0);
     bin_width = 1.0ms,
     max_lag = 100.0,
     shift_predictor = false,
@@ -521,12 +535,15 @@ end
 
 # Common binning interval of two spike trains for the correlogram functions.
 function _correlogram_interval(st1, st2, bin_width, max_lag)
+    if promote_type(eltype(st1), eltype(st2)) === Float64
+        return 0.0:_ms64(bin_width):(maximum(vcat(0.0, st1, st2)) + _ms64(max_lag) + _ms64(bin_width))
+    end
     tmax = maximum(vcat(Float32[0], st1, st2)) + Float32(max_lag) + Float32(bin_width)
     return 0.0f0:Float32(bin_width):tmax
 end
 
 @doc raw"""
-    compute_covariance_density(spike_times1::Vector{Float32}, spike_times2::Vector{Float32};
+    compute_covariance_density(spike_times1::Vector{<:AbstractFloat}, spike_times2::Vector{<:AbstractFloat};
                                bin_width = 1ms, max_lag = 200ms)
 
 Return `(lags, C)` with the covariance density
@@ -537,8 +554,8 @@ minus its value for independent trains with rates ``\lambda_x, \lambda_y``; ``\D
 Both trains are binned on the same interval as in `compute_cross_correlogram`.
 """
 function compute_covariance_density(
-    spike_times1::Vector{Float32},
-    spike_times2::Vector{Float32};
+    spike_times1::SpikeTrain,
+    spike_times2::SpikeTrain;
     bin_width = 1ms,
     max_lag = 200ms,
 )
@@ -561,7 +578,7 @@ end
 
 
 """
-    bin_spiketimes(spike_times::Vector{Float32}; interval::AbstractRange, do_sparse = true)
+    bin_spiketimes(spike_times::Vector{<:AbstractFloat}; interval::AbstractRange, do_sparse = true)
     bin_spiketimes(spiketimes::Spiketimes; interval, do_sparse = true)
     bin_spiketimes(p::Union{AbstractPopulation,AbstractStimulus}; kwargs...)
     bin_spiketimes(P, interval::AbstractRange; kwargs...)
@@ -569,15 +586,15 @@ end
 
 Count spikes in the bins of `interval` (bin width `step(interval)`, one bin per element of
 `interval`; bin `k` covers `[first(interval) + (k-1)Δ, first(interval) + kΔ)`). Spikes at or
-before `first(interval)` are ignored.
+before `first(interval)` are ignored. A population gives the result of its `spiketimes(p)`. In `Float64` trains a spike on a bin edge
+(up to rounding) belongs to the bin that starts there; `Float32` trains are compared as they are.
 
 # Returns
 - One train: `(counts, interval)` with `counts` a `SparseVector` (`do_sparse = true`) or a dense
   `Vector{Float64}` of length `length(interval)`.
 - `Spiketimes` or a population: `(counts::Matrix{Float64}, interval)` of size
   `(N_neurons, length(interval))`.
-- `NamedTuple` of populations: `(counts_per_population, interval, names)`, via
-  `spiketimes_split`.
+- `NamedTuple` of populations: `(counts_per_population, interval, names)`, for the populations with a `:fire` record.
 
 # Example
 ```julia
@@ -588,17 +605,17 @@ counts, r = SNN.bin_spiketimes(st; interval = 0:1ms:10ms)   # 2 x 11 matrix
 ```
 """
 function bin_spiketimes(
-    spike_times::Vector{Float32};
+    spike_times::SpikeTrain;
     interval::AbstractRange,
     do_sparse = true,
 )
-    bin_width = step(interval)
+    start, bin_width, slack = _bin_grid(eltype(spike_times), interval)
     spike_train = zeros(length(interval))
-    st = sort(spike_times) .- first(interval)
-    first_st = findfirst(x -> x > 0, st) |> x-> isnothing(x) ? length(st)+1 : x
+    st = sort(spike_times) .- start
+    first_st = findfirst(x -> x > slack * bin_width, st) |> x-> isnothing(x) ? length(st)+1 : x
     last_st = findlast(x -> x < length(interval)*bin_width, st) |> x-> isnothing(x) ? length(st) : x
     for i in first_st:last_st
-        index = floor(Int, st[i] / bin_width) + 1
+        index = floor(Int, st[i] / bin_width + slack) + 1
         if index <= length(spike_train)
             spike_train[index] += 1.0
         end
@@ -610,7 +627,12 @@ function bin_spiketimes(
     end
 end
 
-function bin_spiketimes(spike_times::Spiketimes; kwargs...)
+# Start and width of the bins, and the fraction of a bin within which a spike is on the edge. Spikes and bin edges are often on the same
+# grid of time steps: in Float64, 0.3 / 0.1 is just below 3 and needs the slack to fall in the bin that starts at 0.3.
+_bin_grid(::Type{Float32}, interval) = (first(interval), step(interval), zero(step(interval)))
+_bin_grid(::Type{<:AbstractFloat}, interval) = (_ms64(first(interval)), _ms64(step(interval)), 1e-6)
+
+function bin_spiketimes(spike_times::SpikeTrains; kwargs...)
     sample, r = bin_spiketimes(spike_times[1]; kwargs..., do_sparse = false)
     bin_array = zeros(length(spike_times), length(sample))
     tmap(eachindex(spike_times)) do n
@@ -625,46 +647,41 @@ bin_spiketimes(P, interval::T; kwargs...) where {T<:AbstractRange} =
     bin_spiketimes(P; interval, kwargs...)
 
 function bin_spiketimes(populations::NamedTuple; interval=nothing, do_sparse = true)
-    st_pops, names_pop = spiketimes_split(populations)
-    ss = map(st->bin_spiketimes(st; interval, do_sparse)[1], st_pops)
-    return ss, interval, names_pop
+    recorded = _with_fire_record(populations)
+    ss = map(p -> bin_spiketimes(spiketimes(p); interval, do_sparse)[1], recorded)
+    return ss, interval, String[p.name for p in recorded]
 end
 
 """
     shift_spikes!(spiketimes::Spiketimes, delay::Number)
 
-Add `delay` (ms) to every spike time, in place.
+Add `delay` (ms) to every spike time, in place. `Float32` trains stay `Float32` (the sum is rounded).
 """
-function shift_spikes!(spiketimes::Spiketimes, delay::Number)
+function shift_spikes!(spiketimes::SpikeTrains, delay::Number)
     for n in eachindex(spiketimes)
-        spiketimes[n] .+= delay
+        spiketimes[n] .+= _ms64(delay)   # added in Float64
     end
 end
 
 
 """
-    isi(spiketimes::Spiketimes) -> Vector{Vector{Float32}}
-    isi(spiketimes::Vector{Float32}) -> Vector{Float32}
-    isi(pop::AbstractPopulation; interval = nothing)
+    isi(spiketimes::Spiketimes) -> Vector{Vector{Float64}}
+    isi(spiketimes::Vector{Float64}) -> Vector{Float64}
+    isi(pop::AbstractPopulation; interval = nothing) -> Vector{Vector{Float64}}
 
-Inter-spike intervals (ms), i.e. `diff` of each (sorted) spike train.
+Inter-spike intervals (ms), i.e. `diff` of each (sorted) spike train, in `Float64` also for `Float32` trains.
 """
-function isi(spiketimes::Spiketimes)
-    return diff.(spiketimes)
-end
-
-function isi(spiketimes::Vector{Float32})
-    return diff(spiketimes)
-end
-
-function isi(pop::T; interval = nothing) where {T<:AbstractPopulation}
-    return spiketimes(pop; interval = interval) |> isi
-end
+isi(spiketimes::SpikeTrains) = Vector{Float64}[isi(train) for train in spiketimes]
+isi(spiketimes::SpikeTrain) = diff(convert(Vector{Float64}, spiketimes))
+isi(pop::AbstractPopulation; interval = nothing) = isi(spiketimes(pop; interval))
 
 # isi(spiketimes::NNSpikes, pop::Symbol) = read(spiketimes, pop) |> x -> diff.(x)
 
-function CV(spikes::Spiketimes)
-    intervals = isi(spikes;)
+CV(spikes::SpikeTrains) = _isi_cv_zero(isi(spikes))
+CV(pop::AbstractPopulation; interval = nothing) = _isi_cv_zero(isi(pop; interval))
+
+# coefficient of variation of each vector of inter-spike intervals, 0 where undefined
+function _isi_cv_zero(intervals)
     cvs = sqrt.(var.(intervals) ./ (mean.(intervals) .^ 2))
     cvs[isnan.(cvs)] .= -0.0
     return cvs
@@ -673,21 +690,24 @@ end
 """
     spikes_in_interval(spiketimes::Spiketimes, interval, margin = [0, 0]; collapse = false) -> Spiketimes
 
-Copy of the spikes with `interval[1] + margin[1] < t <= interval[end] + margin[2]` (spike
+Copy (in `Float64`) of the spikes with `interval[1] + margin[1] < t <= interval[end] + margin[2]` (spike
 trains must be sorted). `collapse` is accepted and ignored.
 """
 function spikes_in_interval(
-    spiketimes::Spiketimes,
+    spiketimes::SpikeTrains,
     interval,
     margin = [0, 0];
     collapse::Bool = false,
 ) 
-    neurons = [Vector{Float32}() for x = 1:length(spiketimes)]
+    T = eltype(eltype(spiketimes))
+    neurons = [Float64[] for x = 1:length(spiketimes)]
+    lo = _time_bound(T, interval[1]) + margin[1]
+    hi = _time_bound(T, interval[end]) + margin[2]
     @inbounds @fastmath for n in eachindex(neurons)
-        ff = findfirst(x -> x > interval[1] + margin[1], spiketimes[n])
-        ll = findlast(x -> x <= interval[end] + margin[2], spiketimes[n])
+        ff = findfirst(x -> x > lo, spiketimes[n])
+        ll = findlast(x -> x <= hi, spiketimes[n])
         if !isnothing(ff) && !isnothing(ll)
-            append!(neurons[n], copy(spiketimes[n][ff:ll]))
+            append!(neurons[n], spiketimes[n][ff:ll])
         end
     end
     return neurons
@@ -702,7 +722,7 @@ Apply `spikes_in_interval` to each interval (in parallel with `tmap`) and return
 the interval start (`interval_standard_spikes!`).
 """
 function spikes_in_intervals(
-    spiketimes::Spiketimes,
+    spiketimes::SpikeTrains,
     intervals::Vector{Vector{R}};
     margin = [0, 0],
     floor = true,
@@ -734,10 +754,10 @@ end
     interval_standard_spikes(spiketimes::Spiketimes, interval::Vector; margin = [0, 0])
 
 Express spike times relative to the interval start: subtract `interval[1] + margin[1]` from every
-spike. Works on a copy; see `interval_standard_spikes!` for the in-place version.
+spike. Works on a copy in `Float64`; see `interval_standard_spikes!` for the in-place version.
 """
-function interval_standard_spikes(spiketimes::Spiketimes, interval::Vector{R}; margin = [0, 0]) where {R<:Real}
-    interval_standard_spikes!(deepcopy(spiketimes), interval; margin)
+function interval_standard_spikes(spiketimes::SpikeTrains, interval::Vector{R}; margin = [0, 0]) where {R<:Real}
+    interval_standard_spikes!(Spiketimes([copy(train) for train in spiketimes]), interval; margin)
 end
 
 """
@@ -745,10 +765,10 @@ end
     interval_standard_spikes!(spiketimes::Vector{Spiketimes}, intervals::Vector{Vector}; margin = [0, 0])
 
 In-place version of `interval_standard_spikes`: subtract `interval[1] + margin[1]` from every
-spike time; for a `Vector{Spiketimes}`, element `i` is shifted by `intervals[i]`.
+spike time; for a `Vector{Spiketimes}`, element `i` is shifted by `intervals[i]`. `Float32` trains stay `Float32`.
 """
 function interval_standard_spikes!(
-    spiketimes::Vector{Spiketimes},
+    spiketimes::Vector{<:SpikeTrains},
     intervals::Vector{Vector{R}};
     margin = [0, 0]
 ) where {R<:Real}
@@ -760,7 +780,7 @@ end
 
 function interval_standard_spikes!(spiketimes, interval::Vector{R}; margin = [0, 0]) where {R<:Real}
     for i in eachindex(spiketimes)
-        spiketimes[i] .-= interval[1] + margin[1]
+        spiketimes[i] .-= _ms64(interval[1]) + margin[1]   # subtracted in Float64
     end
     return spiketimes
 end
@@ -842,7 +862,7 @@ end
 
 
 @doc raw"""
-    ISI_CV2(spiketime::Vector{Float32}; interval = nothing)
+    ISI_CV2(spiketime::Vector{<:AbstractFloat}; interval = nothing)
     ISI_CV2(spiketimes::Spiketimes; interval = nothing)
     ISI_CV2(pop::AbstractPopulation; interval = nothing)
 
@@ -859,8 +879,10 @@ Holt, G. R., Softky, W. R., Koch, C., & Douglas, R. J. (1996). Comparison of dis
 variability in vitro and in vivo in cat visual cortex neurons. Journal of Neurophysiology,
 75(5), 1806–1814. https://doi.org/10.1152/jn.1996.75.5.1806
 """
-function ISI_CV2(spiketime::Vector{Float32}; interval=nothing)
-    ISI = diff(spiketime)
+ISI_CV2(spiketime::SpikeTrain; interval=nothing) = _cv2(isi(spiketime))
+
+# CV2 of one vector of inter-spike intervals
+function _cv2(ISI)
     CV2 = Float32[]
     for i in eachindex(ISI)
         i == 1 && continue
@@ -875,12 +897,12 @@ end
 
 
 
-function ISI_CV2(x::Spiketimes; interval = nothing) 
+function ISI_CV2(x::SpikeTrains; interval = nothing) 
     return ISI_CV2.(x, ; interval)
 end
 
 ISI_CV2(pop::T; interval = nothing) where {T<:AbstractPopulation} =
-    spiketimes(pop; interval) |> ISI_CV2
+    _cv2.(isi(pop; interval))
 
 
 export ISI_CV2
@@ -889,11 +911,13 @@ export ISI_CV2
 ##
 
 @doc raw"""
-    ISI_CV(spiketime::Vector{Float32}; interval = nothing)
+    ISI_CV(spiketime::Vector{<:AbstractFloat}; interval = nothing)
     ISI_CV(spiketimes::Spiketimes; interval = nothing)
+    ISI_CV(pop::AbstractPopulation; interval = nothing)
 
 Coefficient of variation of the inter-spike intervals, ``CV = \sigma_{ISI} / \mu_{ISI}``
-(0 if undefined). The `Spiketimes` method returns one value per neuron; `interval` is ignored.
+(0 if undefined). The `Spiketimes` method returns one value per neuron; the population method first restricts the spikes to
+`interval`, the other methods ignore `interval`.
 
 # Example
 ```julia
@@ -901,20 +925,23 @@ using SpikingNeuralNetworks
 SNN.ISI_CV(Float32[0, 10, 20, 30])   # 0.0 (regular train)
 ```
 """
-function ISI_CV(spiketime::Vector{Float32}; interval=nothing)
-    ISI = diff(spiketime)
+ISI_CV(spiketime::SpikeTrain; interval=nothing) = _cv(isi(spiketime))
+ISI_CV(pop::AbstractPopulation; interval=nothing) = _cv.(isi(pop; interval))
+
+# CV of one vector of inter-spike intervals
+function _cv(ISI)
     cv = sqrt(var(ISI) / mean(ISI)^2)
     return isnan(cv) ? 0.0 : cv
 end
 
-function ISI_CV(spiketimes::Spiketimes; interval=nothing)
+function ISI_CV(spiketimes::SpikeTrains; interval=nothing)
     return ISI_CV.(spiketimes; interval)    
 end
 
 export ISI_CV
 
 """
-    FanoFactor(spiketime::Vector{Float32}; interval::AbstractRange)
+    FanoFactor(spiketime::Vector{<:AbstractFloat}; interval::AbstractRange)
     FanoFactor(spiketimes::Spiketimes; interval::AbstractRange)
     FanoFactor(pop::AbstractPopulation; interval)
 
@@ -937,20 +964,19 @@ st = SNN.Spiketimes([Float32.(sort(rand(50) .* 1000))])
 SNN.FanoFactor(st; interval = 0:100ms:1s)
 ```
 """
-function FanoFactor(spiketime::Vector{Float32}; interval::AbstractRange)
+function FanoFactor(spiketime::SpikeTrain; interval::AbstractRange)
     bins, r = bin_spiketimes(spiketime; interval) 
     ff  = var(bins) / mean(bins)
     isnan(ff) && (ff = 0.0)
     return ff
 end
 
-function FanoFactor(spiketimes::Spiketimes; interval::AbstractRange)
+function FanoFactor(spiketimes::SpikeTrains; interval::AbstractRange)
     return FanoFactor.(spiketimes; interval)
 end
 
 function FanoFactor(pop::T; interval::AbstractRange) where {T<:AbstractPopulation}
-    st = spiketimes(pop)
-    return FanoFactor.(st; interval)
+    return FanoFactor.(spiketimes(pop); interval)
 end
 
 export FanoFactor
@@ -972,11 +998,12 @@ function st_order(spiketimes::T) where {T<:Vector{}}
     return ii
 end
 
-function st_order(spiketimes::Spiketimes, pop::Vector{Int}, intervals)
+function st_order(spiketimes::SpikeTrains, pop::Vector{Int}, intervals)
+    T = eltype(eltype(spiketimes))
     first_spike = map(pop) do n
-        t = Inf32
+        t = T(Inf)
         for iv in intervals, s in spiketimes[n]
-            iv[1] <= s <= iv[end] && (t = min(t, Float32(s)))
+            _time_bound(T, iv[1]) <= s <= _time_bound(T, iv[end]) && (t = min(t, s))
         end
         t
     end
@@ -985,7 +1012,7 @@ function st_order(spiketimes::Spiketimes, pop::Vector{Int}, intervals)
 end
 
 function st_order(
-    spiketimes::Spiketimes,
+    spiketimes::SpikeTrains,
     populations::Vector{Vector{Int}},
     intervals::Vector{Vector{T}},
     unique_pop::Bool = false,
@@ -997,12 +1024,12 @@ end
     relative_time!(spiketimes::Spiketimes, start_time)
 
 Subtract `start_time` from every spike time (the vectors are replaced in place) and return
-`spiketimes`.
+`spiketimes`. `Float32` trains stay `Float32`.
 """
-function relative_time!(spiketimes::Spiketimes, start_time)
+function relative_time!(spiketimes::SpikeTrains, start_time)
     neurons = 1:length(spiketimes)
     for n in neurons
-        spiketimes[n] = spiketimes[n] .- start_time
+        spiketimes[n] = spiketimes[n] .- _ms64(start_time)   # subtracted in Float64
     end
     return spiketimes
 end
@@ -1074,7 +1101,7 @@ end
 
 
 """
-    sample_spikes(N, rate::Vector, interval::AbstractRange; rate_factor = 1.0f0, dt = 0.125f0) -> Vector{Vector{Float32}}
+    sample_spikes(N, rate::Vector, interval::AbstractRange; rate_factor = 1.0f0, dt = 0.125f0) -> Spiketimes
 
 Draw spike trains for `N` independent neurons from a time-varying rate (Bernoulli
 approximation of an inhomogeneous Poisson process).
@@ -1082,7 +1109,7 @@ approximation of an inhomogeneous Poisson process).
 `rate[i]` is the rate in Hz (a plain number, multiplied by `Hz` internally) during the `i`-th
 step of `interval`; each step of `interval` is divided in `step(interval) / dt` sub-steps, and in
 every sub-step each neuron spikes with probability `rate[i] * Hz * dt * rate_factor`. Spike times
-start at `first(interval) + dt`. `length(rate) == length(interval)` is required.
+are the ends of the sub-steps, from `first(interval) + dt` on (`Float64`). `length(rate) == length(interval)` is required.
 
 # Example
 ```julia
@@ -1098,19 +1125,21 @@ function sample_spikes(
     rate_factor = 1.0f0,
     dt = 0.125f0,
 ) where {R<:AbstractRange}
-    spiketimes = Vector{Float32}[[] for _ = 1:N]
+    spiketimes = Vector{Float64}[[] for _ = 1:N]
     @assert length(rate) == length(interval)
     steps = step(interval) / dt
-    t = dt + Float32(interval[1])
+    # the time is computed from the number of sub-steps, not accumulated
+    start, grid, k = _ms64(interval[1]), _time_grid(dt), 0
     for i in eachindex(interval)
         r = rate[i] * Hz
         for _ = 1:steps
+            k += 1
+            t = start + _elapsed(k, grid...)
             for n = 1:N
                 if rand() < r * dt * rate_factor
                     push!(spiketimes[n], t)
                 end
             end
-            t = Float32(t + dt)
         end
     end
     spiketimes
@@ -1121,25 +1150,22 @@ end
 
 Place exactly `n_spikes[i]` spikes, at distinct random sub-steps of size `dt`, inside the `i`-th
 bin of `interval` (`(interval[i], interval[i] + step(interval)]`). Returns a one-element
-`Vector{Vector{Float32}}`.
+`Spiketimes`.
 """
 function infer_spikes(
     n_spikes::Vector{In},
     interval::R;
     dt = 0.125f0,
 ) where {R<:AbstractRange, In<:Integer}
-    spiketimes = Vector{Float32}[[]]
+    spiketimes = Vector{Float64}[[]]
     @assert length(n_spikes) == length(interval)
-    step_int = step(interval)
-    t = dt + Float32(interval[1])
+    grid = _time_grid(dt)
+    substeps = 1:length(dt:dt:step(interval))
     for i in eachindex(interval)
-        t = Float32(interval[i])
-        local_interval  = t .+(dt :dt:step_int) 
-        r = n_spikes[i]
-        if r > 0
-            for spiketime in sample(local_interval, r; replace = false)
-                push!(spiketimes[1], spiketime)
-            end
+        n_spikes[i] > 0 || continue
+        start = _ms64(interval[i])
+        for k in sample(substeps, n_spikes[i]; replace = false)
+            push!(spiketimes[1], start + _elapsed(k, grid...))
         end
     end
     spiketimes
@@ -1158,7 +1184,7 @@ function infer_spiketimes(
     seed = nothing,
 ) where {R<:AbstractRange, In<:Integer}
     !isnothing(seed) && (Random.seed!(seed))
-    inputs = Vector{Float32}[]
+    inputs = Vector{Float64}[]
     for i = 1:size(rate, 1)
         for n in infer_spikes(rate[i, :], interval; dt = dt)
             push!(inputs, n)
@@ -1180,7 +1206,7 @@ Build input spike trains from a matrix sampled on `interval` (columns = time bin
   concatenated);
 - `BitMatrix`: spike indicators; each row gives the train `interval[findall(row)]`.
 
-`seed` seeds the global RNG. Returns a `Vector{Vector{Float32}}`.
+`seed` seeds the global RNG. Returns `Spiketimes`.
 """
 function sample_inputs(
     N::Int, 
@@ -1191,7 +1217,7 @@ function sample_inputs(
     seed = nothing,
 ) where {R<:AbstractRange, In<:Integer}
     !isnothing(seed) && (Random.seed!(seed))
-    inputs = Vector{Float32}[]
+    inputs = Vector{Float64}[]
     for i = 1:size(rate, 1)
         for n in infer_spikes(rate[i, :], interval; dt = dt)
             push!(inputs, n)
@@ -1210,7 +1236,7 @@ function sample_inputs(
     seed = nothing,
 ) where {R<:AbstractRange,F<:Real}
     !isnothing(seed) && (Random.seed!(seed))
-    inputs = Vector{Float32}[]
+    inputs = Vector{Float64}[]
     for i = 1:size(rate, 1)
         for n in sample_spikes(N, rate[i, :], interval; dt = dt, rate_factor = rate_factor)
             push!(inputs, n)
@@ -1228,11 +1254,11 @@ function sample_inputs(
     seed = nothing,
 ) where {R<:AbstractRange}
     !isnothing(seed) && (Random.seed!(seed))
-    inputs = Vector{Float32}[]
+    inputs = Vector{Float64}[]
     @assert size(spikes, 2) == length(interval)
     for i = 1:size(spikes, 1)
         st_n = findall(spikes[i, :])
-        push!(inputs, Float32.(interval[st_n]))
+        push!(inputs, _ms64.(interval[st_n]))
     end
     inputs
 end

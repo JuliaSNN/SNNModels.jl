@@ -23,6 +23,11 @@ SNNModels.jl/src/
 │   ├── sparse_matrix.jl  connect!, matrix, update_weights!, presynaptic, postsynaptic
 │   └── spatial.jl      place_populations, periodic_distance, compute_connections,
 │                        gaussian_weight, spatial_activity, linear_network
+├── time/
+│   ├── clock.jl         Time, get_time, get_step, update_time!: exact clock from the integer step counter; step count and limits of a run
+│   ├── set_back.jl      reset_time!, follow_clock!, shift_times!: stored times keep their age when the clock goes back
+│   ├── records_set_back.jl  the same for the records (spikes, sample times, perturbation windows)
+│   └── user_times.jl    comparison of the clock with user times in Float32 (_ms64, _reached, _same_time)
 ├── populations/
 │   ├── populations.jl  abstract types, default integrate!/plasticity!, Population dispatcher
 │   ├── poisson.jl      Poisson (fixed rate)
@@ -53,6 +58,7 @@ SNNModels.jl/src/
 │   ├── spiking_synapse.jl   SpikingSynapse (core), SpikingSynapseDelayParameter
 │   ├── sparse_plasticity.jl LTP/STP dispatch, NoLTP/NoSTP, set_LTP!/set_STP!
 │   ├── sparse_plasticity/
+│   │   ├── event_times.jl   stored spike times of the rules when the clock goes back
 │   │   ├── STP.jl           MarkramSTPParameter (Event/Timestep/Het)
 │   │   ├── STDP_kernels.jl  shared event-driven loops (pre/post passes, decay, clamp)
 │   │   ├── STDP_traces.jl   STDPGerstner, STDPConfavreux2025, STDPMexicanHat, STDPVariables
@@ -104,14 +110,15 @@ abstract type AbstractStimulusGroup <: AbstractGroup end
 Component = Union{AbstractPopulation, AbstractConnection, AbstractStimulus}
 NetworkModel = NamedTuple  # alias; compose returns this
 
-Spiketimes = Vector{Vector{Float32}}  # one inner vec per neuron
+const Spiketimes = Vector{Vector{Float64}}  # one inner vec per neuron; Float32 trains: spiketimes(Float32, p), accepted by all functions
 VBT = Vector{Bool}
 VIT = Vector{Int}
 
-mutable struct Time
-    t::Vector{Float32}   # [current_time_ms]; vector for mutability
-    tt::Vector{Int32}    # [current_timestep]
-    dt::Float32          # default 0.125ms
+mutable struct Time{FT}  # FT: precision of the model
+    t::Vector{Float64}   # [current_time_ms], computed from the counter; vector for mutability
+    tt::Vector{Int64}    # [current_timestep]
+    dt::FT               # default 0.125ms; writing it rebuilds the time grid
+    t0, tt0, dt64, steps_per_ms   # base of the time grid
 end
 ```
 
@@ -164,8 +171,8 @@ model = compose(; exc, pv, sst, exc_pv, pv_exc, stim_th)
 monitor!(model.pop.exc, [:v_s, :fire, :w_s]; sr = 1kHz)
 sim!(model, 2s; dt = 0.125ms, pbar = true)
 train!(model, 10s)
-get_time(model)        # → simulated time in ms
-reset_time!(model)     # → 0 (for warmup → recording transitions)
+get_time(model)        # → simulated time in ms (Float64, from the integer step counter)
+reset_time!(model)     # → 0 (for warmup → recording transitions); stored times are shifted, spike lists apply again (src/time/set_back.jl)
 initialize!(; model)   # alias for train!
 ```
 
@@ -474,12 +481,11 @@ neurons(stim)                   # → vector of targeted neuron indices
 
 **`SpikeTimeStimulus`** (timed.jl):
 - CSR sparse structure identical to SpikingSynapse
-- Delivers to `g` at exact times via `next_spike`/`next_index` cursors (O(1) per step, no search)
+- Delivers to `g` at exact times via the `next_index` cursor (O(1) per step, no search)
 - `SpikeTimeParameter` constructors:
   ```julia
-  SpikeTimeParameter(times::Vector{Float32}, neurons::Vector{Int})   # flat sorted
-  SpikeTimeParameter(spiketimes::Spiketimes)                         # Vector{Vector{Float32}}
-  SpikeTimeParameter(spiketimes::Vector{Vector{Float64}})            # auto-converts
+  SpikeTimeParameter(times::Vector, neurons::Vector{Int})            # sorts; times stored in Float64
+  SpikeTimeParameter(spiketimes::Vector{<:Vector{<:Real}})           # one vector per input neuron (e.g. Spiketimes)
   ```
 
 **`BalancedStimulus`** (balanced.jl):
@@ -608,7 +614,7 @@ SNNsave(model, path, ...)
 ### Spikes (`analysis/spikes.jl`)
 
 ```julia
-spiketimes(p; interval)
+spiketimes(p; interval, origin)     # exact times (Float64); spiketimes(Float32, p; interval, origin): rounded
 # → Spiketimes from p.records[:fire]; optionally filtered to interval
 
 firing_rate(spiketimes; interval, kernel=alpha_kernel, interpolate=true,
@@ -638,7 +644,7 @@ interval_standard_spikes!(spiketimes, interval)  # in-place normalize to [0,1] r
 STTC(A, B, Δt, interval)
 # pair → scalar; sorts A and B; calls _tile_fraction + _sttc_pair
 
-STTC(spiketrains::Vector{Vector{Float32}}, Δt, interval)
+STTC(spiketrains::Spiketimes, Δt, interval)
 # N×N matrix; sorts once, pre-computes T[i]; Threads.@threads over pairs
 
 # Internals:
@@ -771,7 +777,7 @@ obj.records[:perturbation][variable::Symbol][condition::String]
     = PerturbationStore         # mutable; dense: data::Vector{Float32} (N x sum(T), column-major),
                                 #   offsets (CSR, length+1: window j = columns offsets[j]:offsets[j+1]-1),
                                 #   tstart, tend, ids, next_id
-    | PerturbationSpikeStore    # mutable; :fire: times::Vector{Float32}, neuron::Vector{Int32}, offsets (CSR),
+    | PerturbationSpikeStore    # mutable; :fire: times::Vector{Float64}, neuron::Vector{Int32}, offsets (CSR),
                                 #   tstart, tend, ids, next_id
 ```
 Both have `version` (1) and `N`. Window ids (`ids`, argument `n` of `clear_*`) are never reused: `next_id` is

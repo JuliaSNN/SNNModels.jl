@@ -62,12 +62,14 @@ concatenated along the third dimension. `time` must lie within the recorded rang
 """
 function matrix_record(c::C, sym::Symbol, time::Number) where {C<:AbstractConnection}
     W, r = record(c, sym, range = true)
+    time = _ms64(time)
     @assert time <= r[end] && time >= r[1] "Time $time not in recorded range $(r[1]):$(r[end])"
     return matrix(c, W, time)
 end
 
 function matrix_record(c::C, sym::Symbol, time::AbstractVector) where {C<:AbstractConnection}
     W, r = record(c, sym, range = true)
+    time = _recorded_interval(time, r)
     @assert all(time .<= r[end] .&& time .>= r[1]) "Time $time not in recorded range $(r[1]):$(r[end])"
     return [matrix(c, W, t) for t in time] |> x -> cat(x..., dims = 3)
 end
@@ -757,7 +759,11 @@ function dsparse(A)
 end
 
 # Int32 storage of a SpikingSynapse without the temporaries of `dsparse`: (colptr, I, W = nonzeros(w)) (`W` aliases `w`).
-_csc_int32(w::SparseMatrixCSC) = (Vector{Int32}(w.colptr),Vector{Int32}(rowvals(w)), nonzeros(w))
+function _csc_int32(w::SparseMatrixCSC)
+    _check_int32_count(size(w, 1), "number of postsynaptic neurons")
+    _check_int32_count(SparseArrays.nnz(w), "number of synapses of one connection")
+    return Vector{Int32}(w.colptr), Vector{Int32}(rowvals(w)), nonzeros(w)
+end
 
 # row pointers (`rowptr` of `dsparse`) of an `Npost x Npre` matrix with row indices `I`: one counting pass
 function _rowptr_int32(I::AbstractVector{<:Integer}, Npost::Integer)

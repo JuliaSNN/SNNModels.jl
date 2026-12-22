@@ -35,7 +35,7 @@ The package defines models and parameters for `Population`, `Connection`, and `S
 - `PopulationParameter <: AbstractPopulationParameter`
 - `ConnectionParameter <: AbstractConnectionParameter`
 - `StimulusParameter <: AbstractStimulusParameter`
-- `SpikeTimes = Vector{Vector{Float32}}`.
+- `Spiketimes = Vector{Vector{Float64}}`.
 
 Populations, connections, and stimuli are defined under the respective folders in `src`
 

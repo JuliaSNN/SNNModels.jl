@@ -19,6 +19,7 @@ include("current.jl")
 include("timed.jl")
 include("balanced.jl")
 include("stimulus_group.jl")
+include("float32_times.jl")
 
 """
     stimulate!(stim, param, time::Time, dt::Float32)
@@ -97,16 +98,27 @@ end
 
 Replace the activity intervals of a stimulus whose parameter has an `intervals` field
 (`PoissonInterval`): the vector is emptied and `intervals` (a vector of `[start, end]`
-vectors, in ms) is appended. Warns and does nothing otherwise.
+vectors, in ms) is appended; `Float32` bounds are read as their decimal value. Warns and does nothing otherwise.
 """
 function set_intervals!(stim::G, intervals) where {G<:AbstractStimulus}
     if hasfield(typeof(stim), :param) && hasfield(typeof(stim.param), :intervals)
-        empty!(stim.param.intervals)
-        append!(stim.param.intervals, intervals)
+        stored = stim.param.intervals
+        new = _float64_intervals(intervals)
+        # parameters of files written before 2.6.3 can hold Float32 bounds
+        stored isa Vector{Vector{Float32}} && foreach(_check_float32_storage, new)
+        empty!(stored)
+        append!(stored, new)
     else
         @warn "Stimulus: $(stim.name) (type: $(typeof(stim))) does not have a param with variables containing intervals. Cannot set intervals."
     end
 end 
+
+# Warn (once) if the bounds `interval` lose precision in a parameter that stores Float32
+function _check_float32_storage(interval)
+    any(t -> isfinite(t) && abs(Float32(t) - t) > _FLOAT32_TIME_ERROR / 2, interval) || return nothing
+    _warn_float32_times("Float32 intervals of a PoissonInterval", "Build the parameter again with `PoissonInterval`, which stores Float64 bounds.")
+    return nothing
+end
 
 """
     set_active!(stim::AbstractStimulus, active::Bool)

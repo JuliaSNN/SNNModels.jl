@@ -39,14 +39,21 @@ const SpikeRing = Vector{Vector{Int32}}   # spike lists of the delayed constant-
     drain::VPT = [0]
 end
 
+# Delay in steps of `dt`, rounded up; 1e-4 steps of tolerance for the rounding error of the quotient. Stored as Int32.
+@inline function _delay_in_steps(delay::Real, dt::AbstractFloat)
+    steps = ceil(delay / dt - oftype(dt, 1e-4))
+    steps < typemax(Int32) || throw(ArgumentError(
+        "a synaptic delay of $delay ms is $steps steps of $dt ms: the delays are stored as Int32 steps, less than $(typemax(Int32))"))
+    return max(Int32(0), unsafe_trunc(Int32, steps))
+end
+
 # Round the delays to steps of `dt` (up) and size the ring buffer; a no-op while `dt` and the delays are unchanged.
 function _delay_steps!(param::SpikingSynapseDelayParameter, dt::AbstractFloat, Npost::Int)
     @unpack delaytime, delaysteps = param
     (param.dt[1] == dt && length(delaysteps) == length(delaytime)) && return nothing
     resize!(delaysteps, length(delaytime))
     for s in eachindex(delaytime)
-        # 1e-4 steps of tolerance for the rounding error of the quotient
-        delaysteps[s] = max(0, ceil(Int32, delaytime[s] / dt - oftype(dt, 1e-4)))
+        delaysteps[s] = _delay_in_steps(delaytime[s], dt)
     end
     nslots = Int(isempty(delaysteps) ? 0 : maximum(delaysteps)) + 1
     size(param.buffer, 2) == nslots || (param.buffer = zeros(eltype(param.buffer), 0, nslots))   # rows: _delay_buffer!
