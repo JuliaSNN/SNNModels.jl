@@ -59,6 +59,8 @@ end
     run_serial!(A; plastic = true, chunks = [15.0, 25.0, 10.0], time = clock, dt)
     @test clock.t[1] == start + 50 && A.C[1].STPVars.last_spike isa Vector{Float64} && maximum(A.C[1].STPVars.last_spike) > start + 40
     @test 1 < A.S[1].next_index[1] < 1500
+    # one sample per ms, whatever the time step and the kind of record
+    @test length(A.P[1].records[:tabs]) == size(dense_samples(A.P[1], :v), 2) == 50 + (start == 0)
 
     # partitioned, written back, partitioned in another way, and serial again
     for owners in (nothing, random_owners)

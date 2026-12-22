@@ -193,6 +193,8 @@ fields tells so: they are NOT detected.
   whose size follows `N`.
 - An update that reads other neurons of its population without storing anything common, or writes in a global variable.
 - Random numbers drawn by a plasticity rule of yours.
+- Spike times stored by a rule of yours, if the clock is reset: the rule needs the methods of `SNNModels.follow_clock!` and `SNNModels.shift_times!` that
+  the serial simulation needs too. With them the partitions follow a reset as well.
 To find them, compare a short run with `nparts = 2` and `streams = :replay` with the serial run.
 
 `partition` refuses, with an `ArgumentError` that names the field: an array, `Dict`, `Set` or tuple whose size follows `N` but does not have one row per

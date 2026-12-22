@@ -39,6 +39,7 @@ const RULES = (
     "additive normalisation" => (; ltp = STDPGerstner(), meta = normalisation(AdditiveNorm(τ = 2ms))),
     "scaling" => (; meta = scaling),
     "random input" => (; stimuli = random_input),
+    "stored spike times" => (; ltp = STDPGerstner(), stp = MarkramSTPParameterEvent()),
 )
 
 @testset "bytes per step, delay $delay, $rule" for delay in (:none, 8, :het), (rule, kw) in RULES
