@@ -216,9 +216,9 @@ function plasticity!(c::AggregateScaling, param::AggregateScalingParameter)
     fill!(Wt, zero(eltype(Wt)))
     # `c.synapses` has an abstract element type: the loops run in kernels behind a function barrier
     # (`_count_inputs!`, `_sum_inputs!`: see `SynapseNormalization`, same CSC-order sums).
-    nsyn = zeros(Int, length(Wt))
+    fill!(μ, zero(eltype(μ)))              # holds the number of inputs of every neuron until the factors are computed
     for syn in synapses
-        _count_inputs!(nsyn, syn.rowptr)
+        _count_inputs!(μ, syn.rowptr)
     end
     for syn in synapses
         _sum_inputs!(Wt, syn.W, syn.I, nothing)
@@ -226,17 +226,18 @@ function plasticity!(c::AggregateScaling, param::AggregateScalingParameter)
     # normalize
     @inbounds for i in eachindex(μ)
         # neurons without input weight cannot be rescaled
-        μ[i] = Wt[i] > 0 ? max(WT[i] - nsyn[i] * Wmin, zero(eltype(Wt))) / Wt[i] : one(eltype(μ))
+        μ[i] = Wt[i] > 0 ? max(WT[i] - μ[i] * Wmin, zero(eltype(Wt))) / Wt[i] : one(eltype(μ))
     end
-    # apply
+    # apply (the parameter object is passed as it is stored: a number would be allocated for the dynamic call)
     for syn in synapses
-        _apply_scaling!(syn.W, syn.I, μ, Wt, Wmin)
+        _apply_scaling!(syn.W, syn.I, μ, Wt, c.param)
     end
 end
 
 # Per-synapse rescaling in CSC order. Product and sum are rounded separately (no `@fastmath`, which would let the
 # compiler fuse them into one fma and change the last bit).
-function _apply_scaling!(W, I, μ, Wt, Wmin)
+function _apply_scaling!(W, I, μ, Wt, param)
+    Wmin = param.Wmin
     @inbounds for s in eachindex(W)
         i = I[s]
         Wt[i] > 0 && (W[s] = W[s] * μ[i] + Wmin)

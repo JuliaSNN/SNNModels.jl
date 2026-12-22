@@ -227,9 +227,9 @@ function plasticity!(c::SynapseNormalization, param::NormParam)
     # `c.synapses` has an abstract element type: every loop runs in a kernel called through a
     # function barrier, so that it is compiled for the concrete synapse type.
     if additive
-        nsyn = zeros(Int, length(W1))
+        fill!(μ, zero(eltype(μ)))          # holds the number of inputs of every neuron until the offsets are computed
         for syn in synapses
-            _count_inputs!(nsyn, syn.rowptr)
+            _count_inputs!(μ, syn.rowptr)
         end
     end
     # the last argument is the sub-row pointer table of the threaded passes, or `nothing` (serial)
@@ -239,7 +239,7 @@ function plasticity!(c::SynapseNormalization, param::NormParam)
     # normalize
     @inbounds for i in eachindex(μ)
         if additive
-            μ[i] = nsyn[i] > 0 ? (W0[i] - W1[i]) / nsyn[i] : zero(eltype(μ))
+            μ[i] = μ[i] > 0 ? (W0[i] - W1[i]) / μ[i] : zero(eltype(μ))
         else
             μ[i] = W1[i] > 0 ? W0[i] / W1[i] : one(eltype(μ))
         end

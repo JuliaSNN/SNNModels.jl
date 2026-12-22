@@ -434,9 +434,15 @@ function _enable_derived!(obj::AbstractGeneralizedIF, sym::Symbol)
     return nothing
 end
 
-_model_field(obj, key::Symbol) = getfield(obj, key)
+# `getfield(obj, key)` with one branch per field: with a `key` known only at run time, `getfield` allocates a copy of an immutable `obj`.
+@generated function _getfield_by_name(obj, key::Symbol)
+    branches = [:(key === $(QuoteNode(f)) && return getfield(obj, $(QuoteNode(f)))) for f in fieldnames(obj)]
+    return Expr(:block, branches..., :(return getfield(obj, key)))
+end
+
+_model_field(obj, key::Symbol) = _getfield_by_name(obj, key)
 _model_field(obj::AbstractGeneralizedIF, key::Symbol) =
-    hasfield(typeof(obj), key) ? getfield(obj, key) : key === :syn_curr_exc ? obj.synvars.I_exc : obj.synvars.I_inh
+    hasfield(typeof(obj), key) ? _getfield_by_name(obj, key) : key === :syn_curr_exc ? obj.synvars.I_exc : obj.synvars.I_inh
 
 # τ per receptor: the coefficients of receptor k are scalars of the loop over the neurons
 function _alpha_receptors!(::AlphaConstCoefs, synapse::AlphaCurrentSynapse, receptors, x, I, I_mean, dt, rng)

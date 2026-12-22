@@ -173,17 +173,22 @@ end
 # write column is derived from the `allocated` countdown. Phase is driven off the
 # global step `get_step(T)` to be bit-identical to the legacy `record_step` gate.
 function record_sym_dense!(snapshot, records, meta, key::Symbol, T::Time)
-    period = meta[:period][key]
+    period = (meta[:period]::Dict{Symbol,Int})[key]
     (get_step(T) % period) == 0 || return
-    if get(meta[:allocated], key, 0) == 0
+    allocated = meta[:allocated]::Dict{Symbol,Int}
+    if get(allocated, key, 0) == 0
         _grow_dense!(records, meta, key)
     end
-    buffer = records[key]
-    nd = ndims(buffer)
-    wp = size(buffer, nd) - meta[:allocated][key] + 1
-    @inbounds selectdim(buffer, nd, wp) .= snapshot
-    meta[:allocated][key] -= 1
+    _write_sample!(records[key], snapshot, allocated, key)
     return
+end
+
+# Write `snapshot` in the first free column of `buffer`. Function barrier: the types of both are known here only.
+function _write_sample!(buffer::AbstractArray{<:Any,nd}, snapshot, allocated::Dict{Symbol,Int}, key::Symbol) where {nd}
+    column = size(buffer, nd) - allocated[key] + 1
+    view(buffer, ntuple(_ -> Colon(), Val(nd - 1))..., column) .= snapshot
+    allocated[key] -= 1
+    return nothing
 end
 
 # Overflow: double the time capacity, copy written slices, keep remaining count.
@@ -664,9 +669,10 @@ function _record_keys!(obj, records, meta, T::Time)
             # not a sampling step: nothing is read (a lazily stored variable would be materialised for nothing)
             continue
         elseif get(mode, key, :legacy) === :dense
-            snapshot = get_model_field(obj, key, meta[:var_map], T)
-            ind = get(records[:indices], key, Int[])
-            if !isempty(ind)
+            # typed dictionaries: `obj` may be immutable, and a dynamic call would copy it at every sample
+            snapshot = get_model_field(obj, key, meta[:var_map]::Dict{Symbol,Tuple{Symbol,Symbol}}, T)
+            ind = get(records[:indices]::Dict{Symbol,Vector{Int}}, key, nothing)
+            if ind !== nothing && !isempty(ind)
                 snapshot isa AbstractArray || throw(ArgumentError("Indexed recording for $key requires an array-like field, got $(typeof(snapshot))"))
                 snapshot = view(snapshot, ind)
             end

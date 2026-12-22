@@ -219,15 +219,16 @@ Rewire, in place, the synapses of a sparse connection `C` (e.g. `SpikingSynapse`
 - `p_values = nothing`: one value per synapse (CSC order of `C.W`); if `nothing`, drawn
   uniformly in [0, 1], so that a fraction `p_rewire` of synapses is rewired on average.
 - `p_new = (post, pre) -> 1.0`: function giving the sampling weight of each candidate new
-  postsynaptic neuron (default: uniform).
+  postsynaptic neuron (default: uniform). It is called for the presynaptic neurons with a synapse to rewire, and must
+  return the same value for the same neurons (no random draw).
 - `μ = 3.0`: new weights are drawn from ``\mathcal{N}(\mu, \sqrt{\mu})`` truncated to positive
   values.
 
 # Procedure
-1. For every presynaptic neuron, the candidate targets are the postsynaptic neurons it does
+1. The synapses to rewire are selected with `p_values[s] <= p_rewire`.
+2. For every presynaptic neuron with a selected synapse, the candidate targets are the postsynaptic neurons it does
    not contact yet, weighted by `p_new(post, pre)`.
-2. The synapses to rewire are selected with `p_values[s] <= p_rewire`.
-3. For each presynaptic neuron, as many new targets as rewired synapses are sampled without
+3. For each of them, as many new targets as rewired synapses are sampled without
    replacement (if there are fewer free targets than selected synapses, only as many
    synapses as free targets are rewired); the
    postsynaptic index `C.I[s]` and the weight `C.W[s]` are replaced, and the short-term
@@ -242,44 +243,77 @@ function synaptic_turnover!(
     μ = 3.0,
     p_values = nothing,
 ) where {S<:AbstractConnection}
-    # @info "Performing synaptic turnover on $(C.name)"
     sync_weights!(C)   # deferred weight updates (vSTDPParameter) are materialised before the synapses move
     p_values = isnothing(p_values) ? rand(Uniform(0, 1), length(C.W)) : p_values
-    all_post = Set(1:length(C.fireI))
-    all_posts = postsynaptic(C)
-    new_connections = map(eachindex(all_posts)) do pre
-        my_post = all_posts[pre]
-        plausible_post = setdiff(all_post, my_post) |> collect
-        # plausible_post[sortperm([p_new(post, pre) for post in plausible_post])]
-        (plausible_post, Weights([p_new(post, pre) for post in plausible_post]))
-    end
-
-    rep_connections = Int[]
-    rep_neurons = Int[]
-    # @show typeof(p_values), size(p_values), p_values[1]
-    @unpack rowptr, colptr, I, J, index, W, fireJ = C
-    for j in eachindex(fireJ)
-        post_n = 0
-        for s in postsynaptic_idxs(C, j)
-            p_values[s] > p_rewire && continue
-            push!(rep_connections, s)
-            post_n += 1
-        end
-        # @show "Changing $(post_n), p_rewire=$(p_rewire)"
-        post_n == 0 && continue
-        plausible_post, weights = new_connections[j]
-        n_new = min(post_n, count(>(0), weights))
-        if n_new < post_n # not enough free targets: keep the remaining synapses
-            resize!(rep_connections, length(rep_connections) - (post_n - n_new))
-        end
-        n_new == 0 && continue
-        append!(rep_neurons, sample(plausible_post, weights, n_new; replace = false))
-    end
-    wdist = truncated(Normal(μ, sqrt(μ)), 0, Inf)
-    for (s, new_post) in zip(rep_connections, rep_neurons)
-        C.I[s] = new_post
-        C.W[s] = rand(wdist)
-        hasfield(typeof(C), :ρ) && length(C.ρ) == length(C.W) && (C.ρ[s] = 1.0f0)   # ρ is stored only with a short-term rule
-    end
+    synapses, targets = _draw_new_targets(C.I, C.colptr, length(C.fireI), p_values, p_rewire, p_new)
+    _move_synapses!(C, synapses, targets, truncated(Normal(μ, sqrt(μ)), 0, Inf))
     update_sparse_matrix!(C)
+end
+
+"""
+    _draw_new_targets(I, colptr, Npost, p_values, p_rewire, p_new) -> (synapses, targets)
+
+Synapses to move (positions in CSC order) and their new postsynaptic neurons; `p_rewire` and `p_new` as in `synaptic_turnover!`. The arrays of
+the candidates are reused: the memory is proportional to `Npost` and to the synapses that move.
+"""
+function _draw_new_targets(I, colptr, Npost::Int, p_values, p_rewire, p_new::F) where {F}
+    n_max = count(p -> !(p > p_rewire), p_values)
+    synapses, targets = sizehint!(Int[], n_max), sizehint!(Int[], n_max)
+    candidates = sizehint!(Int[], Npost)
+    contacted = zeros(Bool, Npost)
+    # The order of the candidates decides which neuron a random number selects: it is that of the set of all neurons, common to all columns.
+    order = collect(setdiff(Set(1:Npost), ()))
+    # weights of the candidates, in the type returned by `p_new`: the arithmetic of the sampling follows it
+    T = Base.promote_op(p_new, Int, Int)
+    weights = sizehint!((isconcretetype(T) ? T : Real)[], Npost)
+
+    for pre in 1:(length(colptr)-1)
+        column = Int(colptr[pre]):(Int(colptr[pre+1])-1)
+        first_new = length(synapses) + 1
+        for s in column
+            p_values[s] > p_rewire || push!(synapses, s)
+        end
+        n_selected = length(synapses) - first_new + 1
+        n_selected == 0 && continue
+
+        _free_targets!(candidates, order, contacted, I, column)
+        resize!(weights, length(candidates))
+        for (k, post) in enumerate(candidates)
+            weights[k] = p_new(post, pre)
+        end
+
+        # not enough free targets: the last synapses stay
+        n_new = min(n_selected, count(>(0), weights))
+        resize!(synapses, first_new - 1 + n_new)
+        n_new == 0 && continue
+        resize!(targets, length(synapses))
+        sample!(candidates, Weights(weights), view(targets, first_new:length(synapses)); replace = false)
+    end
+    return synapses, targets
+end
+
+# Neurons of `order` that receive no synapse of the CSC column `column`. `contacted` is all `false` before and after.
+function _free_targets!(candidates::Vector{Int}, order, contacted::Vector{Bool}, I, column)
+    empty!(candidates)
+    for s in column
+        contacted[I[s]] = true
+    end
+    for post in order
+        contacted[post] || push!(candidates, post)
+    end
+    for s in column
+        contacted[I[s]] = false
+    end
+    return candidates
+end
+
+# Give the synapses their new targets, a new weight from `weight_distribution` and the efficacy 1.
+function _move_synapses!(C, synapses, targets, weight_distribution)
+    stores_efficacy = hasfield(typeof(C), :ρ) && length(C.ρ) == length(C.W)      # only with a short-term rule
+    for (s, post) in zip(synapses, targets)
+        C.I[s] = post
+        C.W[s] = rand(weight_distribution)
+        stores_efficacy && (C.ρ[s] = 1.0f0)
+    end
+    return nothing
 end

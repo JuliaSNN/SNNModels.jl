@@ -552,9 +552,15 @@ function forward!(c::SpikingSynapse, param::SpikingSynapseDelayParameter, dt::Ab
     spikes = presynaptic_spikes(c)
     # the arrival pass over the Npost targets counts as Npost / 4 operations
     ptr = _syn_chunk_ptr(c.chunkptr, Npost, colptr, I, spikes, Npost >> 2)
-    # function barrier on the efficacy (vector or `nothing`) and on the delays (one per synapse, or one for all: delay_kernels.jl)
-    d = length(delaysteps) == 1 ? delaysteps[1] : delaysteps
-    _forward_delay!(g, W, _efficacy_or_nothing(c), I, colptr, ptr, spikes, Npost, d, buffer, pos, nslots)
+    # Function barrier on the efficacy (vector or `nothing`) and on `ptr` (matrix or `nothing`), with one call for each form of the delays
+    # (one for all: delay_kernels.jl, or one per synapse). A single call with a third argument of two types would have eight signatures,
+    # more than the compiler splits: it would be dispatched at run time and `spikes`, a view, allocated at every step.
+    ρ = _efficacy_or_nothing(c)
+    if length(delaysteps) == 1
+        _forward_delay!(g, W, ρ, I, colptr, ptr, spikes, Npost, delaysteps[1], buffer, pos, nslots)
+    else
+        _forward_delay!(g, W, ρ, I, colptr, ptr, spikes, Npost, delaysteps, buffer, pos, nslots)
+    end
     param.pos[1] = pos + 1 == nslots ? 0 : pos + 1
 end
 

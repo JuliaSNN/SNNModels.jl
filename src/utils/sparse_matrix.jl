@@ -647,6 +647,7 @@ end
 function update_sparse_matrix!(c::S) where {S<:AbstractConnection}
     _check_rewirable(c)
     sync_weights!(c)
+    _columns_unchanged(c) && return _sort_columns!(c)
     Npost, Npre = length(c.rowptr) - 1, length(c.colptr) - 1
     # CSC order: by presynaptic neuron, then postsynaptic neuron
     old_J = _presyn_index(c)
@@ -656,6 +657,79 @@ function update_sparse_matrix!(c::S) where {S<:AbstractConnection}
     colptr, I, V = _csc_int32(A)
     _set_sparse_storage!(c, _rowptr_int32(I, Npost), colptr, I, _column_index(colptr), V)
     _remap_synapse_state!(c, perm)
+    return nothing
+end
+
+# Whether every synapse is still in the column of its presynaptic neuron. Without stored `J` the columns define the presynaptic neuron.
+_columns_unchanged(c) = !has_transpose(c) || _is_column_index(c.J, c.colptr)
+function _is_column_index(J, colptr)
+    @inbounds for j in 1:(length(colptr)-1), s in colptr[j]:(colptr[j+1]-1)
+        J[s] == j || return false
+    end
+    return true
+end
+
+"""
+    _sort_columns!(c)
+
+`update_sparse_matrix!(c)` for synapses that have changed postsynaptic neuron only: the columns keep their bounds and are sorted one by one,
+in place. The temporary memory is that of the longest column.
+"""
+function _sort_columns!(c)
+    colptr, I = c.colptr, c.I
+    longest = maximum(j -> Int(colptr[j+1] - colptr[j]), 1:(length(colptr)-1); init = 0)
+    order, entries = Vector{Int}(undef, longest), similar(I, longest)
+    values = similar(c.W, longest)
+
+    # per-synapse arrays that move with the synapses (see `_remap_synapse_state!`)
+    delays = hasfield(typeof(c), :param) && hasfield(typeof(c.param), :delaytime) ? c.param.delaytime : nothing
+    ρ = hasfield(typeof(c), :ρ) ? c.ρ : nothing
+    for j in 1:(length(colptr)-1)
+        rows = Int(colptr[j]):(Int(colptr[j+1])-1)
+        _is_sorted_column(I, rows) && continue
+        perm = _column_order!(order, I, rows)
+        _permute_column!(I, rows, perm, entries)
+        _permute_column!(c.W, rows, perm, values)
+        _permute_column!(ρ, rows, perm, values)
+        _permute_column!(delays, rows, perm, values)
+        @assert _is_sorted_column(I, rows) "duplicate synapses after rewiring"
+    end
+
+    _count_rows!(c.rowptr, I)
+    if has_transpose(c) || needs_transpose(c)
+        n = length(I)
+        _column_index!(resize!(c.J, n), colptr)
+        _transpose_index!(resize!(c.index, n), colptr, I, c.rowptr)
+    end
+    hasfield(typeof(c), :chunkptr) && invalidate_chunk_ptr!(c.chunkptr)
+    if delays !== nothing
+        length(delays) > 1 && allequal(delays) && (c.param.delaytime = delays[1:1])      # a common delay is stored once
+        c.param.dt[1] = NaN32                 # the delays in steps and the ring buffer are rebuilt at the next forward!
+    end
+    return nothing
+end
+
+# strictly increasing: sorted and without a repeated synapse
+_is_sorted_column(I, rows) = @inbounds all(s -> I[s-1] < I[s], (first(rows)+1):last(rows))
+
+# Offsets of the entries of the column `rows` in ascending order of `I`.
+function _column_order!(order::Vector{Int}, I, rows)
+    perm = view(order, 1:length(rows))
+    perm .= 1:length(rows)
+    offset = first(rows) - 1
+    return sort!(perm; by = k -> @inbounds(I[offset+k]), alg = QuickSort)
+end
+
+_permute_column!(::Nothing, rows, perm, scratch) = nothing
+function _permute_column!(x::AbstractVector, rows, perm, scratch)
+    length(x) >= last(rows) && length(x) > 1 || return nothing      # not stored, or one value for all synapses
+    offset = first(rows) - 1
+    @inbounds for k in eachindex(perm)
+        scratch[k] = x[offset+perm[k]]
+    end
+    @inbounds for k in eachindex(perm)
+        x[offset+k] = scratch[k]
+    end
     return nothing
 end
 
@@ -761,11 +835,14 @@ _csc_int32(w::SparseMatrixCSC) = (Vector{Int32}(w.colptr),Vector{Int32}(rowvals(
 
 # row pointers (`rowptr` of `dsparse`) of an `Npost x Npre` matrix with row indices `I`: one counting pass
 function _rowptr_int32(I::AbstractVector{<:Integer}, Npost::Integer)
-    rowptr = zeros(Int32, Npost + 1)
+    return _count_rows!(Vector{Int32}(undef, Npost + 1), I)
+end
+function _count_rows!(rowptr::AbstractVector{T}, I) where {T<:Integer}
+    fill!(rowptr, zero(T))
     @inbounds for i in I
-        rowptr[i+1] += Int32(1)
+        rowptr[i+1] += one(T)
     end
-    rowptr[1] = 1
+    rowptr[1] = one(T)
     return cumsum!(rowptr, rowptr)
 end
 
