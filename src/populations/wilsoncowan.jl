@@ -31,7 +31,7 @@ to `:g`).
 
 # References
 Wilson H. R., Cowan J. D. (1972). Excitatory and inhibitory interactions in localized
-populations of model neurons. Biophys. J. 12:1-24 (not implemented in full, see above).
+populations of model neurons. Biophys. J. 12:1-24, doi:10.1016/S0006-3495(72)86068-5 (not implemented in full, see above).
 
 # Example
 ```julia

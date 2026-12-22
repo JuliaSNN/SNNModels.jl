@@ -44,8 +44,7 @@ Distance on a torus (periodic boundary conditions).
 - Points with a scalar `grid_size` ``L`` (same size in every dimension): Euclidean periodic
   distance ``\sqrt{\sum_n d_n^2}``.
 - Points with a vector `grid_size` ``(L_1, L_2, \dots)``: Euclidean periodic distance
-  ``\sqrt{\sum_n d_n^2}`` with ``d_n`` computed with ``L_n``. (Up to SNNModels 1.8.4 this method
-  computed ``\sqrt{(\sum_n d_n)^2} = \sum_n d_n``, the L1 distance.)
+  ``\sqrt{\sum_n d_n^2}`` with ``d_n`` computed with ``L_n``.
 
 # Example
 ```julia
@@ -174,8 +173,7 @@ selected by `spatial.type`:
   the pair ``(i, j)`` is connected with probability ``P_{ij} = \gamma\,\epsilon\,p\,g_{ij}``,
   with ``g_{ij}`` = `gaussian_weight(pre_j, post_i)` and ``\gamma`` the inverse of the mean of
   the Gaussian profile over a 200x200 grid, so that the mean probability is ``\epsilon p``.
-  Pairs with `i == j` are excluded when `pre == post` (up to SNNModels 1.8.4 also when
-  `pre != post`).
+  Pairs with `i == j` are excluded when `pre == post`.
 
 Any other `spatial.type` returns `nothing`.
 
@@ -327,7 +325,7 @@ Average `activity` over the cells of a regular 2D grid and over time windows.
 - `activity::Matrix`: `N_neurons x N_timepoints`.
 - `T`: time windows. A number `T` gives the windows `(1+(t-1)T):(tT)` for
   `t = 1:(N_timepoints ÷ T)`; a vector gives the windows explicitly (each element a range of
-  column indices). (Up to SNNModels 1.8.4 the last column of each window was excluded.)
+  column indices).
 - `L` or `N` (exactly one must be given): cell side (number, or `(x = Lx, y = Ly)`), or number of
   cells per dimension (number, or `(x = Nx, y = Ny)`).
 - `grid_size = (x = [x0, x1], y = [y0, y1])`: extent of the grid.

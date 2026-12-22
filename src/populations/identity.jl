@@ -40,7 +40,7 @@ connection was redirected to another target vector after construction, call [`re
 ```julia
 using SpikingNeuralNetworks
 SNN.@load_units
-P = SNN.Poisson(N = 10, param = SNN.PoissonParameter(50Hz))
+P = SNN.PoissonPopulation(N = 10, param = SNN.PoissonParameter(50Hz))
 Id = SNN.Identity(N = 10)
 s = SNN.SpikingSynapse(P, Id, :g; conn = (μ = 1, p = 1.0))
 model = SNN.compose(; P, Id, s)

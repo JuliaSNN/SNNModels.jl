@@ -102,7 +102,7 @@ end
 
 function _eu_run(; ltp, nsteps = 600, seed = 4, monitor = nothing, μ = 40.0, pre_rate = 80Hz)
     Random.seed!(seed)
-    pre = SNNModels.Poisson(N = _NPRE_EU, param = SNNModels.PoissonParameter(pre_rate))
+    pre = SNNModels.PoissonPopulation(N = _NPRE_EU, param = SNNModels.PoissonParameter(pre_rate))
     post = SNNModels.IF(N = _NPOST_EU)
     Random.seed!(seed + 1)
     syn = SpikingSynapse(pre, post, :ge; conn = (p = 0.6, μ = μ), LTPParam = ltp)

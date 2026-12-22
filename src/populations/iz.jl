@@ -7,8 +7,7 @@ decaying synapses.
 
 `IZParameter <: AbstractPopulationParameter`, so `IZ` populations run under both `sim!` and
 `train!` (the population has no plasticity of its own; `update_traces!` and `plasticity!` are
-the no-op fallbacks). Up to SNNModels 1.8.4 the type had no supertype and `train!` raised a
-`MethodError`.
+the no-op fallbacks).
 
 # Fields
 - `a::FT = 0.01`: time scale of the recovery variable ``u`` (1/ms).
@@ -25,7 +24,7 @@ Izhikevich (2003) (regular spiking is `a = 0.02, b = 0.2, c = -65, d = 8`).
 
 # References
 Izhikevich, E. M. (2003). Simple model of spiking neurons. IEEE Transactions on Neural
-Networks, 14(6), 1569-1572.
+Networks, 14(6), 1569-1572. doi:10.1109/TNN.2003.820440.
 """
 IZParameter
 @snn_kw struct IZParameter{FT = Float32} <: AbstractPopulationParameter
@@ -64,10 +63,7 @@ finally spikes are detected (`v > 30`) and reset. No refractory period.
 
 The synaptic term is explicit, so the step is stable only for `dt * (ge + gi) < 2`; `ge` and
 `gi` are in 1/ms (``\tau_m = 1/(g_e + g_i)``), and a negative conductance is unstable at any `dt`.
-Up to SNNModels 2.1.0 the conductances started from random values (mean 40 and 200, the
-`nS` scale of the capacitive `HH`, with `gi` often negative): `dt * gi` was of the order of 10-100,
-so every population left at the default state diverged within a few steps (`v` reaching
--1e17 mV) even under `I = 0`. They now start at zero.
+The conductances `ge` and `gi` start at zero.
 
 # Fields
 - `id::String = randstring(12)`, `name::String = "IZ"`, `param::IZParameter = IZParameter()`.
@@ -83,7 +79,7 @@ so every population left at the default state diverged within a few steps (`v` r
 
 # References
 Izhikevich, E. M. (2003). Simple model of spiking neurons. IEEE Transactions on Neural
-Networks, 14(6), 1569-1572.
+Networks, 14(6), 1569-1572. doi:10.1109/TNN.2003.820440.
 
 # Example
 ```julia

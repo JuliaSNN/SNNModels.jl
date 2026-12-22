@@ -226,7 +226,7 @@ end
                 syn = AlphaCurrentSynapse(τ = Matrix(syn.τ))
             end
             E = GLIF(N = N, param = param, synapse = syn, name = "E")
-            P = SNNModels.Poisson(N = 100, param = SNNModels.PoissonParameter(20Hz))
+            P = SNNModels.PoissonPopulation(N = 100, param = SNNModels.PoissonParameter(20Hz))
             exc = SpikingSynapse(P, E, :r1; conn = (μ = 60.0, p = 0.2))
             rec = SpikingSynapse(E, E, :r2; conn = (μ = -8.0, p = 0.1))
             model = compose(; E, P, exc, rec, silent = true)

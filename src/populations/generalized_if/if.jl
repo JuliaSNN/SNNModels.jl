@@ -14,8 +14,6 @@ a given value is never combined with a default. More values are accepted if cons
 one of them later (`@update!`, [`with_membrane`](@ref)) keeps the others consistent: `τm` keeps
 `gl` (changes `C`), `C` keeps `gl` (changes `τm`), `gl` or `R` keeps `C` (changes `τm`). See
 [`resolve_membrane`](@ref) and [`membrane_update`](@ref).
-Up to SNNModels 1.8.x a single value was combined with the defaults (e.g. `C` alone was ignored
-and `τm = 15ms`); since 1.9.0 it is an error.
 
 # Equations
 ```math

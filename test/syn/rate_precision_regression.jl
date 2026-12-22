@@ -64,7 +64,7 @@ end
 @testset "SpikeRateSynapse onto Float64 Rate: aliasing" begin
     Random.seed!(12)
     # qualified: inside the full test suite Distributions is loaded into Main and also exports `Poisson`
-    P = SNNModels.Poisson(N = 3, param = SNNModels.PoissonParameter(10Hz))
+    P = SNNModels.PoissonPopulation(N = 3, param = SNNModels.PoissonParameter(10Hz))
     Q = Rate(N = 2, VFT = Vector{Float64})
     S = SNNModels.SpikeRateSynapse(P, Q; μ = 1.0, p = 1.0)
 
@@ -75,7 +75,7 @@ end
 @testset "SpikeRateSynapse with a Float64 dt: runs and adds W/dt" begin
     Random.seed!(13)
     # qualified: inside the full test suite Distributions is loaded into Main and also exports `Poisson`
-    P = SNNModels.Poisson(N = 3, param = SNNModels.PoissonParameter(10Hz))
+    P = SNNModels.PoissonPopulation(N = 3, param = SNNModels.PoissonParameter(10Hz))
     Q = Rate(N = 2, VFT = Vector{Float64})
     S = SNNModels.SpikeRateSynapse(P, Q; μ = 1.0, p = 1.0)
 

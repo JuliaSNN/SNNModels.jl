@@ -21,7 +21,7 @@ NEST ode-toolbox test file `morris_lecar.json` (cited in the code).
 - `Ee::FT = 0mV`, `Ei::FT = -75mV`: synaptic reversal potentials (mV).
 
 `MorrisLecarParameter <: AbstractPopulationParameter`, so `MorrisLecar` runs under `sim!` and
-`train!`. Up to SNNModels 1.8.4 `train!` raised a `MethodError` (no `update_traces!` method).
+`train!`.
 """
 MorrisLecarParameter
 
@@ -101,7 +101,7 @@ potential); there is no reset.
 
 # References
 Morris C., Lecar H. (1981). Voltage oscillations in the barnacle giant muscle fiber.
-Biophys. J. 35:193-213. Parameters from the NEST ode-toolbox test
+Biophys. J. 35:193-213, doi:10.1016/S0006-3495(81)84782-0. Parameters from the NEST ode-toolbox test
 `morris_lecar.json`.
 
 # Example

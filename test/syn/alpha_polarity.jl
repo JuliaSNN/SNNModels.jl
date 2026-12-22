@@ -26,7 +26,7 @@ using SNNModels.Logging
     @testset "sign check of a connection" begin
         syn = AlphaCurrentSynapse(τ = [2.0, 5.0], polarity = [:exc, :inh])
         E = GLIF(N = 20, synapse = syn)
-        P = SNNModels.Poisson(N = 30, param = SNNModels.PoissonParameter(30Hz))
+        P = SNNModels.PoissonPopulation(N = 30, param = SNNModels.PoissonParameter(30Hz))
         msgs(f) = (io = IOBuffer(); with_logger(() -> f(), SimpleLogger(io, Logging.Warn)); String(take!(io)))
         @test occursin("opposite", msgs(() -> SpikingSynapse(P, E, :r1; conn = (μ = -20.0, p = 0.3))))
         @test occursin("opposite", msgs(() -> SpikingSynapse(P, E, :r2; conn = (μ = 20.0, p = 0.3))))
@@ -42,7 +42,7 @@ using SNNModels.Logging
             Random.seed!(3)
             E = GLIF(N = 20, param = GLIFParameter(3), synapse = syn)
             E.I .= 250f0
-            P = SNNModels.Poisson(N = 40, param = SNNModels.PoissonParameter(40Hz))
+            P = SNNModels.PoissonPopulation(N = 40, param = SNNModels.PoissonParameter(40Hz))
             c1 = SpikingSynapse(P, E, :r1; conn = (μ = 40.0, p = 0.3))
             c2 = SpikingSynapse(P, E, :r2; conn = (μ = 40.0, p = 0.3))
             c3 = SpikingSynapse(P, E, :r3; conn = (μ = 40.0, p = 0.3))

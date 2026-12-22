@@ -3,17 +3,17 @@
     PoissonParameter(rate::Real; FT = Float32)                   -> PoissonHomoParameter
     PoissonParameter(rate::AbstractVector{<:AbstractFloat}; FT = Float32) -> PoissonHetParameter
 
-Abstract parameter type of the `Poisson` population, and convenience constructor: a scalar rate
+Abstract parameter type of the `PoissonPopulation`, and convenience constructor: a scalar rate
 gives a homogeneous population, a vector of rates (one per neuron) a heterogeneous one.
 Rates are in the library unit system (use `Hz`, e.g. `10Hz`). `FT` is the precision of the rate: `FT = Float64` for a
-`Float64` population (`Poisson(VFT = Vector{Float64}, param = PoissonParameter(10Hz; FT = Float64))`).
+`Float64` population (`PoissonPopulation(VFT = Vector{Float64}, param = PoissonParameter(10Hz; FT = Float64))`).
 """
 abstract type PoissonParameter <: AbstractPopulationParameter end
 
 """
     PoissonHomoParameter{FT = Float32}(; rate = 1Hz)
 
-Same firing rate `rate` (Hz units) for all neurons of a `Poisson` population.
+Same firing rate `rate` (Hz units) for all neurons of a `PoissonPopulation`.
 """
 PoissonHomoParameter
 
@@ -24,7 +24,7 @@ end
 """
     PoissonHetParameter{FT = Float32}(; rate = 1Hz)
 
-Per-neuron firing rates for a `Poisson` population; `rate` must be a vector of length `N`
+Per-neuron firing rates for a `PoissonPopulation`; `rate` must be a vector of length `N`
 (construct it with `PoissonParameter(rates::Vector)`, which sets `FT = Vector{Float32}`).
 """
 PoissonHetParameter
@@ -41,7 +41,7 @@ function PoissonParameter(rate::AbstractVector{<:AbstractFloat}; FT::Type{<:Abst
     return PoissonHetParameter(FT.(rate))
 end
 
-@snn_kw mutable struct Poisson{VFT = Vector{Float32}, IT = Int32, PP <: PoissonParameter} <: AbstractPopulation
+@snn_kw mutable struct PoissonPopulation{VFT = Vector{Float32}, IT = Int32, PP <: PoissonParameter} <: AbstractPopulation
     id::String = randstring(12)
     name::String = "Poisson"
     param::PP = PoissonHomoParameter(FT = eltype(VFT))
@@ -53,11 +53,11 @@ end
 end
 
 function Population(p::PP; kwargs...) where PP <: PoissonParameter
-    return Poisson(param = p; kwargs...)
+    return PoissonPopulation(param = p; kwargs...)
 end
 
 @doc raw"""
-    Poisson(; N = 100, param = PoissonHomoParameter(), name = "Poisson", kwargs...)
+    PoissonPopulation(; N = 100, param = PoissonHomoParameter(), name = "Poisson", kwargs...)
     Population(param::PoissonParameter; N, kwargs...)
 
 Population of independent Poisson spike generators. It has no input: connections cannot target
@@ -91,14 +91,14 @@ one uniform draw (`randcache`) instead. `spikes` holds the ascending list of the
 ```julia
 using SpikingNeuralNetworks
 SNN.@load_units
-P  = SNN.Poisson(N = 100, param = SNN.PoissonParameter(10Hz))
+P  = SNN.PoissonPopulation(N = 100, param = SNN.PoissonParameter(10Hz))
 Ph = SNN.Population(SNN.PoissonParameter(collect(range(1Hz, 50Hz, length = 100))); N = 100)
 SNN.monitor!([P, Ph], [:fire])
 SNN.sim!([P, Ph]; duration = 1s)
 SNN.firing_rate(P; interval = 0:10ms:1s)
 ```
 """
-Poisson
+PoissonPopulation
 
 # ---- sparse sampling of the spikes of a population (Poisson, InhomogeneousPoisson, VariablePoisson)
 
@@ -184,7 +184,7 @@ function _pop_thinned!(pj::F, fire, spikes::SpikeIndex, N::Int, pmax::Float64) w
     return nothing
 end
 
-function integrate!(p::Poisson, param::PoissonHomoParameter , dt_::AbstractFloat)
+function integrate!(p::PoissonPopulation, param::PoissonHomoParameter , dt_::AbstractFloat)
     dt = _step_dt(p, dt_)   # in the precision of the population
     @unpack N, fire, spikes, randcache = p
     pr = Float64(param.rate * dt)
@@ -198,7 +198,7 @@ function integrate!(p::Poisson, param::PoissonHomoParameter , dt_::AbstractFloat
     return nothing
 end
 
-function integrate!(p::Poisson, param::PoissonHetParameter , dt_::AbstractFloat)
+function integrate!(p::PoissonPopulation, param::PoissonHetParameter , dt_::AbstractFloat)
     dt = _step_dt(p, dt_)   # in the precision of the population
     @unpack N, fire, spikes, randcache = p
     @unpack rate = param
@@ -237,10 +237,10 @@ function integrate!(p::Poisson, param::PoissonHetParameter , dt_::AbstractFloat)
     return nothing
 end
 
-spike_index(p::Poisson) = p.spikes
+spike_index(p::PoissonPopulation) = p.spikes
 
 # one precision per population (see `IF`)
-function snn_kw_finalize(::Type{T}, f::NamedTuple) where {T<:Poisson}
+function snn_kw_finalize(::Type{T}, f::NamedTuple) where {T<:PoissonPopulation}
     _check_precision("Poisson", _state_float(T, :randcache), "param" => f.param)
     return f
 end
@@ -288,7 +288,7 @@ reduce the rate below the ``\beta\eta \le 0`` value).
 - `id`, `param`, `name = "VariablePoisson"`, `N::Int32 = 100`, `fire`.
 - `noise::VFT` (length 1): ``\eta``; `r::VFT` (length 1): ``\rho``; `Erate::VFT` (length 1): the total rate ``\nu`` of the last step.
   `VFT = Vector{Float64}` with `param = VariablePoissonParameter(FT = Float64)` gives a `Float64` population.
-- `spikes::SpikeIndex`, `randcache`, `records::Dict`. The spikes are sampled as in `Poisson`.
+- `spikes::SpikeIndex`, `randcache`, `records::Dict`. The spikes are sampled as in `PoissonPopulation`.
 
 # Example
 ```julia
@@ -336,7 +336,7 @@ function integrate!(p::VariablePoisson, param::VariablePoissonParameter, dt_::Ab
     r[i] += (r0 - E) / 400ms * dt
     @assert E >= 0
     Erate[1] = E
-    # every neuron fires with probability E / N * dt (sparse sampling, see `Poisson`)
+    # every neuron fires with probability E / N * dt (sparse sampling, see `PoissonPopulation`)
     pr = Float64(E / N * dt)
     if pr >= _POP_DENSE_SPIKE_P
         pf = convert(FT, E / N * dt)
@@ -356,5 +356,10 @@ function snn_kw_finalize(::Type{T}, f::NamedTuple) where {T<:VariablePoisson}
 end
 
 
-export Poisson, PoissonHetParameter, PoissonHomoParameter,
+# Deprecated name of `PoissonPopulation` (SNNModels <= 2.5): the same type, not exported since 2.6.0 because `Poisson` clashed
+# with `Distributions.Poisson`. `SNNModels.Poisson(...)` and `::SNNModels.Poisson` keep working and warn at the point of use
+# (`export_old = false`: the old name is not re-exported). SpikingNeuralNetworks keeps `SNN.Poisson` through its own alias.
+Base.@deprecate_binding Poisson PoissonPopulation false
+
+export PoissonPopulation, PoissonHetParameter, PoissonHomoParameter,
     PoissonParameter, integrate!, VariablePoisson, VariablePoissonParameter, stimulate!

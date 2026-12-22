@@ -73,7 +73,7 @@ const _NPRE_LZ, _NPOST_LZ = 12, 6
 # called on the synapse before the run (nothing: unmonitored).
 function _lz_run(; ltp = NoLTP(), stp = NoSTP(), nsteps = 600, seed = 4, monitor = nothing, μ = 40.0)
     Random.seed!(seed)
-    pre = SNNModels.Poisson(N = _NPRE_LZ, param = SNNModels.PoissonParameter(80Hz))
+    pre = SNNModels.PoissonPopulation(N = _NPRE_LZ, param = SNNModels.PoissonParameter(80Hz))
     post = SNNModels.IF(N = _NPOST_LZ)
     Random.seed!(seed + 1)
     syn = SpikingSynapse(pre, post, :ge; conn = (p = 0.6, μ = μ), LTPParam = ltp, STPParam = stp)

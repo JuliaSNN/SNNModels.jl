@@ -53,8 +53,7 @@ P \leftarrow P - C\, q\, q^\top
 # Notes
 - `pre` and `post` must have a rate field `r` and `post` a target `:g` (e.g. `Rate`);
   only `pre.N == post.N` works.
-- `sim!` applies `forward!`; `train!` also applies the RLS `plasticity!`. Up to SNNModels 1.8.4
-  the parameter type had no supertype and `sim!`/`train!` raised a `MethodError`.
+- `sim!` applies `forward!`; `train!` also applies the RLS `plasticity!`.
 
 # References
 Rajan K, Harvey CD, Tank DW (2016). Recurrent network models of sequence generation and

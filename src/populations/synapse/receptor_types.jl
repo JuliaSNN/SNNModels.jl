@@ -20,7 +20,7 @@ EyalNMDA32 = _predefined(NMDAVoltageDependency; mg = 1.0, b = 3.36, k = -0.077, 
 """
     MouseNMDA :: NMDAVoltageDependency{Float32}
 
-Magnesium block with the mouse values printed in the Tripod paper (Quaresima et al. 2023, bioRxiv 10.1101/2022.09.05.506197):
+Magnesium block with the mouse values printed in the Tripod paper (Quaresima et al. 2023, J. Physiol. 601:3265-3295, doi:10.1113/JP283399; values as printed in the preprint, bioRxiv 10.1101/2022.09.05.506197):
 `b = 3.57` mM, `k = -0.062` 1/mV (the paper's "gamma"), `mg = 1` mM. The published Tripod code does not use them: it
 runs the mouse model with the human block (`EyalNMDA`, 3.36 / -0.077), which is what `TripodDendSynapseMouse` does.
 `MouseNMDA` is provided for runs that follow the printed parameters.
@@ -34,13 +34,12 @@ MouseNMDA = _predefined(NMDAVoltageDependency; mg = 1.0, b = 3.57, k = -0.062)
 #     hippocampus, Neuron 16(4):815-823, doi:10.1016/S0896-6273(00)80101-4 (GABA receptors).
 #   Eyal G. et al. (2018), Human cortical pyramidal neurons: from spines to spikes via models,
 #     Front. Cell. Neurosci. 12, doi:10.3389/fncel.2018.00181 (dendritic AMPA/NMDA).
-#   Duarte R., Morrison A. (2017), Leveraging heterogeneity for neural computation with fading memory in
-#     layer 2/3 cortical microcircuits, bioRxiv, doi:10.1101/230821 (somatic AMPA, mouse dendritic AMPA/NMDA; the Tripod
-#     paper cites it as Duarte and Morrison 2019).
+#   Duarte R., Morrison A. (2019), Leveraging heterogeneity for neural computation with fading memory in
+#     layer 2/3 cortical microcircuits, PLoS Comput. Biol. 15(4):e1006781, doi:10.1371/journal.pcbi.1006781 (preprint:
+#     bioRxiv 2017, doi:10.1101/230821) (somatic AMPA, mouse dendritic AMPA/NMDA).
 ## Tripod
 # GABAa of the soma and dendrite follow the original Tripod code (aquaresima/tripod_neuron, 8698e1a,
 # src/TripodNeuron.jl/src/model/synapses.jl): `MilesGabaSoma` at line 124, `MilesGabaDend` at lines 119-120.
-# Before 2.1.0 the library used E_rev -70 mV (soma and dendrite) and a somatic τr of 0.1 ms.
 MilesGabaSoma = _predefined(Receptor; E_rev = -75.0, τr = 0.3, τd = 15.0, g0 = 0.38, target = :gaba)
 
 DuarteGluSoma = _predefined(Receptor; E_rev = 0.0, τr = 0.25, τd = 2.0, g0 = 0.73, target = :glu)   # original synapses.jl:133
@@ -70,7 +69,7 @@ TripodDendReceptors = Receptors(EyalGluDend, MilesGabaDend)
     DuarteGluDend :: Glutamatergic
 
 Dendritic AMPA and NMDA receptors of the mouse Tripod (`M_*` configurations of the published code, `DuarteGluDend` in
-`model/synapses.jl`, after Duarte and Morrison, bioRxiv 2017, doi:10.1101/230821):
+`model/synapses.jl`, after Duarte and Morrison 2019, PLoS Comput. Biol. 15(4):e1006781, doi:10.1371/journal.pcbi.1006781):
 
 | Receptor | E_rev (mV) | τr (ms) | τd (ms) | g0 (nS) | NMDA block |
 |:---------|-----------:|--------:|--------:|--------:|:----------:|
@@ -83,7 +82,7 @@ DuarteGluDend = Glutamatergic(
 )
 TripodDendReceptorsMouse = Receptors(DuarteGluDend, MilesGabaDend)
 
-# Receptors of the published Tripod code (8698e1a). Since 2.1.0 the library defaults are those of the code
+# Receptors of the published Tripod code (8698e1a). The library defaults are those of the code
 # (`MilesGabaSoma`, `MilesGabaDend`, `DuarteGluSoma`), so the Paper names are aliases.
 PaperGluSoma = DuarteGluSoma
 PaperGabaSoma = MilesGabaSoma
@@ -102,10 +101,9 @@ Default somatic synapse of `Tripod` and `BallAndStick`: a `ReceptorSynapse` with
 
 The GABA parameters are those of the published Tripod code (`aquaresima/tripod_neuron` at 8698e1a,
 `src/TripodNeuron.jl/src/model/synapses.jl:123-126`, `MilesGabaSoma`: E_rev -75.0, τr 0.3, τd 15.0, g0 0.38), which cites Miles
-et al. (1996), Neuron 16(4):815-823. Until 2.0 the library used E_rev -70 mV and τr 0.1 ms; the change in 2.1.0 alters the
-results of models with the default synapses. The AMPA parameters are attributed to Duarte and Morrison (bioRxiv 2017,
-doi:10.1101/230821; the Tripod paper cites it as Duarte and Morrison 2019); τr 0.25 ms as in the published code
-(`DuarteGluSoma`, `synapses.jl:132-134`; until 2.0 the library used 0.26 ms).
+et al. (1996), Neuron 16(4):815-823. The AMPA parameters are attributed to Duarte and Morrison (2019), PLoS Comput. Biol. 15(4):e1006781,
+doi:10.1371/journal.pcbi.1006781 (preprint bioRxiv 2017, doi:10.1101/230821); τr 0.25 ms as in the published code
+(`DuarteGluSoma`, `synapses.jl:132-134`).
 """
 TripodSomaSynapse = ReceptorSynapse(
     glu_receptors = [1],
@@ -130,7 +128,7 @@ receptors, `glu_receptors = [1, 2]`, `gaba_receptors = [3, 4]`, `NMDA = EyalNMDA
 AMPA/NMDA parameters attributed to Eyal et al. (2018), Front. Cell. Neurosci. 12,
 doi:10.3389/fncel.2018.00181 (`EyalGluDend`, `synapses.jl:109-112` of the original); GABA parameters are those of the published
 Tripod code (`MilesGabaDend`, `synapses.jl:118-121`: GABAa -75 mV, 4.8, 29, 0.27; GABAb -90 mV, 30, 400, 0.006), which cites
-Miles et al. (1996), Neuron 16(4):815-823. Until 2.0 the GABAa reversal potential was -70 mV.
+Miles et al. (1996), Neuron 16(4):815-823.
 """
 TripodDendSynapse = ReceptorSynapse(
     glu_receptors = [1, 2],
@@ -176,8 +174,8 @@ TripodSomaSynapsePaper = ReceptorSynapse(
 """
     TripodDendSynapsePaper :: ReceptorSynapse
 
-Human dendritic synapse of the published Tripod code (8698e1a): the receptors of `TripodDendSynapse` (identical to it for GABA
-since 2.1.0; `PaperGabaDend` is an alias of `MilesGabaDend`), the Mg block of that code (`EyalNMDA32`, exponential `(1 + x/32)^32`), `decay = 32` and `exact = false` (the discrete update of that code).
+Human dendritic synapse of the published Tripod code (8698e1a): the receptors of `TripodDendSynapse` (identical to it for GABA;
+`PaperGabaDend` is an alias of `MilesGabaDend`), the Mg block of that code (`EyalNMDA32`, exponential `(1 + x/32)^32`), `decay = 32` and `exact = false` (the discrete update of that code).
 """
 TripodDendSynapsePaper = ReceptorSynapse(
     glu_receptors = [1, 2],
@@ -223,8 +221,6 @@ SomaGABA = GABAergic(
 )
 
 # Somatic NMDA Mg block: the NMDAVoltageDependency defaults (b = 3.36, k = -0.077).
-# (An earlier definition with b = 3.57, k = -0.062 was always overridden by this line and has
-# been removed in 1.8.3; the effective value is unchanged.)
 """
     SomaNMDA :: NMDAVoltageDependency{Float32}
 

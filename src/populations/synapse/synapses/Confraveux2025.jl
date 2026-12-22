@@ -26,11 +26,6 @@ Forward Euler, in this order: `gAMPA += -dt gAMPA/τAMPA + glu`,
 `gGABA += -dt gGABA/τGABA + gaba` (`glu`, `gaba`: sum of the weights received in the step),
 `gNMDA += dt (gAMPA - gNMDA)/τNMDA` (with the updated `gAMPA`).
 
-!!! note "Changed after SNNModels 1.8.4"
-    Up to 1.8.4 the input entered multiplied by `dt` (`gAMPA += dt (-gAMPA/τAMPA + glu)`), so a
-    spike of weight `w` incremented the conductance by `w dt`: synaptic efficacy was
-    proportional to `dt` (8 times smaller than `w` at the default `dt = 0.125ms`).
-
 # Fields
 - `τAMPA::FT = 5ms`: decay time constant of the AMPA conductance (ms).
 - `τNMDA::FT = 100ms`: time constant of the NMDA low-pass filter (ms).
@@ -43,7 +38,9 @@ Forward Euler, in this order: `gAMPA += -dt gAMPA/τAMPA + glu`,
 `FT` defaults to `Float32`. State variables: `Confavreux2025SynapseVars`.
 
 # References
-The name refers to Confavreux et al. (2025); the full reference is not given in the code.
+The name refers to Confavreux et al. (2025), "Memory by a thousand rules: Automated discovery of
+functional multi-type plasticity rules reveals variety and degeneracy at the heart of learning",
+bioRxiv, doi:10.1101/2025.05.28.656584, the work whose plasticity rules are `STDPConfavreux2025`.
 
 # Example
 ```julia

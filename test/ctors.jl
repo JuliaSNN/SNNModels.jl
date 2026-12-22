@@ -34,7 +34,7 @@ end
 
 @testset "Constructors" begin
     @testset "Type parameters" begin
-        @test SNNModels.Poisson() isa SNNModels.Poisson
+        @test SNNModels.PoissonPopulation() isa SNNModels.PoissonPopulation
         for Model in
             (HH, IF, IZ, Rate, AdEx, Tripod, BallAndStick, ExtendedIF)
             test_typeparams(Model)

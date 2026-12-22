@@ -100,9 +100,9 @@ const _BUILDERS = [
     :Tripod => (N) -> (E = Tripod(N = N); (P = _Pv(E), C = _Cv(), S = _Sv(_noise(E, 2000pA, 500)), target = E)),
     :HH => (N) -> (E = HH(N = N); (P = _Pv(E), C = _Cv(), S = _Sv(Stimulus(PoissonFixed(rate = 3kHz), E, :ge)), target = E)),
     :IZ => (N) -> (E = IZ(N = N); (P = _Pv(E), C = _Cv(), S = _Sv(_noise(E, 10, 5)), target = E)),
-    :Poisson_sparse => (N) -> (E = Poisson(N = 5N, param = PoissonParameter(10Hz)); (P = _Pv(E), C = _Cv(), S = _Sv(), target = E)),
-    :Poisson_dense => (N) -> (E = Poisson(N = N, param = PoissonParameter(300Hz)); (P = _Pv(E), C = _Cv(), S = _Sv(), target = E)),
-    :Poisson_het => (N) -> (E = Poisson(N = 2N, param = PoissonParameter(collect(range(1Hz, 100Hz, length = 2N)))); (P = _Pv(E), C = _Cv(), S = _Sv(), target = E)),
+    :Poisson_sparse => (N) -> (E = PoissonPopulation(N = 5N, param = PoissonParameter(10Hz)); (P = _Pv(E), C = _Cv(), S = _Sv(), target = E)),
+    :Poisson_dense => (N) -> (E = PoissonPopulation(N = N, param = PoissonParameter(300Hz)); (P = _Pv(E), C = _Cv(), S = _Sv(), target = E)),
+    :Poisson_het => (N) -> (E = PoissonPopulation(N = 2N, param = PoissonParameter(collect(range(1Hz, 100Hz, length = 2N)))); (P = _Pv(E), C = _Cv(), S = _Sv(), target = E)),
     :VariablePoisson => (N) -> (E = VariablePoisson(N = 2N, param = VariablePoissonParameter(r0 = 100Hz)); (P = _Pv(E), C = _Cv(), S = _Sv(), target = E)),
     :InhomogeneousPoisson => (N) -> (E = InhomogeneousPoisson(N = 2N, param = InhomogeneousPoissonParam(r0 = 50Hz, β = 8.0f0)); (P = _Pv(E), C = _Cv(), S = _Sv(), target = E)),
     :Identity_fed => (N) -> begin
@@ -111,7 +111,7 @@ const _BUILDERS = [
         (P = _Pv(E), C = _Cv(), S = _Sv(s), target = E)
     end,
     :Identity_syn => (N) -> begin
-        pre = Poisson(N = 50, param = PoissonParameter(50Hz))
+        pre = PoissonPopulation(N = 50, param = PoissonParameter(50Hz))
         E = Identity(N = N)
         (P = _Pv(pre, E), C = _Cv(SpikingSynapse(pre, E, :g; conn = (p = 0.2, μ = 1.0))), S = _Sv(), target = E)
     end,
@@ -320,7 +320,7 @@ end
     function measure(monitored, ind)
         Random.seed!(6)
         E = IF(N = 400)
-        Q = Poisson(N = 1000, param = PoissonParameter(10Hz))
+        Q = PoissonPopulation(N = 1000, param = PoissonParameter(10Hz))
         net = (P = _Pv(E, Q), C = _Cv(), S = _Sv(Stimulus(PoissonFixed(rate = 1.5kHz), E, :ge)))
         if monitored   # buffers pre-sized for 1000 Hz, no growth
             monitor!(E, [ind === nothing ? :fire : (:fire, ind)]; monitor_rate = 1000Hz)
@@ -395,7 +395,7 @@ _owner_types(f, generic) = Set(
     @test length(owners) == 16                   # 5 fed-list types + the 11 owners of the integrate-and-fire family (Multipod, GLIF included)
     E = IF(N = 3)
     @test SNNModels._recording_spike_index(E) === E.spikes === SNNModels.spike_index(E)
-    P = Poisson(N = 3)
+    P = PoissonPopulation(N = 3)
     @test SNNModels._recording_spike_index(P) === P.spikes
 end
 

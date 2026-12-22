@@ -3,11 +3,11 @@ using Test
 @load_units
 
 @testset "Poisson" begin
-    p_pop = Poisson(N = 100, param = PoissonHomoParameter())
+    p_pop = PoissonPopulation(N = 100, param = PoissonHomoParameter())
     @test p_pop.N == 100
     @test p_pop.param.rate ≈ 1.0f0Hz
 
-    p_pop_custom = Poisson(N = 50, param = PoissonParameter(10Hz))
+    p_pop_custom = PoissonPopulation(N = 50, param = PoissonParameter(10Hz))
     @test p_pop_custom.N == 50
     @test p_pop_custom.param.rate ≈ 10.0f0Hz
 

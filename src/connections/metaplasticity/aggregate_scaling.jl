@@ -18,8 +18,6 @@ target firing rate).
 - `Wmax::Float32 = 250pF`: soft upper bound of `WT`.
 
 The positional form builds the vector `Y` for `N` neurons and takes the same keywords as the keyword form (`Wmax` included).
-(Up to SNNModels 2.1.0 it did not accept `Wmax`.)
-(Up to SNNModels 1.8.4 its `Wmin` default was `0.05`, against `0.5pF` in the keyword form.)
 """
 AggregateScalingParameter
 
@@ -72,14 +70,6 @@ weight at construction.
   for every synapse ``s`` onto neuron ``i`` (``n_i`` incoming synapses), so that the summed
   weight equals ``W^T_i`` (neurons with no input weight are skipped).
 
-!!! note "Changed after SNNModels 1.8.4"
-    Up to 1.8.4 ``y`` and ``W^T`` were updated per step without `dt` (effective time
-    constants ``\tau_a\,dt`` and ``\tau_e\,dt`` in ms), ``y`` counted spikes (increment 1)
-    while ``Y`` is a rate, and ``W^T`` also evolved under `sim!`. With `dt = 0.125ms` and
-    `τa = 100ms` the homeostatic fixed point was at a rate of ``Y / 12.5\,\mathrm{ms}`` instead of
-    ``Y``. The rescaling used ``\mu_i = (W^T_i - W_{min})/W^t_i``, so the summed weight became
-    ``W^T_i + (n_i - 1) W_{min}`` instead of ``W^T_i``. The `N` field was always 0.
-
 # Fields
 - `param::AggregateScalingParameter`; `synapses`: the scaled sparse synapses (same
   postsynaptic population).
@@ -91,7 +81,13 @@ weight at construction.
 - `id`, `targets`, `records`.
 
 # References
-Reference not given in the code.
+Synaptic scaling is the biological phenomenon this homeostatic rule is modelled on; the equations above are those implemented here.
+Turrigiano, G. G., Leslie, K. R., Desai, N. S., Rutherford, L. C., & Nelson, S. B. (1998). Activity-dependent scaling of
+quantal amplitude in neocortical neurons. Nature 391:892-896. doi:10.1038/36103.
+Turrigiano, G. G. (1999). Homeostatic plasticity in neuronal networks: the more things change, the more they stay the same.
+Trends Neurosci. 22:221-227. doi:10.1016/S0166-2236(98)01341-1.
+Turrigiano, G. G. (2008). The self-tuning neuron: synaptic scaling of excitatory synapses. Cell 135:422-435.
+doi:10.1016/j.cell.2008.10.008.
 """
 AggregateScaling
 

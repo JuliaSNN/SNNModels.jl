@@ -280,7 +280,7 @@ end
         # GLIF with the BMTK receptors, driven by Poisson input on receptor 1 and inhibited on receptor 2
         E = GLIF(N = 50, param = glif_parameter_from_nest(GLIF_NEST_593618144),
                  synapse = glif_synapse_from_nest(GLIF_NEST_593618144))
-        P = SNNModels.Poisson(N = 100, param = SNNModels.PoissonParameter(20Hz))   # qualified: Distributions also exports Poisson
+        P = SNNModels.PoissonPopulation(N = 100, param = SNNModels.PoissonParameter(20Hz))   # qualified: Distributions also exports Poisson
         exc = SpikingSynapse(P, E, :r1; conn = (μ = 60.0, p = 0.2))
         inh = SpikingSynapse(E, E, :r2; conn = (μ = -5.0, p = 0.2))
         @test_throws ArgumentError SpikingSynapse(P, E, :ge; conn = (μ = 1.0, p = 0.1))

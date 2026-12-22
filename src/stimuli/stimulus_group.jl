@@ -9,8 +9,7 @@ A container of stimuli handled as one model component. It is a subtype of
 `set_variable!`, `set_intervals!`, `set_active!`, `record` and `stimulate!` broadcast to all
 elements.
 
-`param` is any `AbstractStimulusParameter` (up to SNNModels 1.8.4 it was restricted to
-`PoissonStimulusParameter`). The usual way to build a group is
+`param` is any `AbstractStimulusParameter`. The usual way to build a group is
 [`MultiCompartmentStimulusGroup`](@ref).
 
 # Fields
@@ -40,8 +39,6 @@ parameter object, so changing it (for instance with `set_variable!`) affects all
 compartments. `comps` may contain `nothing` for a point neuron (`[nothing]` gives a group with one
 element). It works with every stimulus parameter whose `Stimulus` method takes the
 compartment (Poisson, Poisson layer, spike-time stimuli; pass `conn` for the last two).
-(Up to SNNModels 1.8.4 the compartment was passed as a keyword and only Poisson parameters
-worked.)
 
 # Example
 ```julia
@@ -107,8 +104,7 @@ set_active!(stim::StimulusGroup, active::Bool) = map(s -> set_active!(s, active)
     neurons(stim::StimulusGroup)
 
 Return the neuron indices targeted by the stimuli of the group, concatenated over the
-elements (elements without a `neurons` field contribute nothing). (Up to SNNModels 1.8.4 the
-result was a vector of index vectors.)
+elements (elements without a `neurons` field contribute nothing).
 """
 neurons(stim::StimulusGroup) =
     reduce(vcat, [n for n in map(s -> neurons(s), stim.elements) if !isnothing(n)]; init = Int[])
