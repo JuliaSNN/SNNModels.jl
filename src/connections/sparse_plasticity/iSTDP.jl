@@ -112,6 +112,7 @@ iSTDPPotential
     Wmax::FT = 243pF
     Wmin::FT = 0.01pF
 end
+_rule_threads(::iSTDPPotential) = false     # the per-step kernel is serial
 
 
 @doc """

@@ -179,6 +179,7 @@ end
 @testset "Threading" verbose = true begin
     _ts("threading",           "threading.jl")
     _ts("threading_synapses",  "threading_synapses.jl")
+    _ts("threading_gate",      "threading_gate.jl")
 end
 
 # ── Partitioned runs (the checks that need several workers run with `julia -t N`, N > 1) ────

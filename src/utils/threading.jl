@@ -153,6 +153,10 @@ Cache of the sub-row pointers of a sparse synapse (`SpikingSynapse.chunkptr`): `
 of presynaptic column `j` whose postsynaptic neuron lies in chunk `c`. Built on first use (`chunk_ptr!`), rebuilt when
 `colptr`, `I`, `Npost` or the chunking change; `invalidate_chunk_ptr!` forces a rebuild (`update_sparse_matrix!` calls it).
 `builds` counts the (re)builds, `buildtime` is the duration (s) of the last one.
+
+It also holds the step gate of a plastic synapse (`gate_step!`): `ops_mean` is the running mean of its operations per step,
+`threaded` the side all its kernels take. Not part of the saved state:
+`upgrade_typemap` loads a `ChunkPtr` empty.
 """
 mutable struct ChunkPtr
     ptr::Matrix{Int32}
@@ -165,8 +169,10 @@ mutable struct ChunkPtr
     sorted::Bool
     builds::Int
     buildtime::Float64
+    ops_mean::Float64
+    threaded::Bool
 end
-ChunkPtr() = ChunkPtr(zeros(Int32, 0, 0), 0, 0, 0, nothing, nothing, -1, true, 0, 0.0)
+ChunkPtr() = ChunkPtr(zeros(Int32, 0, 0), 0, 0, 0, nothing, nothing, -1, true, 0, 0.0, 0.0, false)
 invalidate_chunk_ptr!(cp::ChunkPtr) = (cp.nnz = -1; nothing)
 
 function _build_chunk_ptr!(cp::ChunkPtr, colptr, I, Npost::Int, nc::Int, w::Int)
@@ -240,6 +246,48 @@ end
 @inline function _syn_chunk_ptr(cp::ChunkPtr, Npost::Int, colptr, I, spikes, ops0::Int = 0)
     (Threads.nthreads() == 1 || nchunks(Npost, _BPC[]) == 1) && return nothing
     (ops0 + _spike_ops(spikes, colptr) < SYN_MIN_OPS[]) && return nothing
+    ptr = chunk_ptr!(cp, colptr, I, Npost, _BPC[])
+    return cp.sorted ? ptr : nothing
+end
+
+# ---------------------------------------------------------------------------------------------------------------------------------
+# One gate per plastic synapse
+#
+# The kernels of a plastic synapse (delivery, STDP, STP) read and write the same weights. If some run threaded and some serial, the
+# weights written by one core are read by the others, which costs more than either side alone (measured: adex_stdp, 10 000 neurons,
+# 8 threads: both serial 251 ms per simulated second, both threaded 236, delivery threaded and STDP serial 289). So the side is decided
+# once per step and per synapse, by `gate_step!` from `prepare_spikes!`, and every kernel of the step reads it (`_plastic_chunk_ptr`).
+#
+# The decision uses a running mean of the operations per step (window `GATE_WINDOW` steps) with a band `GATE_BAND` around
+# `SYN_MIN_OPS[]`: it switches to threaded at a mean of `(1 + band) * SYN_MIN_OPS` and back below `(1 - band) * SYN_MIN_OPS`, so it
+# does not flip from step to step when the activity fluctuates around the threshold. It depends on the spikes only, never on time.
+
+const GATE_WINDOW = 32                      # steps of the running mean
+const GATE_BAND = 0.25                      # relative half-width of the hysteresis band
+
+"""
+    gate_step!(cp::ChunkPtr, ops::Int) -> Bool
+
+Update the running mean of the operations per step of a plastic synapse with the `ops` of this step and decide the side of the
+step (`cp.threaded`, also returned). `SYN_MIN_OPS[] = 0` gives threaded and `typemax(Int)` serial, whatever the activity.
+"""
+@inline function gate_step!(cp::ChunkPtr, ops::Int)
+    cp.ops_mean += (ops - cp.ops_mean) * (1 / GATE_WINDOW)      # starts at 0: the first steps (initial transient) do not thread
+    thr = Float64(SYN_MIN_OPS[])
+    cp.threaded = cp.threaded ? !(cp.ops_mean < thr * (1 - GATE_BAND)) : cp.ops_mean >= thr * (1 + GATE_BAND)
+    return cp.threaded
+end
+
+# the gate of a synapse that runs serially (one thread, one chunk, or threading off): closed, mean restarted when threading resumes
+@inline function gate_serial!(cp::ChunkPtr)
+    cp.threaded = false
+    cp.ops_mean = 0.0
+    return false
+end
+
+# `nothing` (serial) or the sub-row pointer table of a plastic synapse for this step: the decision of `gate_step!`
+@inline function _plastic_chunk_ptr(cp::ChunkPtr, Npost::Int, colptr, I)
+    cp.threaded || return nothing
     ptr = chunk_ptr!(cp, colptr, I, Npost, _BPC[])
     return cp.sorted ? ptr : nothing
 end

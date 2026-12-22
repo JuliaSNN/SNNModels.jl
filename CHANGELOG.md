@@ -9,6 +9,14 @@
 
 ### Improved
 
+- **One threading decision per plastic synapse.** The delivery, the weight passes of the STDP rules and the short-term plasticity of a synapse with a rule used to count different operations against `SYN_MIN_OPS`
+  (the delayed delivery added `Npost / 4` for its arrival pass, the weight passes did not), so at thresholds of 2000 to 3000 the delivery ran threaded and the weight passes serial, and the weights written by one
+  core were read by the others. Now `prepare_spikes!` decides once per step and synapse, from the running mean (window of 32 steps) of the operations of the synapse, and every kernel reads the decision. The decision switches to
+  threaded at 1.25 times `SYN_MIN_OPS[]` and back below 0.75 times, so it does not flip when the activity fluctuates around the threshold; it depends on the spikes only, never on time. `SYN_MIN_OPS[] = 0` threads every plastic
+  synapse and `typemax(Int)` none. A synapse without plasticity keeps the rule of the operations of the step. The weight passes of vSTDP, vSTDPDense and `iSTDPPotential` are serial: only the delivery counts for the decision of their synapse.
+  AdEx with STDP, 10 000 neurons, ms per simulated second at `neurons_per_thread = 512`, threshold 3000 (4 threads / 8 threads): 388 to 249 and 270 to 243; at threshold 2000: 364 to 248 and 293 to 243. Other networks change by
+  less than the repeat noise (see the pull request for the table); the default threshold stays 3000.
+- The state of the decision is kept in `ChunkPtr` (not part of the saved state: `upgrade_typemap` reads a stored `ChunkPtr` as an empty one, so files of 2.5.0 and 2.6.1 load, and files written by this version load in 2.6.1 with a JLD2 warning about the two dropped fields). Results unchanged.
 - **No allocation per step** in networks with delayed synapses that are plastic or have one delay per synapse: 48 bytes per synapse and step before, in `sim!` and `train!`. The call of the delay kernel had more signatures than the compiler resolves in advance. Results unchanged.
 - The dense recorder allocates nothing per sample for the variables of a population (it allocated at every sample before); `AdditiveNorm` and `AggregateScaling` reuse their buffers. Results unchanged.
 - **`synaptic_turnover!`** (`RandomTurnover`, `ActivityDependentTurnover`) no longer builds a set of candidate targets per presynaptic neuron, nor the whole sparse matrix again: the memory of an event is proportional to the neurons and to the synapses that move. Same draws, same synapses, tested against the direct implementation (`test/syn/turnover_reference.jl`).
@@ -21,6 +29,10 @@
 
 - **Partitioned simulation** (`partition`, `run_partitioned!`, `merge_records!`, `merged_weights`, `gather!`, `min_delay_steps`; `src/partition/`): a network is split into partitions that own a slice of every population and the synapses that end on it, and run on one thread each. `sim!(pm, duration)` and `train!(pm, duration)` run them. With the default exchange inside every step (`:in_step`) the results equal the serial run bit for bit if every slice starts on a multiple of 16 neurons (the default `align = 16`) and has at least 32 neurons; `:block` exchanges the spikes once per smallest delay. Random input (`PoissonStimulus`, `PoissonStimulusLayer`, `CurrentNoise`) and `RandomTurnover` make the draws of the serial run, so the results do not depend on the number of partitions. `gather!` writes the state back, and the model can be continued serially. Unsupported components raise an `ArgumentError` that names them. `neurons_per_thread` is unchanged. Records are written by the partitions into the buffers of the original populations and the spikes are merged once per run, at a cost that does not depend on the samples of earlier runs. `partition(model, 1; dt)` runs the serial loop on the original model.
 - **Random streams of a partitioned run**: `partition(...; streams = :replay)` (default) makes the draws of the serial run in every partition, for exact comparison with it. `streams = :independent` draws the noise that is private to a neuron (`PoissonStimulus`, `CurrentNoise`) in its partition only, from one stream per partition and stimulus derived from the stream of the model: the cost of the noise is divided among the partitions. Draws common to the neurons (`PoissonLayer`, `RandomTurnover`, a random rate of `PoissonVariable`) stay the same in all partitions. The results are then reproducible for a seed and a number of partitions, and have the statistics of the serial run but not its spikes. Test: `test/partition/independent_streams.jl`.
+
+### Tests
+
+- `test/threading_gate.jl`: decision rule (0, `typemax(Int)`, hysteresis, no flipping, restart after a serial run), the kernels of a plastic synapse take the side of the gate, no allocation, bit-identity when the side changes during a run, loading of models saved by 2.5.0 and 2.6.1 (`test/data/chunkptr/`).
 
 ## 2.6.1 - 2026-12-22
 
