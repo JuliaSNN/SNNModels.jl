@@ -31,7 +31,7 @@ function _legacy_component!(orig_obj, pert_obj, condition::String)
         tstart = get(pert_obj.records[:start_time], key, NaN32)
         tend   = get(pert_obj.records[:end_time],   key, NaN32)
         (isnan(tstart) || isnan(tend)) && continue
-        data = key === :fire ? spiketimes(pert_obj) :
+        data = key === :fire ? spiketimes(Float32, pert_obj) :
                copy(Float32.(SNNModels.getvariable(pert_obj, key)))
         haskey(pert_store, key)            || (pert_store[key]           = Dict{String,Any}())
         haskey(pert_store[key], condition) || (pert_store[key][condition] = Dict{Int,Any}())
@@ -85,7 +85,7 @@ function _old_record_fire(obj, condition::String, interval::AbstractRange)
     isnothing(cond_store) && return result, interval
     for (_, entry) in sort(collect(cond_store); by = x -> x[1])
         tstart, tend = entry["interval"]
-        pert_st = entry["data"]::Spiketimes
+        pert_st = entry["data"]::Vector{Vector{Float32}}      # the type stored in that layout
         @inbounds for n in eachindex(result)
             filter!(t -> !(t > tstart && t < tend), result[n])
             for t in pert_st[n]
@@ -125,8 +125,11 @@ struct MockObj
     records::Dict{Symbol,Any}
 end
 
-_bitsame(a::AbstractArray{Float32}, b::AbstractArray{Float32}) =
-    size(a) == size(b) && reinterpret(UInt32, vec(collect(a))) == reinterpret(UInt32, vec(collect(b)))
+# same bits: Float32 samples, Float64 spike times (`reinterpret` needs an unsigned type of the size of the numbers)
+_bits_type(::Type{Float32}) = UInt32
+_bits_type(::Type{Float64}) = UInt64
+_bitsame(a::AbstractArray{T}, b::AbstractArray{T}) where {T<:Union{Float32,Float64}} =
+    size(a) == size(b) && reinterpret(_bits_type(T), vec(collect(a))) == reinterpret(_bits_type(T), vec(collect(b)))
 function _same_rec(x, y)
     (a, ra), (b, rb) = x, y
     ra == rb || return false
