@@ -76,7 +76,8 @@ end
 # ── AggregateScaling: the step of SNNModels <= 2.3.0 ──────────────────────────
 
 function old_aggregate_step!(c::AggregateScaling, param::AggregateScalingParameter)
-    Wt, WT, μ, synapses = c.Wt, c.WT, c.μ, c.synapses
+    # `WT` is kept in Float64; the step reads it in the precision of the weights, as the old kernel did
+    Wt, WT, μ, synapses = c.Wt, eltype(c.Wt).(c.WT), c.μ, c.synapses
     Wmin = param.Wmin
     foreach(SNNModels.sync_weights!, synapses)
     foreach(SNNModels.ensure_transpose!, synapses)

@@ -163,7 +163,8 @@ end
     # discard the first 200 ms (transient of 10 τ), then the mean of x is Σ_j W_j ν_j = 0.2
     x = vec(getvariable(Q, :x))
     nskip = round(Int, 200 / dt)
-    @test length(x) == round(Int, duration / dt)
+    # the sample at t = 0 and one per step (22 000 steps: counted in integers, not from a Float32 range that lost the last one)
+    @test length(x) == 1 + round(Int, duration / dt)
     @test isapprox(mean(x[(nskip+1):end]), w * Npre * ν; rtol = 0.05)
 end
 

@@ -147,16 +147,18 @@ function is_unimodal(kernel, ratio)
 end
 
 
+# The functions below work in the precision `T` of the spike trains.
+
 # Spikes of a sorted train inside [t0, t1], as a view (no allocation).
-_restrict(st::AbstractVector{Float32}, t0::Float32, t1::Float32) =
+_restrict(st::AbstractVector{T}, t0::T, t1::T) where {T<:AbstractFloat} =
     @view st[searchsortedfirst(st, t0):searchsortedlast(st, t1)]
 
 # Fraction of [t0, t1] covered by the union of the windows [s-Δt, s+Δt], clipped to [t0, t1], of the
 # spikes s of a sorted train inside [t0, t1] (Cutts & Eglen 2014). Non-mutating, no allocation.
-function _tile_fraction(spiketrain::AbstractVector{Float32}, Δt::Float32, t0::Float32, t1::Float32)
+function _tile_fraction(spiketrain::AbstractVector{T}, Δt::T, t0::T, t1::T) where {T<:AbstractFloat}
     st = _restrict(spiketrain, t0, t1)
-    isempty(st) && return 0f0
-    covered = 0f0
+    isempty(st) && return zero(T)
+    covered = zero(T)
     lo, hi = max(st[1] - Δt, t0), min(st[1] + Δt, t1)
     @inbounds for n in 2:length(st)
         a = max(st[n] - Δt, t0)
@@ -169,36 +171,41 @@ function _tile_fraction(spiketrain::AbstractVector{Float32}, Δt::Float32, t0::F
     return (covered + hi - lo) / (t1 - t0)
 end
 
+# Rounding of a sum of Float64 times (ms): two spikes exactly Δt apart coincide (0.3 + 5 and 5.3 can differ in the last bit).
+_coincidence_slack(::Type{Float32}) = 0.0f0
+_coincidence_slack(::Type{T}) where {T} = T(1e-6)
+
 # Fraction of spikes in A with a coincident spike in B within Δt.
 # B must be pre-sorted; O(Nₐ log N_B) via binary search, zero allocations.
-function _coincident_fraction(A::AbstractVector{Float32}, B::AbstractVector{Float32}, Δt::Float32)
-    isempty(A) && return 0f0
-    nB    = length(B)
-    count = 0
+function _coincident_fraction(A::AbstractVector{T}, B::AbstractVector{T}, Δt::T) where {T<:AbstractFloat}
+    isempty(A) && return zero(T)
+    nB     = length(B)
+    window = Δt + _coincidence_slack(T)
+    count  = 0
     @inbounds for t in A
-        lo = searchsortedfirst(B, t - Δt)
-        if lo <= nB && B[lo] <= t + Δt
+        lo = searchsortedfirst(B, t - window)
+        if lo <= nB && B[lo] <= t + window
             count += 1
         end
     end
-    return Float32(count) / length(A)
+    return T(count) / length(A)
 end
 
 # One term of the STTC; 1 when P = T = 1 (0/0, Elephant convention).
-_sttc_term(P::Float32, T::Float32) = P * T == 1f0 ? 1f0 : (P - T) / (1f0 - P * T)
+_sttc_term(P::FT, T::FT) where {FT<:AbstractFloat} = P * T == 1 ? one(FT) : (P - T) / (1 - P * T)
 
 # A and B sorted and restricted to the interval, TA and TB their tile fractions.
-function _sttc_pair(A::AbstractVector{Float32}, B::AbstractVector{Float32}, TA::Float32, TB::Float32, Δt::Float32)
-    (isempty(A) || isempty(B)) && return 0f0
+function _sttc_pair(A::AbstractVector{T}, B::AbstractVector{T}, TA::T, TB::T, Δt::T) where {T<:AbstractFloat}
+    (isempty(A) || isempty(B)) && return zero(T)
     PA = _coincident_fraction(A, B, Δt)
     PB = _coincident_fraction(B, A, Δt)
-    return 0.5f0 * (_sttc_term(PA, TB) + _sttc_term(PB, TA))
+    return T(0.5) * (_sttc_term(PA, TB) + _sttc_term(PB, TA))
 end
 
-_sorted(st::Vector{Float32}) = issorted(st) ? st : sort(st)
+_sorted(st::Vector{<:AbstractFloat}) = issorted(st) ? st : sort(st)
 
 @doc raw"""
-    STTC(spiketrainA::Vector{Float32}, spiketrainB::Vector{Float32}, Δt::Float32, interval::AbstractVector)
+    STTC(spiketrainA::Vector{T}, spiketrainB::Vector{T}, Δt::Real, interval::AbstractVector) where {T<:AbstractFloat}
 
 Spike Time Tiling Coefficient between two spike trains,
 ```math
@@ -208,7 +215,7 @@ computed on the spikes inside `[t0, t1] = [interval[1], interval[end]]`. ``P_A``
 of spikes of A with a spike of B within ``\pm\Delta t``; ``T_A`` is the length of the union of the
 windows ``[s - \Delta t, s + \Delta t]`` around the spikes of A, clipped to `[t0, t1]`, divided by
 `t1 - t0`. A term with ``P T = 1`` (0/0) is 1, as in Elephant; the result is 0 if either train has
-no spike in the interval. The inputs are not modified.
+no spike in the interval. The inputs are not modified; a `Float32` and a `Float64` train can be combined.
 
 The coefficient saturates when ``\Delta t`` times the firing rate is about 1 or more (``T \to 1``):
 choose ``\Delta t`` much shorter than the inter-spike interval.
@@ -226,26 +233,30 @@ b = Float32[11, 52, 300]
 SNN.STTC(a, b, 5.0f0, 0:1:400)
 ```
 """
-function STTC(spiketrainA::Vector{Float32}, spiketrainB::Vector{Float32}, Δt::Float32, interval::AbstractVector)
-    t0, t1 = Float32(interval[1]), Float32(interval[end])
+function STTC(spiketrainA::Vector{T}, spiketrainB::Vector{T}, Δt::Real, interval::AbstractVector) where {T<:AbstractFloat}
+    t0, t1, Δt = _time_bound(T, interval[1]), _time_bound(T, interval[end]), _time_bound(T, Δt)
     A = _restrict(_sorted(spiketrainA), t0, t1)
     B = _restrict(_sorted(spiketrainB), t0, t1)
     _sttc_pair(A, B, _tile_fraction(A, Δt, t0, t1), _tile_fraction(B, Δt, t0, t1), Δt)
 end
 
+# trains of different precisions: computed in Float64
+STTC(A::Vector{<:AbstractFloat}, B::Vector{<:AbstractFloat}, Δt::Real, interval::AbstractVector) =
+    STTC(Vector{Float64}(A), Vector{Float64}(B), Δt, interval)
+
 """
-    tile_interval(spiketrainA::Vector{Float32}, Δt::Float32, interval::StepRangeLen{Float32})
+    tile_interval(spiketrainA::Vector{<:AbstractFloat}, Δt::Real, interval::AbstractVector)
 
 Fraction ``T_A`` of `interval` covered by the windows ``±Δt`` around the spikes of
 `spiketrainA` (the tiling term of `STTC`). Sorts `spiketrainA` in place.
 """
-function tile_interval(spiketrainA::Vector{Float32}, Δt::Float32, interval::StepRangeLen{Float32})
+function tile_interval(spiketrainA::Vector{T}, Δt::Real, interval::AbstractVector) where {T<:AbstractFloat}
     sort!(spiketrainA)
-    _tile_fraction(spiketrainA, Δt, Float32(interval[1]), Float32(interval[end]))
+    _tile_fraction(spiketrainA, _time_bound(T, Δt), _time_bound(T, interval[1]), _time_bound(T, interval[end]))
 end
 
 """
-    STTC(spiketrains::Vector{Vector{Float32}}, Δt, interval = nothing) -> Matrix{Float32}
+    STTC(spiketrains::Vector{Vector{T}}, Δt, interval = nothing) where {T<:AbstractFloat} -> Matrix{Float32}
     STTC(pop::AbstractPopulation; ΔT, interval)
     STTC(pop::AbstractPopulation, ΔT::Real, interval::AbstractVector)
 
@@ -258,19 +269,19 @@ a train without spikes in the interval = 0), computed with threads over rows.
 - `interval`: recording interval; if `nothing`, it spans from the first spike minus `Δt` to the
   last spike plus `Δt`.
 
-The population methods use `spiketimes(pop)`.
+A population gives the result of its `spiketimes(p)`.
 """
-function STTC(spiketrains::Vector{Vector{Float32}}, Δt, interval = nothing)
+function STTC(spiketrains::Vector{Vector{FT}}, Δt, interval = nothing) where {FT<:AbstractFloat}
     n  = length(spiketrains)
-    Δt = Float32(Δt)
+    Δt = _time_bound(FT, Δt)
     if isnothing(interval)
         ss     = reduce(vcat, spiketrains)
         isempty(ss) && return zeros(Float32, n, n)
         istart = minimum(ss) - Δt
         iend   = maximum(ss) + Δt
     else
-        istart = Float32(interval[1])
-        iend   = Float32(interval[end])
+        istart = _time_bound(FT, interval[1])
+        iend   = _time_bound(FT, interval[end])
     end
 
     sorted = [_restrict(_sorted(st), istart, iend) for st in spiketrains]

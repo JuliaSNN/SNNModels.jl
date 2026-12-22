@@ -21,7 +21,10 @@ mutable struct SpikeIndex
     fed::Bool
     owned::Bool
 end
-SpikeIndex(N::Integer) = SpikeIndex(Vector{Int32}(undef, N), 0, false, false, false, false)
+SpikeIndex(N::Integer) = SpikeIndex(_neuron_list(N), 0, false, false, false, false)
+
+# uninitialised list for `N` neurons
+_neuron_list(N::Integer) = Vector{Int32}(undef, _check_int32_count(N, "number of neurons"))
 
 # Index list of the set flags; skips 8 flags at a time with one UInt64 load.
 function _flags_to_list!(idx::Vector{Int32}, fire::Vector{Bool})
@@ -84,9 +87,9 @@ end
 
 `SpikeIndex` of capacity `N` that is fed by its owner, or owned by a population (see `SpikeIndex`).
 """
-fed_spike_index(N::Integer) = SpikeIndex(Vector{Int32}(undef, N), 0, false, false, true, false)
+fed_spike_index(N::Integer) = SpikeIndex(_neuron_list(N), 0, false, false, true, false)
 
-owned_spike_index(N::Integer) = SpikeIndex(Vector{Int32}(undef, N), 0, false, false, false, true)
+owned_spike_index(N::Integer) = SpikeIndex(_neuron_list(N), 0, false, false, false, true)
 
 # per-connection window of a scratch list; fed and owned lists are left to their owner
 _arm!(s::SpikeIndex) = ((s.fed || s.owned) || (s.active = true; s.valid = false); nothing)
@@ -113,7 +116,7 @@ mutable struct TouchList
     idx::Vector{Int32}
     n::Int
 end
-TouchList(N::Integer) = TouchList(Vector{Int32}(undef, N), 0)
+TouchList(N::Integer) = TouchList(_neuron_list(N), 0)
 
 @inline function _touch!(b::TouchList, i::Integer)
     n = b.n + 1

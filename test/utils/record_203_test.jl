@@ -18,7 +18,7 @@ end
     @test rec[:neurons_buf] isa Vector{Int32}
     n = sum(length, spiketimes(pop))
     @test n > 100
-    @test sizeof(eltype(rec[:times_buf])) + sizeof(eltype(rec[:neurons_buf])) == 8   # was 12 with Int64 ids
+    @test sizeof(eltype(rec[:times_buf])) + sizeof(eltype(rec[:neurons_buf])) == 12  # Int32 ids and Float64 times (the times are exact in any run length)
     # clearing keeps the element type
     clear_records!(pop)
     @test pop.records[:fire][:neurons_buf] isa Vector{Int32}

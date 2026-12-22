@@ -25,12 +25,17 @@ plasticity, metaplasticity components).
 - `model`: a NamedTuple built with `compose`; its populations, connections and stimuli
   (stimulus groups are unpacked) are simulated and `model.time` is advanced.
 - `args...`: extra components (or vectors of them) added to those of `model`.
-- `dt = 0.125ms`: time step (converted to the float type of `time`; each component gets it in its own precision).
-- `duration = 10ms` (vector and keyword forms) or `1s` (positional model form): simulated time; the loop
-  runs over `0:dt:(duration - dt)`, i.e. `round(duration / dt)` steps.
-- `time = Time()`: clock of the vector form.
+- `dt = 0.125ms`: time step (converted to the precision of `time`; each component gets it in its own precision).
+- `duration = 10ms` (vector and keyword forms) or `1s` (positional model form): simulated time. The run has
+  `duration / dt` steps; if this is not a whole number, the last whole step (`sim!` and `train!` count alike). The part of `duration`
+  shorter than `dt` is not simulated and not carried to the next call: use durations that are multiples of `dt`. An `ArgumentError` is
+  thrown before the first step if `duration` is not finite, or if the step counter or the `Float64` time of the clock cannot hold the run.
+- `time = Time()`: clock of the vector form. A clock that is earlier than at the last step of the components (the default at a second call,
+  or after `reset_time!`) shifts the times they store, so that past events keep their age: see [`reset_time!`](@ref).
 - `perturbation!`: optional function called before every step as
-  `perturbation!(; P, C, S, t, dt, start_time)`.
+  `perturbation!(; P, C, S, t, dt, start_time)`, with `t` the time (ms, `Float64`) since the start of the run (`0`, `dt`, `2dt`, ...),
+  `start_time` the model time at its start (`Float64`) and `dt` in the precision of the clock. Compare `t` with `Float64` times: a `Float32`
+  threshold such as `k * 0.1f0` can lie just above the time it names and act one step later.
 - `pbar = false`: show a progress bar with the running firing rates of the populations that
   record `:fire`.
 - `neurons_per_thread = nothing`: chunk size of the threaded updates for this run (`nothing` keeps the current
@@ -68,46 +73,51 @@ function train!(
     neurons_per_thread = nothing,
     flush_subnormals::Bool = true,
 ) where {TP<:AbstractPopulation,TC<:AbstractConnection,TS<:AbstractStimulus}
-    FT = eltype(time.t)
-    dt = FT(dt)
-    dts = zero(FT):dt:(duration-dt)
-    return _run!(_train_step!, P, C, S, dt, dts, duration, time, perturbation!, pbar, neurons_per_thread, flush_subnormals)
+    dt = float_type(time)(dt)
+    return _run!(_train_step!, P, C, S, dt, duration, time, perturbation!, pbar, neurons_per_thread, flush_subnormals)
 end
 
-# Loop of `sim!` / `train!` (keyword forms). `dt` goes in a `Ref` (`dtr`): the per-component calls are dynamically
-# dispatched and a float argument of a dynamic call would be boxed (allocated) per component and step.
-function _run!(step!::F, P, C, S, dt::AbstractFloat, dts, duration, time::Time, perturbation!, pbar, neurons_per_thread,
+# Loop of `sim!` / `train!` (keyword forms), over the integers `0:nsteps-1`. `dt` goes in a `Ref` (`dtr`): the per-component calls
+# are dynamically dispatched and a float argument of a dynamic call would be boxed (allocated) per component and step.
+function _run!(step!::F, P, C, S, dt::AbstractFloat, duration::Real, time::Time, perturbation!, pbar, neurons_per_thread,
                flush_subnormals::Bool) where {F}
-    _allocate_records!(P, C, S, Float32(dt), Float32(duration))
+    grid = _time_grid(dt)                         # decimal value of dt, steps in 1 ms
+    nsteps = _step_count(duration, grid[1])
+    _check_run(time, nsteps, grid...)             # step counter and clock can hold the run
+    _check_float32_times(S, grid[1])              # spike lists and intervals given in Float32
+    _allocate_records!(P, C, S, dt, duration)
     start_time = get_time(time)
     dtr = Ref(dt)
     with_neurons_per_thread(neurons_per_thread) do
         with_flush_subnormals(flush_subnormals) do
             if pbar
-                _run_pbar!(step!, P, C, S, dt, dtr, dts, time, perturbation!, start_time)
+                _run_pbar!(step!, P, C, S, dt, dtr, nsteps, grid, time, perturbation!, start_time)
             else
-                _run_loop!(step!, P, C, S, dt, dtr, dts, time, perturbation!, start_time)
+                _run_loop!(step!, P, C, S, dt, dtr, nsteps, grid, time, perturbation!, start_time)
             end
         end
     end
+    foreach(_check_sums, P)
     return time
 end
 
-function _run_loop!(step!::F, P, C, S, dt, dtr, dts, time, perturbation!, start_time) where {F}
-    for t in dts
-        if !isnothing(perturbation!)
-            perturbation!(; P, C, S, t = t, dt = dt, start_time = start_time)
-        end
+# Warn if a sum kept over the whole run has reached the limit of its precision. Method: `Identity`.
+_check_sums(::AbstractPopulation) = nothing
+
+function _run_loop!(step!::F, P, C, S, dt, dtr, nsteps, grid, time, perturbation!, start_time) where {F}
+    for n in 0:(nsteps-1)
+        # `t`: time since the start of the run, computed from the step number like the clock
+        isnothing(perturbation!) || perturbation!(; P, C, S, t = _elapsed(n, grid...), dt = dt, start_time = start_time)
         step!(P, C, S, dtr, time)
     end
     return nothing
 end
 
-function _run_pbar!(step!::F, P, C, S, dt, dtr, dts, time, perturbation!, start_time) where {F}
-    iter = ProgressBar(dts, printing_delay = 0.1)
+function _run_pbar!(step!::F, P, C, S, dt, dtr, nsteps, grid, time, perturbation!, start_time) where {F}
+    iter = ProgressBar(0:(nsteps-1), printing_delay = 0.1)
     firing_rates = Dict{String,Float32}(p.name => 0.0f0 for p in P if haskey(p.records, :fire))
     τ_rate = 100.0f0
-    for t in iter
+    for n in iter
         map(P) do p
             if haskey(p.records, :fire)
                 rate = mean(p.fire)
@@ -118,9 +128,7 @@ function _run_pbar!(step!::F, P, C, S, dt, dtr, dts, time, perturbation!, start_
                     ["$(name) rate =  $(round(mean(firing_rates[name])*s*dt *τ_rate, digits=2))Hz\n"
                      for name in keys(firing_rates)],
                     "Time = $(round(get_time(time)/s, digits=3))s")))
-        if !isnothing(perturbation!)
-            perturbation!(; P, C, S, t = t, dt = dt, start_time = start_time)
-        end
+        isnothing(perturbation!) || perturbation!(; P, C, S, t = _elapsed(n, grid...), dt = dt, start_time = start_time)
         step!(P, C, S, dtr, time)
     end
     return nothing
@@ -209,8 +217,10 @@ function _train_step!(P::Vector, C::Vector, S::Vector, dtr::Union{Base.RefValue{
 end
 
 function _train_component!(s::AbstractStimulus, param, dtr, T)
+    start = _step_start(T)
+    follow_clock!(s, start, get_time(T))
     stimulate!(s, param, T, _step_dt(s, _dtval(dtr)))
-    record!(s, T)
+    _record_in_step!(s, T, start)
     return nothing
 end
 function _train_component!(p::AbstractPopulation, param, dtr, T)
@@ -219,16 +229,18 @@ function _train_component!(p::AbstractPopulation, param, dtr, T)
     integrate!(p, param, dtp)
     _publish_spikes!(p)
     plasticity!(p, param, dtp, T)
-    record!(p, T)
+    _record_in_step!(p, T, _step_start(T))
     return nothing
 end
 function _train_component!(c::AbstractConnection, param, dtr, T)
     dtc = _step_dt(c, _dtval(dtr))
+    start = _step_start(T)
+    follow_clock!(c, start, get_time(T))
     prepare_spikes!(c)
     update_traces!(c, param, dtc, T)
     forward!(c, param, dtc, T)
     plasticity!(c, param, dtc, T)
-    record!(c, T)
+    _record_in_step!(c, T, start)
     release_spikes!(c)
     return nothing
 end
@@ -242,14 +254,10 @@ end
 end
 
 function _record_zero!(P, C, S, T)
-    for p in P
-        record!(p, T)
-    end
-    for c in C
-        record!(c, T)
-    end
-    for s in S
-        record!(s, T)
+    for components in (P, C, S), c in components
+        start = ClockReading(T)
+        follow_clock!(c, start, start.time)
+        _record_in_step!(c, T, start, true)
     end
 end
 ##
@@ -280,12 +288,17 @@ or `STPParam`. Use [`train!`](@ref) for plastic networks.
 - `model`: a NamedTuple built with `compose`; its populations, connections and stimuli
   (stimulus groups are unpacked) are simulated and `model.time` is advanced.
 - `args...`: extra components (or vectors of them) added to those of `model`.
-- `dt = 0.125` ms: time step (converted to the float type of `time`; each component gets it in its own precision).
-- `duration = 10` ms (vector and keyword forms) or `1s` (positional model form): the loop runs over
-  `0:dt:(duration - dt)`.
-- `time = Time()`: clock of the vector form.
+- `dt = 0.125` ms: time step (converted to the precision of `time`; each component gets it in its own precision).
+- `duration = 10` ms (vector and keyword forms) or `1s` (positional model form): simulated time. The run has
+  `duration / dt` steps; if this is not a whole number, the last whole step (`sim!` and `train!` count alike). The part of `duration`
+  shorter than `dt` is not simulated and not carried to the next call: use durations that are multiples of `dt`. An `ArgumentError` is
+  thrown before the first step if `duration` is not finite, or if the step counter or the `Float64` time of the clock cannot hold the run.
+- `time = Time()`: clock of the vector form. A clock that is earlier than at the last step of the components (the default at a second call,
+  or after `reset_time!`) shifts the times they store, so that past events keep their age: see [`reset_time!`](@ref).
 - `perturbation!`: optional function called before every step as
-  `perturbation!(; P, C, S, t, dt, start_time)`.
+  `perturbation!(; P, C, S, t, dt, start_time)`, with `t` the time (ms, `Float64`) since the start of the run (`0`, `dt`, `2dt`, ...),
+  `start_time` the model time at its start (`Float64`) and `dt` in the precision of the clock. Compare `t` with `Float64` times: a `Float32`
+  threshold such as `k * 0.1f0` can lie just above the time it names and act one step later.
 - `pbar = false`: show a progress bar with the running firing rates of the populations that
   record `:fire`.
 - `neurons_per_thread = nothing`: chunk size of the threaded updates for this run (`nothing` keeps the current
@@ -296,6 +309,7 @@ or `STPParam`. Use [`train!`](@ref) for plastic networks.
 Recording buffers are sized before the loop (see `monitor!`). If the model time is 0, a first
 sample of every record is taken before the first step. Simulations can be continued by
 calling `sim!` again: time and recordings continue from where they stopped.
+Consecutive calls whose durations are multiples of `dt` give the same result as one call.
 
 # Returns
 The `Time` object (vector form) or the model time in ms after the run (model forms).
@@ -325,11 +339,8 @@ function sim!(
     neurons_per_thread = nothing,
     flush_subnormals::Bool = true,
 ) where {TP<:AbstractPopulation,TC<:AbstractConnection,TS<:AbstractStimulus}
-    FT = eltype(time.t)
-    dt = FT(dt)
-    duration = FT(duration)
-    dts = zero(FT):dt:(duration-dt)
-    return _run!(_sim_step!, P, C, S, dt, dts, duration, time, perturbation!, pbar, neurons_per_thread, flush_subnormals)
+    dt = float_type(time)(dt)
+    return _run!(_sim_step!, P, C, S, dt, duration, time, perturbation!, pbar, neurons_per_thread, flush_subnormals)
 end
 
 sim!(model::NamedTuple, duration::R = 1s; kwargs...) where {R<:Real} =
@@ -373,20 +384,24 @@ function _sim_step!(P::Vector, C::Vector, S::Vector, dtr::Union{Base.RefValue{<:
 end
 
 function _sim_component!(s::AbstractStimulus, param, dtr, T)
+    start = _step_start(T)
+    follow_clock!(s, start, get_time(T))
     stimulate!(s, param, T, _step_dt(s, _dtval(dtr)))
-    record!(s, T)
+    _record_in_step!(s, T, start)
     return nothing
 end
 function _sim_component!(p::AbstractPopulation, param, dtr, T)
     integrate!(p, param, _step_dt(p, _dtval(dtr)))
     _publish_spikes!(p)
-    record!(p, T)
+    _record_in_step!(p, T, _step_start(T))
     return nothing
 end
 function _sim_component!(c::AbstractConnection, param, dtr, T)
+    start = _step_start(T)
+    follow_clock!(c, start, get_time(T))
     prepare_spikes!(c)
     forward!(c, param, _step_dt(c, _dtval(dtr)), T)
-    record!(c, T)
+    _record_in_step!(c, T, start)
     release_spikes!(c)
     return nothing
 end

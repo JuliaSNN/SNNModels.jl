@@ -74,7 +74,8 @@ weight at construction.
 - `param::AggregateScalingParameter`; `synapses`: the scaled sparse synapses (same
   postsynaptic population).
 - `Wt::Vector{Float32}`: summed input weight at the last rescaling.
-- `WT::Vector{Float32}`: target summed input weight.
+- `WT::Vector{Float64}`: target summed input weight. `Float64` for every precision of the synapses: its increment per step does not decrease
+  with `WT`, so in `Float32` the slow changes (long `τe`, or `y` close to `Y`) would be rounded away. Recorded in the precision of the synapses.
 - `y::Vector{Float32}`: rate estimate (1/ms); `μ::Vector{Float32}`: last scaling factors.
 - `fire`: reference to the postsynaptic `fire` vector.
 - `N::Int32`: number of postsynaptic neurons.
@@ -100,13 +101,15 @@ AggregateScaling
     param::NormParam
     synapses::VST
     Wt::VFT
-    WT::VFT
+    WT::AccumulatorVector
     fire::VBT
     y::VFT = zeros(Float32, N)
     μ::VFT = zeros(Float32, N)
     targets::Dict = Dict()
     records::Dict = Dict()
 end
+
+_recorded_in_model_precision(::AggregateScaling, sym::Symbol) = sym === :WT
 
 """
     AggregateScaling(N, synapses; param::AggregateScalingParameter, kwargs...)
@@ -141,7 +144,7 @@ function AggregateScaling(N, synapses; param::AggregateScalingParameter, kwargs.
     end
     FT = eltype(synapses[1].W)       # the precision of the synapses (see `float_type`)
     param = convert_precision(param, FT)
-    WT = zeros(FT, N)
+    WT = zeros(N)      # Float64, see the field
     Wt = zeros(FT, N)
     y = zeros(FT, N)
     μ = zeros(FT, N)
@@ -226,7 +229,7 @@ function plasticity!(c::AggregateScaling, param::AggregateScalingParameter)
     # normalize
     @inbounds for i in eachindex(μ)
         # neurons without input weight cannot be rescaled
-        μ[i] = Wt[i] > 0 ? max(WT[i] - nsyn[i] * Wmin, zero(eltype(Wt))) / Wt[i] : one(eltype(μ))
+        μ[i] = Wt[i] > 0 ? max(eltype(Wt)(WT[i]) - nsyn[i] * Wmin, zero(eltype(Wt))) / Wt[i] : one(eltype(μ))
     end
     # apply
     for syn in synapses

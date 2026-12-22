@@ -13,24 +13,24 @@ const _DT_RS = 0.125f0
 
 # ── reference recorder ───────────────────────────────────────────────────────
 # Reproduces the dense recorder of 1.9: scan `eachindex(fire)` (or `ind` in its order), one event per
-# set flag with the clock converted to Float32. Driven by the `perturbation!` hook (called before every
+# set flag with the (Float64) time of the clock. Driven by the `perturbation!` hook (called before every
 # step, when `fire` and the clock still hold the previous step) plus one capture after each `sim!`,
 # deduplicated by the step counter (the capture at tt = 0 reproduces `record_zero!`).
 mutable struct _RefRec
     obj::Any
     ind::Union{Nothing,Vector{Int}}
-    times::Vector{Float32}
+    times::Vector{Float64}
     ids::Vector{Int}
     last_tt::Int
 end
-_RefRec(obj, ind = nothing) = _RefRec(obj, ind, Float32[], Int[], -1)
+_RefRec(obj, ind = nothing) = _RefRec(obj, ind, Float64[], Int[], -1)
 
 function _ref_capture!(ref::_RefRec, T::Time)
     tt = Int(T.tt[1])
     tt == ref.last_tt && return
     ref.last_tt = tt
     fire = ref.obj.fire
-    t = Float32(get_time(T))
+    t = get_time(T)
     for i in (ref.ind === nothing ? eachindex(fire) : ref.ind)
         if fire[i]
             push!(ref.times, t)
@@ -54,7 +54,7 @@ function _recorded(obj)
     return rec[:times_buf][1:wp], rec[:neurons_buf][1:wp]
 end
 
-_bits(x::Vector{Float32}) = reinterpret(UInt32, x)
+_bits(x::Vector{Float64}) = reinterpret(UInt64, x)     # spike times are recorded in Float64
 
 function _ascending_per_step(times, ids)
     for k in 2:length(ids)
@@ -378,7 +378,7 @@ end
         @test _same_as_ref(r)
         @test length(r.ids) >= 50
     end
-    @test eltype(E.records[:fire][:times_buf]) == Float32
+    @test eltype(E.records[:fire][:times_buf]) == Float64
 end
 
 _owner_types(f, generic) = Set(
@@ -436,7 +436,7 @@ end
     end
     times, ids = _recorded(Id)
     @test ids == repeat(1:100, 3)
-    @test _bits(times) == _bits(Float32.(repeat(Float32[1, 2, 3] .* _DT_RS, inner = 100)))
+    @test _bits(times) == _bits(repeat([1.0, 2.0, 3.0] .* _DT_RS, inner = 100))
 end
 
 @testset "internal helpers" begin

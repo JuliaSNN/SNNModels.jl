@@ -1,5 +1,87 @@
 # SNNModels changelog
 
+## 2.6.3 - 2026-12-22
+
+Correctness release: the simulation time and the step counter are exact for any run length. Results at `dt = 0.125` ms below 2097 s (35 min) are bit-identical
+to 2.6.2, except for `Float64` spike lists with times off the grid of time steps (see "Changed types"); other long runs change, see below. Models that reset their clock and models with `AggregateScaling` change at any length. There is no option to
+reproduce the old behaviour.
+
+### Fixed (RESULTS CHANGE)
+
+- **The simulation time was wrong in long runs.** The clock was a `Float32` sum of `dt`, which rounds at every step. It is now computed from the integer step counter, in `Float64`.
+  - *Who is affected*: every run with a `dt` that is not a power of two (0.1, 0.05 ms, ...), and every run longer than 2^21 ms = 2097 s (35 min) at any `dt`, where the clock stopped.
+    With `dt = 0.1` ms the time was off by 0.1 ms after 1 s, 1.4 ms after 10 s, 80 ms after 30 s, 1.3 s after 2 min and 12 s after 10 min of simulation; with `dt = 0.05` ms by 20 ms after 10 s and 69 s after 10 min.
+    `Float64` models (`Time{Float64}`) had the rounding error of `Float64` only.
+  - *What reads the clock*: event-driven short-term plasticity (`MarkramSTPParameter`, `MarkramSTPParameterHet`: the interval between spikes was wrong by 0.4 % at 10 s, 1.6 % at 40 s and 25 % from 524 s of
+    simulation at 0.1 ms, and 0 after the clock stopped), `SpikeTimeStimulus` (spikes delivered at the wrong step, never after the clock stopped), `PoissonInterval` and `PoissonVariable`, `start_time` in `perturbation!`, the
+    recorded spike times and the time axes of all records, and the analysis of long recordings (firing rates, ISI, CV, Fano factor, STTC).
+  - *What does not*: the membrane dynamics, synaptic decay, transmission delays, STDP, iSTDP and vSTDP weights, `MarkramSTPParameterTimestep` and Poisson inputs of fixed rate use `dt` or step counts.
+  - *Since when*: every release up to 2.6.2.
+  - *How to recognise it*: `get_time(model)` differs from the simulated duration (12 s missing after 600 s at 0.1 ms), or does not advance.
+- **Periodic operations at the wrong steps in long runs.** The step counter was read as `Float32`: above 2^24 steps neighbouring steps are rounded together, so an operation due every `n` steps ran several times in a row, or (odd `n`) was missed.
+  - *Who is affected*: runs above 16 777 216 steps (28 min at 0.1 ms, 35 min at 0.125 ms, 14 min at 0.05 ms), in both precisions, with `SynapseNormalization`, `AggregateScaling`, `RandomTurnover`, `ActivityDependentTurnover`, or
+    recorded variables (samples repeated or missing: the number of samples and the time axis did not match).
+  - *Since when*: every release up to 2.6.2 that has these components.
+  - *How to recognise it*: the number of samples of a record differs from the duration times the sampling rate; the summed weights are rescaled at consecutive steps.
+- **`train!` with a `Float64` duration ran one step less than `sim!`** when `dt` is not a power of two (`train!(model, 100.0; dt = 0.1f0)`: 999 steps), and both lost a step for some `Float32` durations (2200 ms at 0.1 ms: 21 999 steps). Both now run `duration / dt` steps, or
+  the last whole step if this is not an integer.
+- **The sampling period of legacy records** (fields stored as snapshots: integer vectors, matrices with indices, `Float64` fields) was computed with `dt = 0.125` ms whatever the time step of the run: at 0.1 ms a 1 kHz record was sampled every 0.8 ms. It follows the `dt` of the run.
+- **A reset of the clock changed the past.** The components kept the times stored before the reset, which then lay in the future. A reset (`reset_time!(model)`, `reset_time!(T)`, a write of an earlier time to `T.t[1]`, or the vector form
+  of `sim!`/`train!` called again with a new clock, its default) now shifts them: an event at time `s` before a reset at time `r` is at `s - r <= 0` afterwards, and no interval changes.
+  - *Event-driven short-term plasticity*: the first spike of every neuron after the reset got no recovery at all, whatever the time since its last spike: efficacies too low (depression) or too high (facilitation) until each neuron
+    had fired once. *Who is affected*: every model with `MarkramSTPParameter` / `MarkramSTPParameterEvent` (since 1.7.1) or `MarkramSTPParameterHet` (since 1.7.2) that is trained, reset and trained again, e.g. a warm-up phase followed by `reset_time!`. `sim!` does not update these variables.
+  - *Records that were not cleared at the reset* (all versions; perturbation stores since 2.0.2): the new spikes were appended after later ones, so `spiketimes(p; interval)`, `firing_rate` and the other statistics on an interval read a wrong part of
+    the buffer; the time axis of sampled variables was wrong. The old data now lie at negative times and the new ones follow. A reset between two samples of a variable gives a warning (once
+    per variable): the times of its samples are off by up to one sampling period for each such reset, and the errors add up.
+  - *`SpikeTimeStimulus`* (all versions): spikes already delivered were never repeated, so the stimulus was silent after a reset. Its times are times of the model, as the intervals of `PoissonInterval`: the list now applies again.
+    To skip spikes or to mute the stimulus after a reset, set `stim.next_index` after `reset_time!(model)`. After `reset_time!(T)`, or with a new clock, the list is taken from its start at the next step, whatever `next_index` holds.
+- **`AggregateScaling` lost slow changes of the target weight `WT`**, a `Float32` sum of increments that do not decrease with `WT`. *Who is affected*: every model with `AggregateScaling`, since the first release. Without spikes `WT` did not move at all
+  for `τe` above 16 s at `WT` = 100 and 2.6 s at `WT` = 200 (`Wmax` = 250, 0.1 ms; 20 s and 3.3 s at 0.125 ms), and 10 times (100 times) shorter `τe` when the rate is at 90 % (99 %) of its target. Below that the change of `WT` was off by a few percent up to a factor of 2; at the
+  default `τe = 100ms` by 0.1 to 13 % over 100 s. `WT` is now a `Vector{Float64}`, recorded in the precision of the synapses as before.
+- **`HetRec`: a neuron silent for 2^31 steps** (59.7 h at 0.1 ms, 74.6 h at 0.125 ms) became refractory for as long again: its counter `tabs` wrapped around. It stops at 0. Results before that time are unchanged; recorded values of `tabs` are 0 where they were negative.
+- `modelcopy` and `perturbation_test` threw for a model with records stored as snapshots (integer variables, all variables of `Float64` populations).
+- `update_spikes!(stim, stim.param, start_time)` (a stimulus updated with its own list) emptied the list; it shifts it.
+- `sample_spikes` computes its times from the sub-step count instead of a `Float32` sum.
+
+### Limits that are reported
+
+No limit of a counter or of a time is passed silently any more.
+
+- `ArgumentError` before the first step: a duration or a time step that is not a finite number, a duration whose steps do not fit an `Int64` (a duration of `Inf` or 1e30 ms never returned), a run that would exceed the step counter, a time so
+  large that `Float64` does not separate the steps.
+- `ArgumentError` at construction: more than 2^31 - 2 neurons in a spike list, or synapses in one connection. At the first step: a delay of more than 2^31 - 2 steps.
+- One warning: a `Float32` spike list or interval bounds beyond the time where `Float32` separates the steps; the cumulative input `h` of a `Float32` `Identity` at 2^24.
+
+### Changed types and defaults
+
+- `get_time` returns `Float64` for every model precision; `t` and `start_time` in `perturbation!`, and the time given to the `rate` function of `PoissonVariable`, are `Float64`. A user function restricted to `t::Float32` must accept `Float64`.
+- `get_step` returns an `Int` (was a `Float32`). `Time.t` is a `Vector{Float64}` and `Time.tt` a `Vector{Int64}`; `eltype(time.t)` no longer gives the precision of the model, use `float_type(time)`. `T.t[1]` and `T.tt[1]` can still be written: the clock continues from there. `get_interval` returns a `Float64` range with one point per step.
+- `SpikeTimeParameter(...)` stores the spike times in `Float64` (the keyword form keeps the vector given); a `Float32` time is read as its decimal value (`10.3f0` is 10.3 ms). The stimulus always shares the parameter object given by the user, in both precisions. `PoissonInterval` stores its intervals in `Float64`.
+  A `Float64` spike time is compared exactly with the clock: one that lies above the end of a step by less than the `Float32` rounding is now delivered in the next step, the first that ends at or after the spike (2.6.2 delivered it one step early, at any `dt`).
+  A `Float32` time from 2^19 ms (9 min) on is no longer exact enough for steps of 0.1 ms and gives a warning.
+- The delivery of a `SpikeTimeStimulus` reads the times of its list: writing to `stim.next_spike` alone (to postpone or mute) has no effect any more. Set `stim.next_index` to skip or repeat spikes (`-1`
+  mutes the stimulus), before the first run, between two runs or after `reset_time!(model)`; or change the list.
+- `t` in `perturbation!` and in the `rate` function of `PoissonVariable` being `Float64`, a comparison with a `Float32` threshold can change by one step: `0.3f0` is 0.300000012, so `t >= 0.3f0` holds from 0.4 ms at `dt = 0.1` ms. Use `Float64` thresholds.
+- **SNNUtils 1.1.0 and earlier**: `time_in_interval` and `start_interval` take a `Float32` time only and throw a `MethodError` in the `rate` function of a `PoissonVariable`. Use the next release of SNNUtils, or call them with `Float32(t)`.
+- `last_spike` of the short-term plasticity, `last_pre`/`last_post` of the STDP rules, recorded spike times, `start_time`/`end_time` of the records and the times of the perturbation stores (layout version 2) are `Float64`. A recorded spike takes 12 bytes instead of 8.
+- **Spike times are `Float64` everywhere.** `Spiketimes` is now a constant alias of `Vector{Vector{Float64}}` (was `Vector{Vector{Float32}}`), and `spiketimes(p)`, `spiketimes_split`, `merge_spiketimes`, `isi`, `spikes_in_interval(s)`,
+  `interval_standard_spikes`, `sample_spikes`, `sample_inputs`, `infer_spikes`, `infer_spiketimes`, `perturbation_record(p, :fire, ...)` and the `:fire` windows of a perturbation store return `Float64` times, exact for any run length: 8 instead of 4 bytes per spike.
+  At `dt = 0.125` ms below 2097 s they are the same numbers as in 2.6.2.
+  - *What to change*: a user function restricted to `Vector{Vector{Float32}}` should take `Spiketimes` (or `AbstractVector{<:AbstractVector{<:Real}}`), or be called with `spiketimes(Float32, p)`, which rounds (with a warning above 0.05 ms).
+  - Every function on spike trains takes `Float32` and `Float64` trains. Functions that work in place (`shift_spikes!`, `relative_time!`, `interval_standard_spikes!`) keep the type of their argument.
+  - A statistic of a population is the statistic of its `spiketimes(p)`. Statistics are computed in `Float64`: at `dt = 0.125` ms
+    rates, bins, ISI, CV2, Fano factor and correlograms are unchanged, CV changes by less than 4e-7 (relative) and `STTC` by less than 1e-6 (absolute; the relative change can be larger where the coefficient is close to 0). `CV`, `ISI_CV` and `STTC` of two trains return `Float64`. The random numbers drawn by the generators are the same.
+  - New keyword `origin` of `spiketimes`: times relative to a reference. New population methods of `ISI_CV`.
+- Time axes (`interpolated_record`, `record`, `get_measure_interval`, `perturbation_record`) are `Float64`.
+- **File format 3.** Files written by this version are refused by 2.5.0 to 2.6.2 with a readable message; earlier versions do not check and cannot read them. Files of earlier versions load here and continue; the clock starts from the stored time and step counter, which are not corrected.
+
+### Tests
+
+- `test/clock/`: exact time after 10^7 steps, past 2^21 ms and 24 h; periodic operations around 2^24, 2^25 and 2^26 steps; the same simulation started at 0, 600, 2100 and 86 400 s; chunks against one run; files of 2.5.0 and 2.6.1 (`test/data/clock/`);
+  a reset against a run without one (plasticity, records, spike lists); limits of the counters, sums and times.
+- `test/analysis/train_precision_test.jl`: statistics of a population against those of its trains, at 0 and at 24 h; types of the returned times; random numbers of the generators.
+- `test/utils/modelcopy_records_test.jl`: copies of models with every kind of record.
+
 ## 2.6.2 - 2026-12-22
 
 Patch release: performance fix for plastic synapses with `neurons_per_thread > 0`. No change of results: bit-identical for every setting and thread count.
