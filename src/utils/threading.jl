@@ -222,9 +222,10 @@ end
 
 # Synaptic operations per step (spikes x fan-out, plus `ops0` from the caller) below which a synapse runs on the calling
 # thread, where the fork costs more than it saves; same result either way. `0` forces the fork, `typemax(Int)` keeps all serial.
-# The value was chosen on whole networks: there the synapses are not in the cache of one core, so an operation costs more, and the
-# fork pays earlier, than in a loop over `forward!` alone.
-const SYN_MIN_OPS = Ref(1000)
+# The default was chosen on whole networks, where the synapses are not in the cache of one core: with 4 threads it gives the
+# plastic networks their gain and no measured network loses more than about 4 %. The best value depends on the network;
+# `set_optimal_neurons_per_thread!` times candidates and sets it.
+const SYN_MIN_OPS = Ref(3000)
 
 @inline function _spike_ops(spikes, ptr_)
     n = 0
