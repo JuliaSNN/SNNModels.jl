@@ -31,7 +31,9 @@ using SNNModels.Distributions
         s = SpikingSynapse(E, E, :ge; conn = conn, LTPParam = STDPGerstner())
         @test eltype(s.W) == Float32
         @test eltype(s.ρ) == Float32
-        @test all(eltype(getfield(s.LTPVars, f)) == Float32 for f in (:tpre, :tpost, :last_pre, :last_post))
+        @test all(eltype(getfield(s.LTPVars, f)) == Float32 for f in (:tpre, :tpost))
+        # spike times are Float64 as the clock, also in a Float32 model: Float32 rounds them in long runs
+        @test all(eltype(getfield(s.LTPVars, f)) == Float64 for f in (:last_pre, :last_post))
     end
 
     @testset "SpikingSynapse with Float64 matrix and delays" begin

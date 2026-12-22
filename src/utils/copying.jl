@@ -172,7 +172,7 @@ function modelcopy_internal(x::Union{Dict,IdDict}, stackdict::IdDict)
             # Records dict: preserve schema keys, wipe timing and data buffers.
             if k === :start_time || k === :end_time
                 # Empty timing dicts — stale warmup timestamps must not survive into the copy.
-                dest[k] = Dict{Symbol,Float32}()
+                dest[k] = Dict{Symbol,Float64}()
                 continue
             end
             # Perturbation accumulation lives on the original model only — pert_model
@@ -184,9 +184,9 @@ function modelcopy_internal(x::Union{Dict,IdDict}, stackdict::IdDict)
             if k in x[:data]
                 if k === :fire
                     dest[modelcopy_internal(k, stackdict)] = Dict{Symbol,AbstractVector}(
-                        :time        => Vector{Float32}(),
+                        :time        => Vector{Float64}(),
                         :neurons     => Vector{Vector{Int}}(),
-                        :times_buf   => Vector{Float32}(),
+                        :times_buf   => Vector{Float64}(),
                         :neurons_buf => Vector{Int32}(),
                     )
                 else

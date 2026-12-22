@@ -1,5 +1,49 @@
 # SNNModels changelog
 
+## Unreleased
+
+Correctness release: the simulation time and the step counter are exact for any run length. Results at `dt = 0.125` ms below 2097 s (35 min) are bit-identical
+to 2.6.2; other long runs change, see below. There is no option to reproduce the old behaviour.
+
+### Fixed (RESULTS CHANGE)
+
+- **The simulation time was wrong in long runs.** The clock was a `Float32` sum of `dt`, which rounds at every step. It is now computed from the integer step counter, in `Float64`.
+  - *Who is affected*: every run with a `dt` that is not a power of two (0.1, 0.05 ms, ...), and every run longer than 2^21 ms = 2097 s (35 min) at any `dt`, where the clock stopped.
+    With `dt = 0.1` ms the time was off by 0.1 ms after 1 s, 1.4 ms after 10 s, 80 ms after 30 s, 1.3 s after 2 min and 12 s after 10 min of simulation; with `dt = 0.05` ms by 20 ms after 10 s and 69 s after 10 min.
+    `Float64` models (`Time{Float64}`) had the rounding error of `Float64` only.
+  - *What reads the clock*: event-driven short-term plasticity (`MarkramSTPParameter`, `MarkramSTPParameterHet`: the interval between spikes was wrong by 0.4 % at 10 s, 1.6 % at 40 s and 25 % from 524 s of
+    simulation at 0.1 ms, and 0 after the clock stopped), `SpikeTimeStimulus` (spikes delivered at the wrong step, never after the clock stopped), `PoissonInterval` and `PoissonVariable`, `start_time` in `perturbation!`, the
+    recorded spike times and the time axes of all records, and the analysis of long recordings (firing rates, ISI, CV, Fano factor, STTC).
+  - *What does not*: the membrane dynamics, synaptic decay, transmission delays, STDP, iSTDP and vSTDP weights, `MarkramSTPParameterTimestep` and Poisson inputs of fixed rate use `dt` or step counts.
+  - *Since when*: every release up to 2.6.2.
+  - *How to recognise it*: `get_time(model)` differs from the simulated duration (12 s missing after 600 s at 0.1 ms), or does not advance.
+- **Periodic operations at the wrong steps in long runs.** The step counter was read as `Float32`: above 2^24 steps neighbouring steps are rounded together, so an operation due every `n` steps ran several times in a row, or (odd `n`) was missed.
+  - *Who is affected*: runs above 16 777 216 steps (28 min at 0.1 ms, 35 min at 0.125 ms, 14 min at 0.05 ms), in both precisions, with `SynapseNormalization`, `AggregateScaling`, `RandomTurnover`, `ActivityDependentTurnover`, or
+    recorded variables (samples repeated or missing: the number of samples and the time axis did not match).
+  - *Since when*: every release up to 2.6.2 that has these components.
+  - *How to recognise it*: the number of samples of a record differs from the duration times the sampling rate; the summed weights are rescaled at consecutive steps.
+- **`train!` with a `Float64` duration ran one step less than `sim!`** when `dt` is not a power of two (`train!(model, 100.0; dt = 0.1f0)`: 999 steps), and both lost a step for some `Float32` durations (2200 ms at 0.1 ms: 21 999 steps). Both now run `duration / dt` steps, or
+  the last whole step if this is not an integer.
+- **The sampling period of legacy records** (fields stored as snapshots: integer vectors, matrices with indices, `Float64` fields) was computed with `dt = 0.125` ms whatever the time step of the run: at 0.1 ms a 1 kHz record was sampled every 0.8 ms. It follows the `dt` of the run.
+- `update_spikes!(stim, stim.param, start_time)` (a stimulus updated with its own list) emptied the list; it shifts it.
+- `sample_spikes` computes its times from the sub-step count instead of a `Float32` sum.
+
+### Changed types and defaults
+
+- `get_time` returns `Float64` for every model precision; `t` and `start_time` in `perturbation!`, and the time given to the `rate` function of `PoissonVariable`, are `Float64`. A user function restricted to `t::Float32` must accept `Float64`.
+- `get_step` returns an `Int` (was a `Float32`). `Time.t` is a `Vector{Float64}` and `Time.tt` a `Vector{Int64}`; `eltype(time.t)` no longer gives the precision of the model, use `float_type(time)`. `T.t[1]` and `T.tt[1]` can still be written: the clock continues from there. `get_interval` returns a `Float64` range with one point per step.
+- `SpikeTimeParameter(...)` stores the spike times in `Float64` (the keyword form keeps the vector given); a `Float32` time is read as its decimal value (`10.3f0` is 10.3 ms). The stimulus always shares the parameter object given by the user, in both precisions. `PoissonInterval` stores its intervals in `Float64`.
+  A `Float64` spike time is compared exactly with the clock: one that lies above the end of a step by less than the `Float32` rounding is now delivered in the next step.
+- `last_spike` of the short-term plasticity, `last_pre`/`last_post` of the STDP rules, recorded spike times, `start_time`/`end_time` of the records and the times of the perturbation stores (layout version 2) are `Float64`. A recorded spike takes 12 bytes instead of 8.
+- `spiketimes(p)` still returns `Spiketimes` (`Float32`), with a warning when this rounds by more than 0.05 ms. New: `spiketimes(Float64, p; interval)` returns the exact times and the keyword `origin` gives times relative to a reference. The statistics on populations use the exact times, and those on
+  spike trains accept `Float64` trains. New population methods of `ISI_CV`.
+- Time axes (`interpolated_record`, `record`, `get_measure_interval`, `perturbation_record`) are `Float64`.
+- **File format 3.** Files written by this version are refused by 2.5.0 to 2.6.2 with a readable message; earlier versions do not check and cannot read them. Files of earlier versions load here and continue; the clock starts from the stored time and step counter, which are not corrected.
+
+### Tests
+
+- `test/clock/`: exact time after 10^7 steps, past 2^21 ms and 24 h; periodic operations around 2^24, 2^25 and 2^26 steps; the same simulation started at 0, 600, 2100 and 86 400 s; chunks against one run; files of 2.5.0 and 2.6.1 (`test/data/clock/`).
+
 ## 2.6.2 - 2026-12-22
 
 Patch release: performance fix for plastic synapses with `neurons_per_thread > 0`. No change of results: bit-identical for every setting and thread count.

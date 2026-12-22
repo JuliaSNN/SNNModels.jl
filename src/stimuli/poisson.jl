@@ -13,12 +13,12 @@ abstract type PoissonStimulusParameter <: AbstractStimulusParameter end
 Rate parameter of a [`PoissonStimulus`](@ref) whose rate is a function of time.
 
 At every step the rate is `rate(get_time(time), variables)`: `rate` must accept the current
-time (ms) and the `variables` dictionary and return a rate in library units (use `Hz`).
+time (ms, a `Float64`) and the `variables` dictionary and return a rate in library units (use `Hz`).
 `variables` can be changed at runtime with `set_variable!(stim, key, value)`.
 
 # Fields
 - `variables::Dict{Symbol,Any}` (required): arguments passed to `rate`.
-- `rate::Function` (required): `(t, variables) -> rate`.
+- `rate::Function` (required): `(t::Float64, variables) -> rate`.
 - `μ::Float32 = 1.0`: increment of the target variable per input spike (units of the target
   variable, e.g. nS for a conductance).
 - `active::Vector{Bool} = [true]`: the stimulus is applied only if `active[1]`.
@@ -72,16 +72,18 @@ end
 
 
 """
-    PoissonInterval(; rate, intervals = Vector{Vector{Float32}}([]), μ = 1.0f0, active = [true])
+    PoissonInterval(; rate, intervals = Vector{Vector{Float64}}([]), μ = 1.0f0, active = [true])
 
 Rate parameter of a [`PoissonStimulus`](@ref) that is on only inside given time intervals.
 The rate is `rate` when the current time `t` satisfies `int[1] < t < int[end]` for at least
-one interval `int` in `intervals`, and `0` otherwise.
+one interval `int` in `intervals`, and `0` otherwise. A bound that differs from `t` only by its rounding (e.g. a `Float32` bound) counts
+as equal to it.
 
 # Fields
 - `rate::Float32` (required): rate per target neuron while active (use `Hz`).
-- `intervals::Vector{Vector{Float32}} = []`: list of `[start, end]` intervals in ms; can be
-  replaced at runtime with `set_intervals!`.
+- `intervals::Vector{Vector{Float64}} = []`: list of `[start, end]` intervals in ms; can be
+  replaced at runtime with `set_intervals!`. Stored in `Float64` whatever the precision of the model; bounds given in `Float32` are
+  0.125 ms apart above 1048576 ms (17 min), use `Float64` there.
 - `μ::Float32 = 1.0`: increment of the target variable per input spike.
 - `active::Vector{Bool} = [true]`: the stimulus is applied only if `active[1]`.
 
@@ -96,11 +98,17 @@ stim = SNN.Stimulus(param, E, :ge)
 """
 PoissonInterval
 
-@snn_kw mutable struct PoissonInterval{R = Float32,VVFT = Vector{Vector{Float32}}} <: PoissonStimulusParameter
+@snn_kw mutable struct PoissonInterval{R = Float32,VVFT = Vector{Vector{Float64}}} <: PoissonStimulusParameter
     rate::R
-    intervals::VVFT= Vector{Vector{Float32}}([])
+    intervals::VVFT= Vector{Vector{Float64}}([])
     μ::R = 1.0f0
     active::VBT = [true]
+end
+
+# the bounds are times: they keep their type and are shared with the parameter given by the user
+function convert_precision(param::PoissonInterval{R,VVFT}, ::Type{T}) where {R,VVFT,T<:AbstractFloat}
+    R === T && return param
+    return PoissonInterval{T,VVFT}(T(param.rate), param.intervals, T(param.μ), param.active)
 end
 
 
@@ -249,7 +257,7 @@ Stimulus(param::PoissonStimulusParameter, post::T, sym::Symbol, comp; kwargs...)
 
 Rate of a Poisson stimulus at the current time: `param.rate(get_time(time), param.variables)`
 for `PoissonVariable`, `param.rate` for `PoissonFixed`, and for `PoissonInterval` `param.rate`
-inside one of `param.intervals` (strict inequalities) and `0` outside.
+inside one of `param.intervals` (strict inequalities; a bound equal to the time up to its rounding is outside) and `0` outside.
 """
 function get_poisson_rate(param::PoissonVariable, time::Time)
     return param.rate(get_time(time), param.variables)
@@ -260,10 +268,11 @@ function get_poisson_rate(param::PoissonFixed, time::Time)
 end
 
 function get_poisson_rate(param::PoissonInterval, time::Time)
+    t, dt = get_time(time), get_dt(time)
     for int in param.intervals
-        if get_time(time) > int[1] && get_time(time) < int[end]
-            return param.rate
-        end
+        start, stop = int[1], int[end]
+        inside = start < t < stop && !_same_time(start, t, dt) && !_same_time(stop, t, dt)
+        inside && return param.rate
     end
     return 0
 end

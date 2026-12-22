@@ -51,59 +51,6 @@ EmptyParam
     type::Symbol = :empty
 end
 
-"""
-    Time(; t = [0.0f0], tt = Int32[0], dt = 0.125f0)
-    Time{FT}(; t = [zero(FT)], tt = Int32[0], dt = FT(0.125))
-
-Mutable simulation clock shared by all components of a model. `Time()` is a `Time{Float32}`; a model
-whose populations are `Float64` (see [`float_type`](@ref)) gets a `Time{Float64}` from `compose`.
-
-The values are stored in one-element vectors so that the clock can be shared and updated in place
-by `update_time!`. Use `get_time`, `get_step`, `get_dt` and `reset_time!` to read or reset it.
-
-# Fields
-- `t::Vector{FT} = [0.0f0]`: current time (ms), `t[1]`.
-- `tt::Vector{Int32} = Int32[0]`: number of integration steps performed, `tt[1]`.
-- `dt::FT = 0.125f0`: time step (ms) of the last update.
-
-# Example
-```julia
-using SpikingNeuralNetworks
-T = SNN.Time()
-SNN.get_time(T)   # 0.0f0
-```
-"""
-Time
-
-mutable struct Time{FT<:AbstractFloat}
-    t::Vector{FT}
-    tt::Vector{Int32}
-    dt::FT
-end
-
-Time{FT}(; t = [zero(FT)], tt = Int32[0], dt = FT(0.125)) where {FT<:AbstractFloat} =
-    Time{FT}(Vector{FT}(t), Vector{Int32}(tt), FT(dt))
-Time(; kwargs...) = Time{Float32}(; kwargs...)
-
-"""
-    Time(time::Number; dt = 0.125f0)
-    Time{FT}(time::Number; dt = 0.125)
-
-Create a clock set at `time` (ms), with time step `dt` and step counter
-`tt = round(time / dt)` (`Float32` unless `FT` is given).
-
-# Example
-```julia
-using SpikingNeuralNetworks
-T = SNN.Time(100.0)   # t = 100 ms, tt = 800
-```
-"""
-function Time{FT}(time::Number; dt::Real = 0.125) where {FT<:AbstractFloat}
-    tts = round(Int32, FT(time) / FT(dt))
-    return Time{FT}([FT(time)], Int32[tts], FT(dt))
-end
-Time(time::Number; dt::Real = 0.125f0) = Time{Float32}(time; dt)
-
 # Default of a parameter field computed from the Float32 unit constants: Float32 keeps that value `x32` (e.g. `HHParameter`'s
 # `Cm` is 199.99998f0), another precision gets the decimal value `x` (200.0).
 _unit_default(::Type{Float32}, x32, x) = x32

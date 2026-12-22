@@ -182,7 +182,8 @@ State of the Markram STP rules, one entry per presynaptic neuron. Created by
 - `u`: utilisation of each presynaptic neuron.
 - `x`: fraction of available resources of each presynaptic neuron.
 - `_ρ`: efficacy ``u x`` that the last spike of each presynaptic neuron transmitted, copied to the synapse vector `c.ρ`.
-- `last_spike`: time of the previous spike (ms), used by the event-driven rules.
+- `last_spike::Vector{Float64}`: time of the previous spike (ms), used by the event-driven rules. `Float64` for every precision
+  of the state, as the clock; the intervals between spikes are computed in `Float64`.
 
 !!! warning "Stored `u` and `x` are the values at the last spike"
     With the event-driven rules (`MarkramSTPParameterEvent`, `MarkramSTPParameterHet`) `u` and `x` are
@@ -200,7 +201,7 @@ MarkramSTPVariables
     u::VFT = zeros(Npre) # presynaptic state
     x::VFT = ones(Npre)  # presynaptic state
     _ρ::VFT = ones(Npre) # presynaptic state
-    last_spike::VFT = fill(-Inf, Npre)
+    last_spike::TimeVector = fill(-Inf, Npre) # spike times are Float64, as the clock
     active::VBT = [true]
 end
 
@@ -225,7 +226,10 @@ end
 current_value(v::MarkramSTPVariables, param::MarkramSTPParameterTimestep, key::Symbol, t::Real) = getfield(v, key)
 
 _relax_event(y, last_spike, target, τ, t::Real) =
-    target .- (target .- y) .* exp.(-max.(t .- last_spike, zero(eltype(y))) ./ τ)
+    target .- (target .- y) .* exp.(-_time_since.(eltype(y), t, last_spike) ./ τ)
+
+# time from the last spike to `t` (0 if it is later): difference of Float64 times, then rounded to the precision `FT` of the state
+@inline _time_since(::Type{FT}, t::Real, last_spike::Float64) where {FT<:AbstractFloat} = FT(max(t - last_spike, 0.0))
 
 # `ρ[s] = _ρ[j]` for every outgoing synapse of each spiking `j`, partitioned by postsynaptic range like `forward!`
 # (the per-neuron state is updated serially by the callers).
@@ -267,10 +271,9 @@ function update_traces!(
 
     # @inbounds @simd 
     FT = eltype(u)
-    tnow = FT(get_time(T))
-    ΔT = zero(FT)
+    tnow = get_time(T)
     for j in presynaptic_spikes(c) # Iterate over the presynaptic neurons that fired
-        ΔT = tnow > variables.last_spike[j] ? tnow - variables.last_spike[j] : zero(FT)
+        ΔT = _time_since(FT, tnow, variables.last_spike[j])
         variables.last_spike[j] = tnow
         # relax u and x over the interval since the previous spike (exact solution)
         u[j] = U - (U - u[j]) * exp(-ΔT / τF)
@@ -296,10 +299,9 @@ function update_traces!(
 
     # @inbounds @simd 
     FT = eltype(u)
-    tnow = FT(get_time(T))
-    ΔT = zero(FT)
+    tnow = get_time(T)
     for j in presynaptic_spikes(c) # Iterate over the presynaptic neurons that fired
-        ΔT = tnow > variables.last_spike[j] ? tnow - variables.last_spike[j] : zero(FT)
+        ΔT = _time_since(FT, tnow, variables.last_spike[j])
         variables.last_spike[j] = tnow
         # relax u and x over the interval since the previous spike (exact solution)
         u[j] = U[j] - (U[j] - u[j]) * exp(-ΔT / τF[j])

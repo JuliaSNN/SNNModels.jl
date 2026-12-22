@@ -1,83 +1,30 @@
 import Interpolations: scale, interpolate, BSpline, Linear, NoInterp
-"""
-    get_time(T::Time)
-    get_time(model::NamedTuple)
+# ── Times of the records ─────────────────────────────────────────────────────
+# Spike times and the first and last sample times are Float64, as the clock. Records of files written up to format 2 hold them in
+# Float32: they are widened once, when the record is continued (the values are unchanged), and stay readable without that.
 
-Current simulation time in ms (`T.t[1]`, or `model.time.t[1]` for a model built with
-`compose`), in the precision of the clock.
-"""
-get_time(T::Time) = T.t[1]
-
-get_time(model::NamedTuple) = model.time.t[1]
-
-"""
-    get_step(T::Time)
-
-Get the current simulation step counter (integer number of dt steps elapsed).
-
-# Arguments
-- `T::Time`: The Time object.
-
-# Returns
-- `Float32`: The step counter `T.tt[1]`, cast to Float32.
-
-"""
-get_step(T::Time)::Float32 = T.tt[1]
-
-"""
-    get_dt(T::Time)
-
-Get the time step size.
-
-# Arguments
-- `T::Time`: The Time object.
-
-# Returns
-- `Float32`: The time step size.
-
-"""
-get_dt(T::Time) = T.dt
-
-"""
-    get_interval(T::Time)
-
-Time points `dt:dt:get_time(T)` (ms) of the steps simulated so far, in the precision of the clock.
-"""
-get_interval(T::Time{FT}) where {FT} = FT(T.dt):FT(T.dt):get_time(T)
-
-"""
-    update_time!(T::Time, dt)
-    update_time!(T::Time, myT::Time)
-
-Advance the clock by one step: `T.t[1] += dt` and the step counter `T.tt[1] += 1`. Called at
-the beginning of every `sim!`/`train!` step, before the stimuli. The second method copies
-time and step counter from `myT` into `T`.
-"""
-function update_time!(T::Time{FT}, dt::AbstractFloat) where {FT}
-    T.t[1] += FT(dt)
-    T.tt[1] += 1
+# Spike-time vector `rec[key]` (`:times_buf`, or `:time` of the legacy layout) as Float64. The last `unwritten` slots of a saved buffer
+# are uninitialised memory and are not converted.
+@inline function _fire_times!(rec, key::Symbol, unwritten::Int = 0)
+    times = rec[key]
+    times isa Vector{Float64} && return times
+    return _widen_fire_times!(rec, key, unwritten)
 end
 
-function update_time!(T::Time{FT}, myT::Time) where {FT}
-    T.t[1] = FT(myT.t[1])
-    T.tt[1] = myT.tt[1]
+@noinline function _widen_fire_times!(rec, key::Symbol, unwritten::Int)
+    times = rec[key]
+    out = Vector{Float64}(undef, length(times))
+    written = clamp(length(times) - unwritten, 0, length(times))
+    copyto!(out, 1, times, 1, written)
+    rec[key] = out
+    return out
 end
 
-"""
-    reset_time!(T::Time)
-    reset_time!(model::NamedTuple)
-
-Set the time to `0` and the step counter to `0` (for a model, its `model.time`). Recordings
-are not cleared; use `clear_records!` for that.
-"""
-function reset_time!(T::Time{FT}) where {FT}
-    T.t[1] = zero(FT)
-    T.tt[1] = 0
-end
-
-function reset_time!(model::NamedTuple)
-    model.time.t[1] = zero(eltype(model.time.t))
-    model.time.tt[1] = 0
+# `records[:start_time]` or `records[:end_time]` with Float64 values
+@inline function _sample_times!(records, key::Symbol)
+    times = records[key]
+    times isa Dict{Symbol,Float64} && return times
+    return (records[key] = Dict{Symbol,Float64}(times))::Dict{Symbol,Float64}
 end
 
 """
@@ -98,8 +45,7 @@ function record_fire!(
     # @unpack records = obj
     sum(fire) == 0 && return
     ind::Vector{Int} = haskey(indices, :fire) ? indices[:fire] : collect(eachindex(fire))
-    t::Float32 = get_time(T)
-    push!(record[:time], t)
+    push!(_fire_times!(record, :time), get_time(T))
     push!(record[:neurons], ind[findall(fire[ind])])
 end
 
@@ -164,8 +110,8 @@ end
 end
 
 @inline function record_step(T, sr)
-    period = max(1, round(Int, 1.0f0 / sr / get_dt(T)))
-    (get_step(T) % period) == 0
+    period = max(1, round(Int, 1.0f0 / sr / get_dt(T)))   # `dt` of the last step of the clock
+    return get_step(T) % period == 0
 end
 
 # ── Dense write path (manifesto §4) ─────────────────────────────────────────
@@ -277,7 +223,7 @@ _owner_name(obj) = hasproperty(obj, :name) ? "$(getproperty(obj, :name)) ($(name
 """
     record_fire_dense!(obj, fire, records, meta, T, indices)
 
-Append the spikes of this step of `obj` (time `Float32(get_time(T))`, neuron id) to the COO buffers
+Append the spikes of this step of `obj` (time `get_time(T)`, neuron id) to the COO buffers
 `records[:fire][:times_buf]`, `[:neurons_buf]`, in ascending neuron order (from `_fire_step_list`). With
 `indices[:fire]` only the listed neurons are recorded; an unsorted or repeated index list is visited in its own order.
 """
@@ -291,7 +237,7 @@ function record_fire_dense!(
 )
     rec = records[:fire]::Dict{Symbol,AbstractVector}
     alloc = meta[:allocated]::Dict{Symbol,Int}
-    t = Float32(get_time(T))
+    t = get_time(T)
     src = _recording_spike_index(obj)
     if haskey(indices, :fire)
         ind = indices[:fire]
@@ -306,7 +252,7 @@ function record_fire_dense!(
 end
 
 # every neuron of the (ascending) list
-function _write_fire_list!(rec, meta, alloc::Dict{Symbol,Int}, L::AbstractVector{Int32}, t::Float32)
+function _write_fire_list!(rec, meta, alloc::Dict{Symbol,Int}, L::AbstractVector{Int32}, t::Float64)
     k = length(L)
     k == 0 && return nothing
     times_buf, neurons_buf, wp = _fire_slots!(rec, meta, alloc, k)
@@ -319,7 +265,7 @@ function _write_fire_list!(rec, meta, alloc::Dict{Symbol,Int}, L::AbstractVector
 end
 
 # the neurons of the (ascending) list that are in the subset
-function _write_fire_masked!(rec, meta, alloc::Dict{Symbol,Int}, L::AbstractVector{Int32}, mask::Vector{Bool}, t::Float32)
+function _write_fire_masked!(rec, meta, alloc::Dict{Symbol,Int}, L::AbstractVector{Int32}, mask::Vector{Bool}, t::Float64)
     m = 0
     @inbounds for q in eachindex(L)
         m += mask[L[q]]
@@ -340,7 +286,7 @@ function _write_fire_masked!(rec, meta, alloc::Dict{Symbol,Int}, L::AbstractVect
 end
 
 # the subset in its own order (unsorted, repeated, or short subsets of a population without a fed list)
-function _write_fire_ordered!(rec, meta, alloc::Dict{Symbol,Int}, fire::AbstractVector{Bool}, ind::Vector{Int}, t::Float32)
+function _write_fire_ordered!(rec, meta, alloc::Dict{Symbol,Int}, fire::AbstractVector{Bool}, ind::Vector{Int}, t::Float64)
     m = 0
     for i in ind
         m += fire[i]
@@ -362,7 +308,7 @@ end
 # Buffers with room for `need` more spikes, and the index of the last written slot.
 @inline function _fire_slots!(rec, meta, alloc::Dict{Symbol,Int}, need::Int)
     _ensure_fire_capacity!(rec, meta, need)
-    times_buf = rec[:times_buf]::Vector{Float32}
+    times_buf = rec[:times_buf]::Vector{Float64}
     neurons_buf = rec[:neurons_buf]::Vector{Int32}
     return times_buf, neurons_buf, length(times_buf) - alloc[:fire]
 end
@@ -389,19 +335,21 @@ function _ensure_fire_capacity!(rec, meta, need::Int)
     # buffers of a record saved with 2.0.2 (Int64 ids): narrow once, values unchanged
     rec[:neurons_buf] isa Vector{Int32} ||
         (rec[:neurons_buf] = _narrow_fire_ids(rec[:neurons_buf], length(rec[:times_buf]) - get(alloc, :fire, 0)))
+    # buffers of a record saved with a Float32 clock: widen once
+    rec[:times_buf] isa Vector{Float64} || _widen_fire_times!(rec, :times_buf, get(alloc, :fire, 0))
     remaining = get(alloc, :fire, 0)
-    remaining >= need && remaining <= length(rec[:times_buf]::Vector{Float32}) && return nothing
+    remaining >= need && remaining <= length(rec[:times_buf]::Vector{Float64}) && return nothing
     _grow_fire!(rec, meta, alloc, remaining, need)
     return nothing
 end
 
 @noinline function _grow_fire!(rec, meta, alloc::Dict{Symbol,Int}, remaining::Int, need::Int)
-    times_buf = rec[:times_buf]::Vector{Float32}
+    times_buf = rec[:times_buf]::Vector{Float64}
     neurons_buf = rec[:neurons_buf]::Vector{Int32}
     cap = length(times_buf)
     written = clamp(cap - remaining, 0, cap)   # a countdown larger than the buffer (copied model): nothing written
     new_cap = max(2 * cap, written + need, 1)
-    new_times = Vector{Float32}(undef, new_cap)
+    new_times = Vector{Float64}(undef, new_cap)
     new_neurons = Vector{Int32}(undef, new_cap)
     copyto!(new_times, 1, times_buf, 1, written)
     copyto!(new_neurons, 1, neurons_buf, 1, written)
@@ -429,52 +377,55 @@ end
     end
 end
 
+# Time step and duration of a run, for the sizes of the record buffers. `dt64`: decimal value of `dt`, from which the steps are counted.
+const _RunSpan = @NamedTuple{dt::Float32, dt64::Float64, duration::Float64}
+_run_span(dt::Real, duration::Real) = _RunSpan((Float32(dt), first(_time_grid(dt)), Float64(duration)))
+
 """
-    _allocate_records!(P, C, S, dt::Float32, duration::Float32)
+    _allocate_records!(P, C, S, dt, duration)
 
 Pre-allocate dense recording buffers and the flat `:fire` COO event list for every
-monitored component. Idempotent across chunked `sim!` calls: a key already allocated
+monitored component, for a run of `duration` ms with step `dt`. Idempotent across chunked `sim!` calls: a key already allocated
 at the same `dt` is skipped; on `dt` mismatch the buffer is reallocated.
 """
-function _allocate_records!(P, C, S, dt::Float32, duration::Float32)
-    # one holder for (dt, duration): the per-component dynamic call does not box two Float32s
-    ctx = Ref((dt, duration))
-    _allocate_each!(P, ctx)
-    _allocate_each!(C, ctx)
-    _allocate_each!(S, ctx)
+function _allocate_records!(P, C, S, dt::Real, duration::Real)
+    # one holder for the numbers: the per-component dynamic call does not box them
+    span = Ref(_run_span(dt, duration))
+    _allocate_each!(P, span)
+    _allocate_each!(C, span)
+    _allocate_each!(S, span)
     return nothing
 end
 
-function _allocate_each!(objs, ctx::Base.RefValue{Tuple{Float32,Float32}})
+function _allocate_each!(objs, span::Base.RefValue{_RunSpan})
     for obj in objs
         (obj isa AbstractPopulation || obj isa AbstractConnection || obj isa AbstractStimulus) || continue
         isempty(getfield(obj, :records)) && continue   # unmonitored: nothing to allocate
-        _allocate_component!(obj, ctx)
+        _allocate_component!(obj, span)
     end
     return nothing
 end
 
-_allocate_component!(obj, dt::Real, duration::Real) =
-    _allocate_component!(obj, Ref((Float32(dt), Float32(duration))))
+_allocate_component!(obj, dt::Real, duration::Real) = _allocate_component!(obj, Ref(_run_span(dt, duration)))
 
-function _allocate_component!(obj, ctx::Base.RefValue{Tuple{Float32,Float32}})
+function _allocate_component!(obj, span::Base.RefValue{_RunSpan})
     records = obj.records
     haskey(records, :data) || return
     haskey(records, :meta) || return
     meta = records[:meta]
     haskey(meta, :mode) || return
-    # function barrier on the usual dictionary types: static calls, `obj` and the Float32s are not boxed
+    # function barrier on the usual dictionary types: static calls, `obj` and the numbers are not boxed
     if records isa Dict{Any,Any} && meta isa Dict{Symbol,Any}
-        return _allocate_keys!(obj, records, meta, ctx)
+        return _allocate_keys!(obj, records, meta, span)
     end
-    return _allocate_keys!(obj, records, meta, ctx)
+    return _allocate_keys!(obj, records, meta, span)
 end
 
 _buffer_matches(buf::AbstractArray{<:Any,N}, snap_size::Tuple) where {N} = N == length(snap_size) + 1
 _buffer_matches(buf, snap_size) = false
 
-function _allocate_keys!(obj, records, meta, ctx::Base.RefValue{Tuple{Float32,Float32}})
-    dt, duration = ctx[]
+function _allocate_keys!(obj, records, meta, span::Base.RefValue{_RunSpan})
+    (; dt, dt64, duration) = span[]
     mode = meta[:mode]::Dict{Symbol,Symbol}
     alloc = meta[:allocated]::Dict{Symbol,Int}
     monitor_time = meta[:monitor_time]::Dict{Symbol,Float32}
@@ -502,16 +453,14 @@ function _allocate_keys!(obj, records, meta, ctx::Base.RefValue{Tuple{Float32,Fl
         # T.tt = 0) only applies to the very first chunk on a fresh buffer.
         hint_ms = if haskey(monitor_time, key)
             monitor_time[key]
-        elseif duration >= 1000f0
-            duration
         else
-            1000f0
+            max(duration, 1000.0)
         end
         zero_sample = (!allocated_buffer || dt_changed) ? 1 : 0
-        chunk_capacity = floor(Int, floor(Int, hint_ms / dt) / period) + zero_sample
+        chunk_capacity = _step_count(hint_ms, dt64) ÷ period + zero_sample
         # With a declared monitor_time the whole phase is allocated once; a later chunk only needs room for its own
         # duration (otherwise every chunk would find less than the full phase left and extend).
-        call_capacity = haskey(monitor_time, key) ? floor(Int, floor(Int, duration / dt) / period) : chunk_capacity
+        call_capacity = haskey(monitor_time, key) ? _step_count(duration, dt64) ÷ period : chunk_capacity
 
         if !allocated_buffer || dt_changed
             # First allocation (or dt mismatch → fresh buffer).
@@ -551,10 +500,10 @@ function _extend_dense!(records, meta, key::Symbol, extra::Int)
 end
 
 # Spike slots expected in `ms` milliseconds: rate (Hz) * N * ms, plus a 10 % margin when `margin`.
-_fire_capacity(rate::Float32, N::Int, ms::Float32, margin::Bool) =
+_fire_capacity(rate::Float32, N::Int, ms::Real, margin::Bool) =
     max(1, ceil(Int, Float64(rate) * max(N, 1) * (Float64(ms) / 1000) * (margin ? 1.1 : 1.0)))
 
-function _allocate_fire!(obj, meta, N::Int, duration::Float32)
+function _allocate_fire!(obj, meta, N::Int, duration::Real)
     N <= typemax(Int32) || throw(ArgumentError("cannot record :fire of $(obj.name): N = $N exceeds typemax(Int32); neuron ids are stored as Int32"))
     fire = obj.records[:fire]::Dict{Symbol,AbstractVector}
     alloc = meta[:allocated]::Dict{Symbol,Int}
@@ -569,12 +518,14 @@ function _allocate_fire!(obj, meta, N::Int, duration::Float32)
         fire[:neurons_buf] = _narrow_fire_ids(fire[:neurons_buf],
             haskey(fire, :times_buf) ? length(fire[:times_buf]) - get(alloc, :fire, 0) : 0)
     end
+    # records saved with a Float32 clock hold Float32 times: widen them (values are unchanged)
+    haskey(fire, :times_buf) && _fire_times!(fire, :times_buf, get(alloc, :fire, 0))
     # the subset mask is rebuilt at the first step of every sim!/train! (covers in-place edits of the indices)
     delete!(meta, :fire_mask_src)
     allocated_buffer = haskey(fire, :times_buf) && !isempty(fire[:times_buf])
     if !allocated_buffer
         # First allocation.
-        fire[:times_buf] = Vector{Float32}(undef, first_cap)
+        fire[:times_buf] = Vector{Float64}(undef, first_cap)
         fire[:neurons_buf] = Vector{Int32}(undef, first_cap)
         alloc[:fire] = first_cap
     else
@@ -591,7 +542,7 @@ function _extend_fire!(fire, meta, extra::Int)
     write_ptr = old_cap - get(meta[:allocated], :fire, 0)
     # Geometric growth: chunked runs reallocate O(log n) times instead of once per chunk.
     new_cap = max(old_cap + extra, 2 * old_cap)
-    new_times = Vector{Float32}(undef, new_cap)
+    new_times = Vector{Float64}(undef, new_cap)
     new_neurons = Vector{Int32}(undef, new_cap)
     write_ptr > 0 && copyto!(new_times, 1, fire[:times_buf], 1, write_ptr)
     write_ptr > 0 && copyto!(new_neurons, 1, fire[:neurons_buf], 1, write_ptr)
@@ -632,8 +583,8 @@ end
 function _record_keys!(obj, records, meta, T::Time)
     time = get_time(T)
     mode = meta[:mode]::Dict{Symbol,Symbol}
-    start_time = records[:start_time]
-    end_time = records[:end_time]
+    start_time = _sample_times!(records, :start_time)
+    end_time = _sample_times!(records, :end_time)
     for key in records[:data]::Vector{Symbol}
         # start/end time = times of the first and last sample actually taken (every step for
         # :fire, every `period` steps of the global step counter otherwise)
@@ -645,14 +596,8 @@ function _record_keys!(obj, records, meta, T::Time)
             record_step(T, records[:sr][key])
         end
         if sampled
-            # same code twice: the `isa` branch is the typed one (no boxed `time`), the other covers old files
-            if start_time isa Dict{Symbol,Float32} && end_time isa Dict{Symbol,Float32}
-                isnan(get(start_time, key, NaN32)) && (start_time[key] = time)
-                end_time[key] = time
-            else
-                isnan(get(start_time, key, NaN32)) && (start_time[key] = time)
-                end_time[key] = time
-            end
+            isnan(get(start_time, key, NaN)) && (start_time[key] = time)
+            end_time[key] = time
         end
         if key === :fire
             if get(mode, :fire, :legacy) === :dense
@@ -688,8 +633,8 @@ function _init_records!(records::Dict)
     haskey(records, :indices)    || (records[:indices]    = Dict{Symbol,Vector{Int}}())
     haskey(records, :sr)         || (records[:sr]         = Dict{Symbol,Float32}())
     haskey(records, :variables)  || (records[:variables]  = Vector{Symbol}())
-    haskey(records, :start_time) || (records[:start_time] = Dict{Symbol,Float32}())
-    haskey(records, :end_time)   || (records[:end_time]   = Dict{Symbol,Float32}())
+    haskey(records, :start_time) || (records[:start_time] = Dict{Symbol,Float64}())
+    haskey(records, :end_time)   || (records[:end_time]   = Dict{Symbol,Float64}())
     haskey(records, :data)       || (records[:data]       = Symbol[])
     haskey(records, :meta)       || (records[:meta]       = Dict{Symbol,Any}(
         :var_map => Dict{Symbol,Tuple{Symbol,Symbol}}(),
@@ -765,7 +710,7 @@ function _update_monitor_settings!(obj, key::Symbol, sr, monitor_time, monitor_r
         end
     end
     isempty(changes) && return false
-    note = isnan(get(obj.records[:start_time], key, NaN32)) ? "" :
+    note = isnan(get(obj.records[:start_time], key, NaN)) ? "" :
         " (samples were already recorded: clear the records to avoid a record with mixed settings)"
     @info "Monitor settings of :$key in $(obj.name) updated: $(join(changes, ", "))$note"
     return true
@@ -787,7 +732,7 @@ here.
   sampling rate is then `200Hz` instead of `1000Hz`.
 - `keys`: field names of `obj` (e.g. `:v`, `:w`, `:W`, `:ρ`, `:fire`). A tuple
   `(sym, indices)` records only the listed elements of a vector field.
-- `sr = 1000Hz`: sampling rate. The sampling period is `max(1, round(1 / (sr * dt)))` steps,
+- `sr = 1000Hz`: sampling rate. The sampling period is `max(1, round(1 / (sr * dt)))` steps (`dt` of the run),
   so `sr` larger than `1/dt` records every step. Ignored for `:fire`.
 - `variables = :none`: name of a nested field holding the variables, e.g. `:STPVars` or
   `:LTPVars` of a `SpikingSynapse`, or `:synvars`. The key `sym` is then read from
@@ -807,7 +752,7 @@ here.
 - `verbose = false`: warn about keys already monitored or not found.
 
 # Storage
-- `:fire` is stored as a list of `(time, neuron)` events; read it with `spiketimes(obj)`,
+- `:fire` is stored as a list of `(time, neuron)` events (`Float64` ms and `Int32`, 12 bytes per spike); read it with `spiketimes(obj)`,
   `firing_rate`, or `record(obj, :fire; interval)`.
 - `Float32` scalars, `Vector{Float32}` (also with indices), and `Matrix{Float32}` /
   `Array{Float32,3}` without indices are stored in a dense array with time as the last
@@ -865,12 +810,12 @@ function monitor!(
             end
             # COO fire event list: flat parallel arrays, pre-allocated in _allocate_records!.
             obj.records[:fire] = Dict{Symbol,AbstractVector}(
-                :time => Vector{Float32}(),
+                :time => Vector{Float64}(),
                 :neurons => Vector{Vector{Int}}(),
-                :times_buf => Vector{Float32}(),
+                :times_buf => Vector{Float64}(),
                 :neurons_buf => Vector{Int32}(),
             )
-            obj.records[:start_time][:fire] = NaN32
+            obj.records[:start_time][:fire] = NaN
             !isempty(ind) && (obj.records[:indices][:fire] = collect(Int, ind))
             meta[:mode][:fire] = :dense
             meta[:allocated][:fire] = 0
@@ -930,7 +875,7 @@ function monitor!(
         !isempty(ind) && (obj.records[:indices][key] = ind)
         obj.records[:sr][key] = sr
         push!(obj.records[:data], key)
-        obj.records[:start_time][key] = NaN32
+        obj.records[:start_time][key] = NaN
         if variables != :none
             meta[:var_map][key] = (variables, sym)
         end
@@ -977,7 +922,7 @@ monitor!(objs, keys, variables::Symbol; kwargs...) =
     interpolated_record(p, sym, τ = 20ms)
 
 Return `(y, r)`: the recording `sym` of `p` as an `Interpolations` object `y` with time
-as the last axis, and the range `r` of time points (ms) assigned to the samples.
+as the last axis, and the range `r` of time points (ms, `Float64`) assigned to the samples.
 It is evaluated with call syntax, `y(i, t)` (indices or ranges), at any `t` within `r` (linear
 interpolation; singleton dimensions are not interpolated). Indexing with square brackets and
 a non-integer time does not work.
@@ -1013,12 +958,12 @@ end
     get_measure_interval(p, sym::Symbol, steps::Int)
     get_measure_interval(p, sym::Symbol, step::AbstractFloat)
 
-Time range from `p.records[:start_time][sym]` to `p.records[:end_time][sym]`, with `steps`
+Time range (ms, `Float64`) from `p.records[:start_time][sym]` to `p.records[:end_time][sym]`, with `steps`
 points or with step `step` (ms).
 """
 function get_measure_interval(p::AbstractComponent, sym::Symbol, steps::Int)
-    _start = p.records[:start_time][sym]
-    _end = p.records[:end_time][sym]
+    _start = Float64(p.records[:start_time][sym])
+    _end = Float64(p.records[:end_time][sym])
     return range(_start, _end, steps)
 end
 
@@ -1027,9 +972,9 @@ function get_measure_interval(
     sym::Symbol,
     step::R,
 ) where {R<:Union{Float32,Float64}}
-    _start = p.records[:start_time][sym]
-    _end = p.records[:end_time][sym]
-    return range(_start, _end, step = step)
+    _start = Float64(p.records[:start_time][sym])
+    _end = Float64(p.records[:end_time][sym])
+    return range(_start, _end, step = _ms64(step))
 end
 
 
@@ -1053,7 +998,7 @@ function add_endtime!(model::NamedTuple)
                v isa AbstractConnection
                 # @info "Adding end time for $(v.name)"
                 !haskey(v.records, :end_time) &&
-                    (v.records[:end_time] = Dict{Symbol,Float32}())
+                    (v.records[:end_time] = Dict{Symbol,Float64}())
                 for key in get(v.records, :data, Symbol[])
                     if !haskey(v.records[:end_time], key)
                         v.records[:end_time][key] = get_time(time)
@@ -1081,7 +1026,7 @@ function add_starttime!(model::NamedTuple)
                v isa AbstractConnection
                 # @info "Adding start time for $(v.name)"
                 !haskey(v.records, :start_time) &&
-                    (v.records[:start_time] = Dict{Symbol,Float32}())
+                    (v.records[:start_time] = Dict{Symbol,Float64}())
                 for key in get(v.records, :data, Symbol[])
                     if !haskey(v.records[:start_time], key)
                         v.records[:start_time][key] = 0
@@ -1118,7 +1063,7 @@ Read a recording of a population, connection or stimulus `p`.
   `interval` (an `AbstractRange`, ms) is required.
 - `sym == :spiketimes` or `:spikes`: returns `spiketimes(p)` (ignores `range`).
 - any other `sym`: with `interpolate = true` (default) an interpolation object over time,
-  as returned by [`interpolated_record`](@ref), resampled on `interval` if given; with
+  as returned by [`interpolated_record`](@ref), resampled on `interval` if given (`Float64` time points); with
   `interpolate = false` the raw samples `getvariable(p, sym)` (and `r = interval`).
 - `variables`: name of the variable group used in `monitor!` (e.g. `:STPVars`); the key read is
   `Symbol(variables, "_", sym)`. Equivalent to passing `:STPVars_u` directly.
@@ -1168,6 +1113,7 @@ function record(
         else
             v, r = interpolated_record(p, sym)
             if !isnothing(interval)
+                interval = _recorded_interval(interval, r)
                 @assert interval[1] .>= r[1] "Interval start $(interval[1]) is out of bounds $(r[1])"
                 @assert interval[end] .<= r[end] "Interval end $(interval[end]) is out of bounds $(r[end])"
                 v_dt = v(axes(v, 1), interval)
@@ -1186,6 +1132,15 @@ function record(
     else
         return v
     end
+end
+
+# Time points `interval` given by the user, in Float64; an end that differs from the recorded end only by rounding is moved onto it.
+function _recorded_interval(interval, r)
+    axis = _ms64_axis(interval)
+    (axis isa AbstractRange && !isempty(axis)) || return axis
+    onto(x, limit) = abs(x - limit) <= 1e-6 ? oftype(float(x), limit) : float(x)
+    lo, hi = onto(first(axis), first(r)), onto(last(axis), last(r))
+    return (lo, hi) == (first(axis), last(axis)) ? axis : range(lo, hi; length = length(axis))
 end
 
 # Keys of `p.records` that hold a monitored variable (not the bookkeeping entries).
@@ -1342,7 +1297,7 @@ function _clear(z)
         # contract length(records[key]) == 0 after clear.
         if get(mode, key, :legacy) === :dense
             if key === :fire && isa(val, Dict)
-                haskey(val, :times_buf) && (val[:times_buf] = Vector{Float32}())
+                haskey(val, :times_buf) && (val[:times_buf] = Vector{Float64}())
                 haskey(val, :neurons_buf) && (val[:neurons_buf] = Vector{Int32}())
                 haskey(val, :time) && empty!(val[:time])
                 haskey(val, :neurons) && empty!(val[:neurons])
@@ -1377,7 +1332,7 @@ function clear_records!(obj, sym::Symbol)
         key == sym || continue
         if get(mode, key, :legacy) === :dense
             if key === :fire && isa(val, Dict)
-                haskey(val, :times_buf) && (val[:times_buf] = Vector{Float32}())
+                haskey(val, :times_buf) && (val[:times_buf] = Vector{Float64}())
                 haskey(val, :neurons_buf) && (val[:neurons_buf] = Vector{Int32}())
                 haskey(val, :time) && empty!(val[:time])
                 haskey(val, :neurons) && empty!(val[:neurons])
@@ -1430,13 +1385,7 @@ function clear_monitor!(objs::NamedTuple)
 end
 
 
-export Time,
-    get_time,
-    get_step,
-    get_dt,
-    get_interval,
-    update_time!,
-    record_fire!,
+export record_fire!,
     record_sym!,
     record!,
     monitor!,
@@ -1445,7 +1394,6 @@ export Time,
     clear_records!,
     clear_monitor!,
     record,
-    reset_time!,
     interpolated_record,
     get_measure_interval,
     add_endtime!,

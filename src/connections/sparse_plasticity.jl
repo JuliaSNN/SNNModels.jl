@@ -325,8 +325,9 @@ end
 _group_rule(c::AbstractSparseSynapse, group::Symbol) =
     group === :LTPVars ? c.LTPParam : group === :STPVars ? c.STPParam : nothing
 _group_rule(obj, group::Symbol) = nothing
+# reading time (ms, Float64) of `plasticity_value`
 _time_ms(obj, T::Time) = get_time(T)
-_time_ms(obj, t::Real) = convert(float_type(obj), t)
+_time_ms(obj, t::Real) = _ms64(t)
 
 ## STP
 include("sparse_plasticity/STP.jl")

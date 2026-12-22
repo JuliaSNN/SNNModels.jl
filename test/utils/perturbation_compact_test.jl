@@ -199,7 +199,7 @@ const _IVS = (0ms:1ms:600ms, -10ms:0.5ms:900ms, 150ms:1ms:260ms, 0ms:2ms:50ms)
         @test length(E.records[:perturbation][:v]["a"]) == 4
         @test length(L.records[:perturbation][:v]["a"]) == 4
         s = E.records[:perturbation][:v]["a"]
-        @test s.version == 1
+        @test s.version == 2                     # Float64 times (1: Float32)
         @test s.ids == 1:4
         @test length(s.data) == E.N * (length(s.data) ÷ E.N)
         @test size(only(perturbation_windows(E, :v, "t1")).data, 2) == 1   # a T = 1 window
@@ -226,7 +226,8 @@ const _IVS = (0ms:1ms:600ms, -10ms:0.5ms:900ms, 150ms:1ms:260ms, 0ms:2ms:50ms)
         ivt = 0ms:1ms:600ms
         e_old = try _old_record(L, :v, "t1", ivt); nothing catch e; e end
         e_new = try perturbation_record(E, :v, "t1", ivt); nothing catch e; e end
-        @test e_old isa ArgumentError && e_new isa ArgumentError && e_old.msg == e_new.msg
+        # the message quotes the time axis, now Float64: compared without the Float32 suffix of the numbers
+        @test e_old isa ArgumentError && e_new isa ArgumentError && replace(e_old.msg, "f0" => "") == e_new.msg
         @test perturbation_windows(E, :v, "t1")[1].data == _legwins(L, :v, "t1")[1].data
         @test _same_rec(_old_record(L, :v, "t1", 0ms:1ms:50ms), perturbation_record(E, :v, "t1", 0ms:1ms:50ms))
         # unknown condition: baseline only
@@ -250,7 +251,7 @@ const _IVS = (0ms:1ms:600ms, -10ms:0.5ms:900ms, 150ms:1ms:260ms, 0ms:2ms:50ms)
             wo = _legwins(L, var, cond)
             @test length(wn) == length(wo)
             for (a, b) in zip(wn, wo)
-                @test a.tstart === b.tstart && a.tend === b.tend
+                @test a.tstart == b.tstart && a.tend == b.tend        # Float64 in the store, Float32 in the legacy windows
                 if var === :fire
                     @test a.data.neuron == b.data.neuron
                     @test a.data.times == b.data.times
@@ -338,7 +339,7 @@ const _IVS = (0ms:1ms:600ms, -10ms:0.5ms:900ms, 150ms:1ms:260ms, 0ms:2ms:50ms)
                     end
                 end
                 for (w, wl) in zip(perturbation_windows(a.pop.E, :v, "a"), _legwins(b.pop.E, :v, "a"))
-                    @test w.tstart === wl.tstart && w.tend === wl.tend && w.data == wl.data
+                    @test w.tstart == wl.tstart && w.tend == wl.tend && w.data == wl.data
                 end
             end
             # the other conditions are untouched
@@ -598,16 +599,16 @@ const _IVS = (0ms:1ms:600ms, -10ms:0.5ms:900ms, 150ms:1ms:260ms, 0ms:2ms:50ms)
     end
 
     @testset "layout version" begin
-        bad = PerturbationStore(2, 3, Float32[], [1], Float32[], Float32[], Int[], 1)
+        bad = PerturbationStore(3, 3, Float32[], [1], Float32[], Float32[], Int[], 1)
         @test_throws ArgumentError SNNModels._push_window!(bad, rand(Float32, 3, 2), 1f0, 2f0)
         err = try SNNModels._push_window!(bad, rand(Float32, 3, 2), 1f0, 2f0); nothing catch e; e end
-        @test occursin("version 2", err.msg) && occursin("upgrade SNNModels", err.msg)
+        @test occursin("version 3", err.msg) && occursin("upgrade SNNModels", err.msg)
         mm = deepcopy(m)
         mm.pop.E.records[:perturbation][:v]["a"] = bad
         @test_throws ArgumentError perturbation_windows(mm.pop.E, :v, "a")
         @test_throws ArgumentError perturbation_record(mm.pop.E, :v, "a", 0ms:1ms:100ms)
         @test_throws ArgumentError clear_perturbation_records!(mm, "a"; variable = :v, n = 1)
-        badf = PerturbationSpikeStore(2, 2, Float32[], Int32[], [1], Float32[], Float32[], Int[], 1)
+        badf = PerturbationSpikeStore(3, 2, Float32[], Int32[], [1], Float32[], Float32[], Int[], 1)
         mm.pop.E.records[:perturbation][:fire]["a"] = badf
         @test_throws ArgumentError perturbation_record(mm.pop.E, :fire, "a", 0ms:1ms:100ms)
     end

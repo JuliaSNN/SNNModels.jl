@@ -1,16 +1,17 @@
 """
     SpikeTimeStimulusParameter(; spiketimes = [], neurons = [])
-    SpikeTimeStimulusParameter(spiketimes::Vector{Float32}, neurons::Vector{Int})
+    SpikeTimeStimulusParameter(spiketimes::Vector{Float64}, neurons::Vector{Int})
 
 List of input spikes for a [`SpikeTimeStimulus`](@ref): spike `k` is emitted by input
 neuron `neurons[k]` at time `spiketimes[k]` (ms).
 
 `SpikeTimeStimulus` walks through the list in order, so `spiketimes` must be sorted in
 increasing order. The direct constructors do not sort; prefer [`SpikeTimeParameter`](@ref),
-which sorts the spikes by time and converts the times to `Float32`.
+which sorts the spikes by time and converts the times to `Float64`. A `Vector{Float32}` is accepted, but above 1048576 ms (17 min)
+neighbouring `Float32` times are 0.125 ms apart.
 
 # Fields
-- `spiketimes::VFT = []`: spike times (ms), sorted (`VFT = Vector{Float32}` by default).
+- `spiketimes::VFT = []`: spike times (ms), sorted (`VFT = Vector{Float64}` by default). Independent of the precision of the model.
 - `neurons::Vector{Int} = []`: index of the input neuron of each spike (same length).
 
 # Related functions
@@ -21,7 +22,7 @@ which sorts the spikes by time and converts the times to `Float32`.
 """
 SpikeTimeStimulusParameter
 
-@snn_kw struct SpikeTimeStimulusParameter{VFT = Vector{Float32},VIT = Vector{Int}} <:
+@snn_kw struct SpikeTimeStimulusParameter{VFT = Vector{Float64},VIT = Vector{Int}} <:
                AbstractStimulusParameter
     spiketimes::VFT=[]
     neurons::VIT=[]
@@ -29,54 +30,51 @@ end
 
 """
     SpikeTimeParameter(spiketimes::Vector, neurons::Vector{Int})
-    SpikeTimeParameter(; neurons = Int[], spiketimes = Float32[])
-    SpikeTimeParameter(st::Spiketimes)
-    SpikeTimeParameter(st::Vector{Vector{Float64}})
+    SpikeTimeParameter(; neurons = Int[], spiketimes = Float64[])
+    SpikeTimeParameter(st::Vector{<:Vector{<:Real}})
 
 Build a [`SpikeTimeStimulusParameter`](@ref).
 
 - `SpikeTimeParameter(spiketimes, neurons)`: asserts equal lengths, sorts the pairs by spike
-  time and converts the times to `Float32`.
-- `SpikeTimeParameter(st::Spiketimes)` (and `Vector{Vector{Float64}}`): flattens one vector of
-  spike times per input neuron (`st[i]` are the times of neuron `i`) and sorts by time.
+  time and converts the times to `Float64`. A `Float32` time is read as its decimal value (`10.3f0` as 10.3 ms).
+- `SpikeTimeParameter(st)` with one vector of spike times per input neuron (`st[i]` are the times of neuron `i`, e.g. a
+  `Spiketimes`): flattens them and sorts by time, with the same conversion.
 - The keyword form `SpikeTimeParameter(; neurons, spiketimes)` passes the vectors unchanged: it does NOT
-  sort, and it keeps their element type (use it for exact `Float64` times; the other forms round to `Float32`).
+  sort, and it keeps their element type.
 
 # Example
 ```julia
 using SpikingNeuralNetworks
 SNN.@load_units
 param = SNN.SpikeTimeParameter([30ms, 10ms, 20ms], [1, 2, 3])
-param.spiketimes, param.neurons   # (Float32[10, 20, 30], [2, 3, 1])
+param.spiketimes, param.neurons   # ([10.0, 20.0, 30.0], [2, 3, 1])
 ```
 """
-SpikeTimeParameter(; neurons = Int[], spiketimes = Float32[]) =
+SpikeTimeParameter(; neurons = Int[], spiketimes = Float64[]) =
     SpikeTimeStimulusParameter(spiketimes, neurons)
 
 function SpikeTimeParameter(spiketimes::VFT, neurons::Vector{Int}) where {VFT<:Vector}
     @assert length(spiketimes) == length(neurons) "spiketimes and neurons must have the same length"
     order = sort(1:length(spiketimes), by = x -> spiketimes[x])
-    return SpikeTimeStimulusParameter(Float32.(spiketimes[order]), neurons[order])
+    return SpikeTimeStimulusParameter(Float64[_ms64(t) for t in spiketimes[order]], neurons[order])
 end
 
-
-function SpikeTimeParameter(spiketimes::Spiketimes)
+function SpikeTimeParameter(spiketimes::Vector{<:Vector{<:Real}})
     neurons = Int[]
-    times = Float32[]
+    times = Float64[]
     for i in eachindex(spiketimes)
         for t in spiketimes[i]
             push!(neurons, i)
-            push!(times, t)
+            push!(times, _ms64(t))
         end
     end
     order = sort(1:length(times), by = x -> times[x])
-    return SpikeTimeStimulusParameter(Float32.(times[order]), neurons[order])
+    return SpikeTimeStimulusParameter(times[order], neurons[order])
 end
 
-function SpikeTimeParameter(spiketimes::Vector{Vector{Float64}})
-    _spiketimes = [Float32.(t) for t in spiketimes]
-    return SpikeTimeParameter(_spiketimes)
-end
+# The spike times keep their type whatever the precision of the target, and the stimulus shares the object given by the user:
+# spikes added to `param.spiketimes` from outside are seen by the stimulus.
+convert_precision(param::SpikeTimeStimulusParameter, ::Type{T}) where {T<:AbstractFloat} = param
 
 ## SpikeTimeStimulus
 @doc raw"""
@@ -99,14 +97,16 @@ its targets ``i``:
 g_i \leftarrow g_i + W_{ij}
 ```
 Since the clock is advanced before stimuli are called, a spike at ``t_k`` is delivered in
-the first step whose end time is ``\ge t_k``; the timing resolution is `dt`.
+the first step whose end time is ``\ge t_k``; the timing resolution is `dt`. A `Float32` time that differs from the end time of a
+step only by its rounding is delivered in that step.
 
 # Fields
 - `N::Int`: number of input neurons; `name = "SpikeTime"`; `id`
 - `param::SpikeTimeStimulusParameter`
 - `rowptr`, `colptr`, `I`, `J`, `index`, `W`: sparse connectivity from `dsparse`.
-- `g::VFT`: target variable of `post` (shared); `VFT` follows the precision of `post`, as do `W` and `param`.
-- `next_spike::VFT`: time of the next spike (`Inf` when exhausted).
+- `g::VFT`: target variable of `post` (shared); `VFT` follows the precision of `post`, as does `W`.
+- `next_spike::VFT`: time of the next spike (`Inf` when exhausted), rounded to the precision of `post`: for information, the
+  times compared with the clock are those of `param`.
 - `next_index::Vector{Int}`: index of the next spike in `param` (`-1` when exhausted).
 - `fire::Vector{Bool}`: input neurons that fired in the last step (recordable with
   `monitor!(stim, :fire)`).
@@ -169,7 +169,6 @@ function SpikeTimeStimulus(
 
     # the stimulus has the precision of the variable it writes into (see `float_type`)
     FT = eltype(g)
-    param = convert_precision(param, FT)
     w = sparse_matrix(N, post.N, conn, FT)
     rowptr, colptr, I, J, index, W = dsparse(w)
 
@@ -243,9 +242,9 @@ end
     stimulate!(s::SpikeTimeStimulus, param::SpikeTimeStimulusParameter, time::Time, dt)
 
 Clear the flags of `s.fire` set in the previous step, then deliver every pending spike with time
-`<= get_time(time)`: mark its input neuron in `s.fire`, add the weights of its outgoing
-connections to `s.g`, and advance `next_index`/`next_spike` (set to `-1`/`Inf` after the last
-spike). `dt` is unused. Every neuron of `post` whose input is incremented is logged in `s.inbox`
+`<= get_time(time)` (up to the rounding of the spike time, see `_reached`): mark its input neuron in `s.fire`, add the weights of its
+outgoing connections to `s.g`, and advance `next_index`/`next_spike` (set to `-1`/`Inf` after the last
+spike). `dt` is the time step. Every neuron of `post` whose input is incremented is logged in `s.inbox`
 (see `attach_driver!`).
 """
 function stimulate!(
@@ -260,7 +259,9 @@ function stimulate!(
         fire[spiking.idx[q]] = false
     end
     spiking.n = 0
-    while next_spike[1] <= get_time(time)
+    t = get_time(time)
+    # the times are read from the list: `next_spike` is rounded to the precision of the target. `next_index == -1`: no spike left
+    while 1 <= next_index[1] <= length(spiketimes) && _reached(spiketimes[next_index[1]], t, dt)
         j = neurons[next_index[1]] # loop on presynaptic neurons
         fire[j] = true
         _push!(spiking, j)
@@ -294,12 +295,26 @@ function next_neuron(p::SpikeTimeStimulus)
 end
 
 """
-    shift_spikes!(spiketimes::Vector{Float32}, delay::Number)
+    shift_spikes!(spiketimes::Vector{<:AbstractFloat}, delay::Number)
 
-Add `Float32(delay)` (ms, may be negative) to every element of `spiketimes`, in place.
+Add `delay` (ms, may be negative) to every element of `spiketimes`, in place. The sum is computed in `Float64`. In a `Vector{Float32}`
+the result is rounded: a warning (once per session) says so when the times reach 1048576 ms (17 min), where the spacing of `Float32`
+is 0.125 ms. Use a `Vector{Float64}`, the type built by [`SpikeTimeParameter`](@ref), for longer simulations.
 """
-function shift_spikes!(param::Vector{Float32}, delay::Number)
-    @. param += Float32(delay)
+function shift_spikes!(spiketimes::AbstractVector{<:AbstractFloat}, delay::Number)
+    delay64 = _ms64(delay)
+    @. spiketimes = Float64(spiketimes) + delay64
+    _check_spike_rounding(spiketimes)
+    return spiketimes
+end
+
+# Warn (once) when the times of a Float32 spike list are too large for it.
+_check_spike_rounding(spiketimes) = nothing
+function _check_spike_rounding(spiketimes::AbstractVector{Float32})
+    any(t -> isfinite(t) && eps(t) > 0.1f0, spiketimes) || return nothing
+    _warn_float32_times("Float32 spike list of a SpikeTimeStimulus",
+                        "Build the parameter with `SpikeTimeParameter(spiketimes, neurons)`, which stores Float64 times.")
+    return nothing
 end
 
 """
@@ -327,7 +342,7 @@ SNN.@load_units
 E = SNN.IF(N = 10)
 stim = SNN.SpikeTimeStimulusIdentity(E, :ge; param = SNN.SpikeTimeParameter([5ms, 10ms], [3, 7]))
 SNN.shift_spikes!(stim, 100ms)
-stim.param.spiketimes  # Float32[105, 110]
+stim.param.spiketimes  # [105.0, 110.0]
 ```
 """
 function shift_spikes!(stimulus::SpikeTimeStimulus, delay::Number)
@@ -348,12 +363,13 @@ function _rewind!(stim)
 end
 
 """
-    update_spikes!(stim, spikes, start_time = 0.0f0)
+    update_spikes!(stim, spikes, start_time = 0.0)
 
 Replace the spike list of a [`SpikeTimeStimulus`](@ref) with `spikes` and rewind it.
 
 `spikes` must have fields `spiketimes` and `neurons` (e.g. a `SpikeTimeStimulusParameter`).
-The new times are `spikes.spiketimes .+ start_time`, sorted by time (with their neurons).
+The new times are `spikes.spiketimes .+ start_time` (any real number, in ms; the sum is computed in `Float64`), sorted by time (with
+their neurons). To start the spikes at the current time of a model use `start_time = get_time(model)`.
 `stim.next_index` is set to 1 and `stim.next_spike` to the first new spike time (an empty list
 marks the stimulus as exhausted). The input-neuron count `stim.N` and the weight matrix are
 not changed, so the new neuron indices must be `<= stim.N`. Returns `stim`.
@@ -367,14 +383,19 @@ stim = SNN.SpikeTimeStimulusIdentity(E, :ge; param = SNN.SpikeTimeParameter([5ms
 SNN.update_spikes!(stim, SNN.SpikeTimeParameter([1ms, 2ms], [4, 5]), 1000ms)
 ```
 """
-function update_spikes!(stim, spikes, start_time = 0.0f0)
-    empty!(stim.param.spiketimes)
-    empty!(stim.param.neurons)
+function update_spikes!(stim, spikes, start_time = 0.0)
+    # new lists first: `spikes` may be the parameter of the stimulus itself
     order = sortperm(spikes.spiketimes)
-    append!(stim.param.spiketimes, spikes.spiketimes[order] .+ start_time)
-    append!(stim.param.neurons, spikes.neurons[order])
-    _rewind!(stim)
-    return stim
+    start64 = _ms64(start_time)
+    times = Float64[_ms64(t) + start64 for t in spikes.spiketimes[order]]
+    neurons = spikes.neurons[order]
+
+    # in place: the parameter object may be shared with the user
+    @unpack spiketimes = stim.param
+    copyto!(resize!(spiketimes, length(times)), times)
+    copyto!(resize!(stim.param.neurons, length(neurons)), neurons)
+    _check_spike_rounding(spiketimes)
+    return _rewind!(stim)
 end
 
 """

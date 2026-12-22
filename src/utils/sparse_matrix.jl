@@ -62,12 +62,14 @@ concatenated along the third dimension. `time` must lie within the recorded rang
 """
 function matrix_record(c::C, sym::Symbol, time::Number) where {C<:AbstractConnection}
     W, r = record(c, sym, range = true)
+    time = _ms64(time)
     @assert time <= r[end] && time >= r[1] "Time $time not in recorded range $(r[1]):$(r[end])"
     return matrix(c, W, time)
 end
 
 function matrix_record(c::C, sym::Symbol, time::AbstractVector) where {C<:AbstractConnection}
     W, r = record(c, sym, range = true)
+    time = _recorded_interval(time, r)
     @assert all(time .<= r[end] .&& time .>= r[1]) "Time $time not in recorded range $(r[1]):$(r[end])"
     return [matrix(c, W, t) for t in time] |> x -> cat(x..., dims = 3)
 end

@@ -8,8 +8,9 @@ using SNNModels.Distributions
 # the plasticity rules, delay buffers and the clock follow (`float_type`). The same small network is built in both
 # precisions, with the same rule, and the types of all state arrays are checked.
 
-# fields that are Float64 in every precision by design (accumulators, scales, caches, trace amplitudes of the event vSTDP)
-const _F64_FIELDS = (:scale, :decay, :K, :snap, :pw, :cache, :x_amplitude)
+# fields that are Float64 in every precision by design (accumulators, scales, caches, trace amplitudes of the event vSTDP;
+# `last_pre`, `last_post` are times, Float64 as the clock)
+const _F64_FIELDS = (:scale, :decay, :K, :snap, :pw, :cache, :x_amplitude, :last_pre, :last_post)
 
 function _float_fields(obj; skip = ())
     out = Pair{Symbol,DataType}[]
@@ -82,7 +83,7 @@ const _PRECISION_RULES = (
             @test float_type(st) == FT && eltype(st.g) == FT && float_type(st.param) == FT
         end
         @test float_type(stimT) == FT && eltype(stimT.W) == FT && eltype(stimT.g) == FT
-        @test eltype(stimT.param.spiketimes) == FT && eltype(stimT.next_spike) == FT
+        @test eltype(stimT.param.spiketimes) == Float64 && eltype(stimT.next_spike) == FT   # times are Float64 for every precision
         @test float_type(syn.LTPParam) == FT
         skip = syn.LTPVars isa vSTDPVariables ? (_F64_FIELDS..., :x) : _F64_FIELDS
         @test all(p -> p.second == FT, _float_fields(syn.LTPVars; skip))
@@ -115,7 +116,7 @@ const _PRECISION_RULES = (
         n = _precision_net(FT; stp = MarkramSTPParameter(FT = FT), delay = Uniform(0.5, 3.0))
         (; pre, post, syn) = n
         @test eltype(syn.ρ) == FT && eltype(syn.STPVars.u) == FT && eltype(syn.STPVars.x) == FT && eltype(syn.STPVars._ρ) == FT
-        @test eltype(syn.STPVars.last_spike) == FT
+        @test eltype(syn.STPVars.last_spike) == Float64      # a time: Float64 as the clock
         @test eltype(syn.param.delaytime) == FT && eltype(syn.param.buffer) == FT && eltype(syn.param.dt) == FT
         @test float_type(syn.STPParam) == FT
         model = compose(; n..., silent = true)

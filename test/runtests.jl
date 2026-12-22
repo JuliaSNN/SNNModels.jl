@@ -53,6 +53,16 @@ _suite_t0 = time()
     _ts("spatial",        "utils/spatial_test.jl")
 end
 
+# ── Clock ─────────────────────────────────────────────────────────────────────
+# exact time and step counter in runs of any length, and everything that reads them
+@testset "Clock" verbose = true begin
+    _ts("clock",           "clock/clock.jl")
+    _ts("periodic_events", "clock/periodic_events.jl")
+    _ts("user_times",      "clock/user_times.jl")
+    _ts("start_times",     "clock/start_times.jl")
+    _ts("old_files",       "clock/old_files.jl")
+end
+
 # ── Populations ───────────────────────────────────────────────────────────────
 @testset "Populations" verbose = true begin
     _ts("parameters",   "pop/parameters.jl")

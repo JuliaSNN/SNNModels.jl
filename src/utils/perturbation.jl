@@ -150,8 +150,8 @@ function _check_flush(orig_obj, pert_obj, condition::String)
     haskey(pert_obj.records, :data) || return
     isempty(pert_obj.records[:data]) && return
     for key in pert_obj.records[:data]
-        tstart = get(pert_obj.records[:start_time], key, NaN32)
-        tend   = get(pert_obj.records[:end_time],   key, NaN32)
+        tstart = get(pert_obj.records[:start_time], key, NaN)
+        tend   = get(pert_obj.records[:end_time],   key, NaN)
         (isnan(tstart) || isnan(tend)) && continue
         _check_not_legacy(orig_obj, key, condition, _stored_condition(orig_obj, key, condition))
         if key !== :fire
@@ -171,8 +171,8 @@ function _flush_component!(orig_obj, pert_obj, condition::String)
     pert_store = orig_obj.records[:perturbation]
 
     for key in pert_obj.records[:data]
-        tstart = get(pert_obj.records[:start_time], key, NaN32)
-        tend   = get(pert_obj.records[:end_time],   key, NaN32)
+        tstart = get(pert_obj.records[:start_time], key, NaN)
+        tend   = get(pert_obj.records[:end_time],   key, NaN)
         (isnan(tstart) || isnan(tend)) && continue
 
         haskey(pert_store, key) || (pert_store[key] = Dict{String,Any}())
@@ -182,7 +182,7 @@ function _flush_component!(orig_obj, pert_obj, condition::String)
         cond_store isa AbstractDict && (cond_store = nothing)
 
         if key === :fire
-            st = spiketimes(pert_obj)
+            st = spiketimes(Float64, pert_obj)
             isnothing(cond_store) && (var_store[condition] = cond_store = PerturbationSpikeStore(length(st)))
             _push_window!(cond_store, st, tstart, tend)
         else
@@ -206,13 +206,17 @@ a copy).
 """
 abstract type AbstractPerturbationStore end
 
+# layout version of the stores built now (see `PerturbationStore`)
+const _PERTURBATION_LAYOUT = 2
+
 """
     PerturbationStore(N)
 
 Dense perturbation windows of one `(variable, condition)` of an object with `N` rows
 (neurons or synapses). Built by `perturbation_test(...; add_records = condition)`; fields:
 
-- `version::Int`: layout version (1); readers and writers throw an `ArgumentError` ("upgrade SNNModels") for any other number.
+- `version::Int`: layout version. 2: times in `Float64`; 1: store read from a file with `Float32` times (converted on loading, values
+  unchanged). Readers and writers throw an `ArgumentError` ("upgrade SNNModels") for a higher number.
 - `N::Int`: rows.
 - `data::Vector{Float32}`: the windows concatenated along time, column-major. Viewed as an
   `N x (sum of window lengths)` matrix, window `j` is the column block
@@ -220,7 +224,7 @@ Dense perturbation windows of one `(variable, condition)` of an object with `N` 
   so objects with 0 rows work.
 - `offsets::Vector{Int}`: `length(store) + 1` entries, `offsets[1] = 1`; window `j` is the columns
   `offsets[j] : offsets[j+1]-1` (zero columns allowed; an empty store has `offsets == [1]`).
-- `tstart::Vector{Float32}`, `tend::Vector{Float32}`: absolute simulation interval (ms) of each window.
+- `tstart::Vector{Float64}`, `tend::Vector{Float64}`: absolute simulation interval (ms) of each window.
 - `ids::Vector{Int}`: window number `n` (the argument `n` of `clear_perturbation_records!`);
   increasing.
 - `next_id::Int`: the number the next window gets (then incremented). Window numbers are never
@@ -236,24 +240,24 @@ mutable struct PerturbationStore <: AbstractPerturbationStore
     N::Int
     data::Vector{Float32}
     offsets::Vector{Int}
-    tstart::Vector{Float32}
-    tend::Vector{Float32}
+    tstart::Vector{Float64}
+    tend::Vector{Float64}
     ids::Vector{Int}
     next_id::Int
 end
 PerturbationStore(N::Integer) =
-    PerturbationStore(1, Int(N), Float32[], [1], Float32[], Float32[], Int[], 1)
+    PerturbationStore(_PERTURBATION_LAYOUT, Int(N), Float32[], [1], Float64[], Float64[], Int[], 1)
 
 """
     PerturbationSpikeStore(N)
 
 Spike windows (variable `:fire`) of one condition of an object with `N` neurons. Fields:
 
-- `version::Int`: layout version (1).
+- `version::Int`: layout version, as in [`PerturbationStore`](@ref).
 - `N::Int`: neurons.
-- `times::Vector{Float32}`, `neuron::Vector{Int32}`: all spikes of all windows, parallel arrays.
+- `times::Vector{Float64}`, `neuron::Vector{Int32}`: all spikes of all windows, parallel arrays.
   Inside a window the spikes are sorted by neuron, then by time (the order of
-  `spiketimes(pert_obj)` flattened neuron by neuron).
+  `spiketimes(Float64, pert_obj)` flattened neuron by neuron).
 - `offsets::Vector{Int}`: `length(store) + 1` entries, `offsets[1] = 1`; window `j` is the spikes
   `offsets[j] : offsets[j+1]-1` of `times`/`neuron` (an empty store has `offsets == [1]`).
 - `tstart`, `tend`, `ids`, `next_id`: as in [`PerturbationStore`](@ref).
@@ -261,24 +265,24 @@ Spike windows (variable `:fire`) of one condition of an object with `N` neurons.
 mutable struct PerturbationSpikeStore <: AbstractPerturbationStore
     version::Int
     N::Int
-    times::Vector{Float32}
+    times::Vector{Float64}
     neuron::Vector{Int32}
     offsets::Vector{Int}
-    tstart::Vector{Float32}
-    tend::Vector{Float32}
+    tstart::Vector{Float64}
+    tend::Vector{Float64}
     ids::Vector{Int}
     next_id::Int
 end
 PerturbationSpikeStore(N::Integer) =
-    PerturbationSpikeStore(1, Int(N), Float32[], Int32[], [1], Float32[], Float32[], Int[], 1)
+    PerturbationSpikeStore(_PERTURBATION_LAYOUT, Int(N), Float64[], Int32[], [1], Float64[], Float64[], Int[], 1)
 
 Base.length(s::AbstractPerturbationStore) = length(s.offsets) - 1
 Base.isempty(s::AbstractPerturbationStore) = length(s) == 0
 
 # Readers and writers refuse a layout newer than this code knows.
 function _check_version(s::AbstractPerturbationStore)
-    s.version == 1 || throw(ArgumentError(
-        "perturbation store of layout version $(s.version), but this SNNModels reads version 1 only: upgrade SNNModels"))
+    1 <= s.version <= _PERTURBATION_LAYOUT || throw(ArgumentError(
+        "perturbation store of layout version $(s.version), but this SNNModels reads versions 1 to $_PERTURBATION_LAYOUT: upgrade SNNModels"))
     return s
 end
 Base.keys(s::AbstractPerturbationStore) = copy(s.ids)
@@ -288,7 +292,7 @@ function Base.getindex(s::AbstractPerturbationStore, n::Integer)
     isnothing(j) && throw(KeyError(n))
     w = _window_at(s, j)
     data = w.data isa NamedTuple ? _unflatten_spikes(w.data, s.N) : copy(w.data)
-    return Dict{String,Any}("interval" => Float32[w.tstart, w.tend], "data" => data)
+    return Dict{String,Any}("interval" => [w.tstart, w.tend], "data" => data)
 end
 function Base.show(io::IO, s::PerturbationStore)
     print(io, "PerturbationStore(N = $(s.N), $(length(s)) windows, $(s.offsets[end] - 1) columns)")
@@ -353,7 +357,7 @@ _window_keys(cs::AbstractPerturbationStore) = (_check_version(cs); 1:length(cs))
 # (neuron, times) <-> Spiketimes
 function _flatten_spikes(st::AbstractVector)
     nspk = sum(length, st; init = 0)
-    times = Vector{Float32}(undef, nspk); neuron = Vector{Int32}(undef, nspk)
+    times = Vector{Float64}(undef, nspk); neuron = Vector{Int32}(undef, nspk)
     k = 0
     for n in eachindex(st), t in st[n]
         k += 1; times[k] = t; neuron[k] = n
@@ -361,11 +365,11 @@ function _flatten_spikes(st::AbstractVector)
     return (neuron = neuron, times = times)
 end
 function _unflatten_spikes(nt, N)
-    st = Spiketimes([Float32[] for _ in 1:N])
+    st = [Float64[] for _ in 1:N]
     for k in eachindex(nt.times)
         push!(st[nt.neuron[k]], nt.times[k])
     end
-    return st
+    return _float32_trains(st)
 end
 
 # Delete window with number n; returns true if it existed.
@@ -402,14 +406,14 @@ end
 
 The perturbation windows stored in `obj.records[:perturbation][variable][condition]`, in
 insertion order (the order of the window numbers `n`; not sorted by `tstart`), as a vector of `(tstart, tend, data)` named tuples. `tstart` and
-`tend` are `Float32` absolute simulation times in ms. Returns an empty vector when nothing is stored.
+`tend` are `Float64` absolute simulation times in ms. Returns an empty vector when nothing is stored.
 Throws an `ArgumentError` if the records are still in the pre-1.9.2 layout (one `Dict` per window):
 convert them once with [`compact_perturbation_records!`](@ref).
 
 `data` is
 - dense variables: the `N x T` window (a `reshape(view(...))` of the store, no copy; `T`
   can differ between windows, and the samples span `[tstart, tend]` evenly);
-- `:fire`: `(neuron, times)`, two equally long views (`Int32` neuron indices, `Float32` spike times in
+- `:fire`: `(neuron, times)`, two equally long views (`Int32` neuron indices, `Float64` spike times in
   ms): the spikes of the window sorted by neuron, then by time. `times[neuron .== i]` are the spike
   times of neuron `i`.
 
@@ -533,7 +537,7 @@ function _build_compact(cs::AbstractDict, var::Symbol)
     end
     for k in ks
         ts, te = cs[k]["interval"]
-        _push_window!(s, cs[k]["data"], Float32(ts), Float32(te))
+        _push_window!(s, cs[k]["data"], ts, te)
         s.ids[end] = k
     end
     s.next_id = maximum(ks) + 1
@@ -541,7 +545,8 @@ function _build_compact(cs::AbstractDict, var::Symbol)
 end
 
 _bits(x::AbstractArray{Float32}) = reinterpret(UInt32, vec(collect(x)))
-_bits(x::Real) = reinterpret(UInt32, Float32(x))
+# times: Float32 in the legacy windows, Float64 in the store (an exact conversion)
+_time_bits(x) = reinterpret(UInt64, Float64.(x))
 
 # Bitwise comparison of a compact store with the legacy dictionaries it replaces.
 function _verify_compact(cs::AbstractDict, new::AbstractPerturbationStore, var::Symbol)
@@ -550,12 +555,12 @@ function _verify_compact(cs::AbstractDict, new::AbstractPerturbationStore, var::
     for (j, k) in enumerate(ks)
         e = cs[k]
         w = _window_at(new, j)
-        _bits(Float32(e["interval"][1])) == _bits(w.tstart) || return false
-        _bits(Float32(e["interval"][2])) == _bits(w.tend) || return false
+        _time_bits(e["interval"][1]) == _time_bits(w.tstart) || return false
+        _time_bits(e["interval"][2]) == _time_bits(w.tend) || return false
         if var === :fire
             f = _flatten_spikes(e["data"])
             f.neuron == w.data.neuron || return false
-            _bits(f.times) == _bits(w.data.times) || return false
+            _time_bits(f.times) == _time_bits(w.data.times) || return false
         else
             size(e["data"]) == size(w.data) || return false
             _bits(e["data"]) == _bits(w.data) || return false
@@ -603,7 +608,7 @@ trace where perturbed segments replace the baseline.
 - Continuous variables: `(Matrix{Float32} of shape (N_neurons, T), interval)`.
   `T = length(clipped interval)` where the interval is clipped to the recorded
   baseline range.
-- `:fire`: `(Spiketimes, interval)` — baseline spikes in each perturbation window
+- `:fire`: `(Spiketimes, interval)`: baseline spikes in each perturbation window
   removed and replaced by the recorded perturbed spike times.
 
 Returns unmodified baseline when no perturbation data exists for the condition.
@@ -637,9 +642,11 @@ function _perturbation_record_dense(obj, variable::Symbol, condition::String, in
     # interpolated_record gives a ScaledInterpolation over [start_time, end_time]
     # which we evaluate at the (clipped) requested interval.
     v_interp, r_full = interpolated_record(obj, variable)
-    t_lo   = max(Float32(first(interval)), Float32(first(r_full)))
-    t_hi   = min(Float32(last(interval)),  Float32(last(r_full)))
-    eval_r = range(t_lo, t_hi; step = Float32(step(interval)))
+    t_lo   = max(_ms64(first(interval)), first(r_full))
+    t_hi   = min(_ms64(last(interval)),  last(r_full))
+    eval_r = range(t_lo, t_hi; step = _ms64(step(interval)))   # Float64 time points
+    # the last point can pass the recorded end by rounding: put it on the end
+    !isempty(eval_r) && last(eval_r) > t_hi && (eval_r = range(t_lo, t_hi; length = length(eval_r)))
     N      = size(v_interp, 1)
     result = Float32.(v_interp(1:N, eval_r))   # (N, T) — owns its data
 
@@ -656,28 +663,29 @@ function _perturbation_record_dense(obj, variable::Symbol, condition::String, in
         w = _window_at(cond_store, k)
         tstart, tend = w.tstart, w.tend
         pert_data    = Matrix{Float32}(w.data)
-        t_lo_idx = searchsortedfirst(eval_r_vec, Float32(tstart))
-        t_hi_idx = searchsortedlast(eval_r_vec,  Float32(tend))
+        # a point equal to an end of the window up to rounding is inside
+        t_lo_idx = searchsortedfirst(eval_r_vec, tstart - _TIME_TOLERANCE)
+        t_hi_idx = searchsortedlast(eval_r_vec,  tend + _TIME_TOLERANCE)
         n_win    = t_hi_idx - t_lo_idx + 1
         n_win > 0 || continue
         T_pert = size(pert_data, 2)
-        pert_t = range(Float32(tstart), Float32(tend); length = T_pert)
+        pert_t = range(tstart, tend; length = T_pert)
         ax     = map(1:(ndims(pert_data)-1)) do i; axes(pert_data, i); end
         itp    = scale(interpolate(pert_data, get_interpolator(pert_data)), ax..., pert_t)
-        result[:, t_lo_idx:t_hi_idx] .= itp(ax..., eval_r[t_lo_idx:t_hi_idx])
+        result[:, t_lo_idx:t_hi_idx] .= itp(ax..., clamp.(eval_r_vec[t_lo_idx:t_hi_idx], tstart, tend))
     end
     return result, eval_r
 end
 
 function _perturbation_record_fire(obj, condition::String, interval::AbstractRange)
-    result = deepcopy(spiketimes(obj; interval))
+    result = spiketimes(Float64, obj; interval)   # exact times while splicing, `Spiketimes` returned
 
     pert       = get(obj.records, :perturbation, nothing)
-    isnothing(pert) && return result, interval
+    isnothing(pert) && return _float32_trains(result), interval
     var_store  = get(pert, :fire, nothing)
-    isnothing(var_store) && return result, interval
+    isnothing(var_store) && return _float32_trains(result), interval
     cond_store = get(var_store, condition, nothing)
-    isnothing(cond_store) && return result, interval
+    isnothing(cond_store) && return _float32_trains(result), interval
     _check_not_legacy(obj, :fire, condition, cond_store)
 
     for k in _window_keys(cond_store)
@@ -696,7 +704,7 @@ function _perturbation_record_fire(obj, condition::String, interval::AbstractRan
             sort!(result[n])
         end
     end
-    return result, interval
+    return _float32_trains(result), interval
 end
 
 """

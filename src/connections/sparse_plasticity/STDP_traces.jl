@@ -167,7 +167,7 @@ Per-neuron state of the pair-based STDP rules.
     first; `monitor!`, `getvariable` and `plasticity_value` already return values.
 
 - `tpre`, `tpost`: stored presynaptic / postsynaptic traces.
-- `last_pre`, `last_post`: time of the last spike (informational, not used in updates).
+- `last_pre`, `last_post`: time of the last spike (`Vector{Float64}`, as the clock; informational, not used in updates).
 - `initialized`: set after the one-off clamp of all weights on the first step.
 - `active`: the rule runs only if `any(active)` (see `set_LTP!`).
 - `scale`: factors of the stored `tpre`, `tpost` (`Float64`, in `[1e-6, 1]`).
@@ -182,8 +182,8 @@ STDPVariables
     Npre::IT                                    # Number of pre-synaptic neurons
     tpre::VFT = zeros(Float32, Npre)            # STORED pre-synaptic spike trace (value = tpre * scale[1])
     tpost::VFT = zeros(Float32, Npost)          # STORED post-synaptic spike trace (value = tpost * scale[2])
-    last_pre::VFT = zeros(Float32, Npre)        # Last pre-synaptic spike time
-    last_post::VFT = zeros(Float32, Npost)      # Last post-synaptic spike time
+    last_pre::TimeVector = zeros(Npre)     # Last pre-synaptic spike time
+    last_post::TimeVector = zeros(Npost)   # Last post-synaptic spike time
     initialized::VBT = [false]                  # one-off clamp of all weights done
     active::VBT = [true]
     scale::VDT = [1.0, 1.0]                     # factors of the stored traces (pre, post)

@@ -23,6 +23,9 @@ SNNModels.jl/src/
 │   ├── sparse_matrix.jl  connect!, matrix, update_weights!, presynaptic, postsynaptic
 │   └── spatial.jl      place_populations, periodic_distance, compute_connections,
 │                        gaussian_weight, spatial_activity, linear_network
+├── time/
+│   ├── clock.jl         Time, get_time, get_step, update_time!: exact clock from the integer step counter; step count of a run
+│   └── user_times.jl    comparison of the clock with user times in Float32 (_ms64, _reached, _same_time)
 ├── populations/
 │   ├── populations.jl  abstract types, default integrate!/plasticity!, Population dispatcher
 │   ├── poisson.jl      Poisson (fixed rate)
@@ -164,7 +167,7 @@ model = compose(; exc, pv, sst, exc_pv, pv_exc, stim_th)
 monitor!(model.pop.exc, [:v_s, :fire, :w_s]; sr = 1kHz)
 sim!(model, 2s; dt = 0.125ms, pbar = true)
 train!(model, 10s)
-get_time(model)        # → simulated time in ms
+get_time(model)        # → simulated time in ms (Float64, from the integer step counter)
 reset_time!(model)     # → 0 (for warmup → recording transitions)
 initialize!(; model)   # alias for train!
 ```
@@ -477,9 +480,8 @@ neurons(stim)                   # → vector of targeted neuron indices
 - Delivers to `g` at exact times via `next_spike`/`next_index` cursors (O(1) per step, no search)
 - `SpikeTimeParameter` constructors:
   ```julia
-  SpikeTimeParameter(times::Vector{Float32}, neurons::Vector{Int})   # flat sorted
-  SpikeTimeParameter(spiketimes::Spiketimes)                         # Vector{Vector{Float32}}
-  SpikeTimeParameter(spiketimes::Vector{Vector{Float64}})            # auto-converts
+  SpikeTimeParameter(times::Vector, neurons::Vector{Int})            # sorts; times stored in Float64
+  SpikeTimeParameter(spiketimes::Vector{<:Vector{<:Real}})           # one vector per input neuron (e.g. Spiketimes)
   ```
 
 **`BalancedStimulus`** (balanced.jl):
@@ -608,7 +610,7 @@ SNNsave(model, path, ...)
 ### Spikes (`analysis/spikes.jl`)
 
 ```julia
-spiketimes(p; interval)
+spiketimes(p; interval, origin)     # Float32; spiketimes(Float64, p; interval): exact times
 # → Spiketimes from p.records[:fire]; optionally filtered to interval
 
 firing_rate(spiketimes; interval, kernel=alpha_kernel, interpolate=true,
