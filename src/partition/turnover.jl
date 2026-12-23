@@ -145,7 +145,7 @@ function _rewire_whole!(turnover::WholeTurnover, parts, dt)
     copy!(turnover.rng, Random.default_rng())
 
     # the delays in steps are needed by every partition: computed once
-    whole.param isa SpikingSynapseDelayParameter && _delay_steps!(whole.param, dt, length(whole.fireI))
+    whole.param isa SpikingSynapseDelayParameter && _delay_steps!(whole.param, _step_dt(whole, dt), length(whole.fireI))
     return nothing
 end
 

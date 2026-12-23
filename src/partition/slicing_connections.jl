@@ -49,16 +49,19 @@ _check_unmonitored(c) = isempty(get(c.records, :data, ())) ? nothing : throw(Arg
 _has_delays(c::SpikingSynapse) = c.param isa SpikingSynapseDelayParameter ||
     c.param isa SpikingSynapseReceptorParameter && (isempty(c.W) || !isempty(c.param.delaytime))
 
-# Delay in steps of every stored delay (the rounding of `_delay_steps!`); empty for a synapse without delays.
+# Delay in steps of every stored delay, rounded as the serial loop does: the step `dt` of the run is converted to the precision of the synapse first
+# (`_step_dt`), which differs from that of the clock when a population of another precision is in the model. `dt` is converted here and in
+# `_delay_for_slices`, the two places where the delays are rounded; the other users (`min_delay_steps`, `_receptors_for_slices`) come through them.
 function _delay_steps_of(c::SpikingSynapse, dt::AbstractFloat)
     _has_delays(c) || return Int[]
-    return [max(0, ceil(Int, d / dt - oftype(dt, 1e-4))) for d in c.param.delaytime]
+    step = _step_dt(c, dt)
+    return [Int(_delay_in_steps(d, step)) for d in c.param.delaytime]
 end
 
 """
     min_delay_steps(C, dt) -> Int
 
-Smallest delay (steps of `dt`) over the synapses of `C`; 0 if one has no delay, `typemax(Int)` if there is no synapse.
+Smallest delay (steps of `dt`, in the precision of each synapse as in the serial loop) over the synapses of `C`; 0 if one has no delay, `typemax(Int)` if there is no synapse.
 """
 function min_delay_steps(C, dt)
     smallest = typemax(Int)
@@ -152,6 +155,7 @@ it, not from their own largest delay: the rings of all partitions turn together,
 partition to another.
 """
 function _delay_for_slices(c::SpikingSynapse, dt::AbstractFloat, shift::Int)
+    dt = _step_dt(c, dt)                                      # the step of the serial loop for this synapse
     c.param isa SpikingSynapseReceptorParameter && return _receptors_for_slices(c, dt, shift)
     c.param isa SpikingSynapseDelayParameter || return nothing
     p = c.param
