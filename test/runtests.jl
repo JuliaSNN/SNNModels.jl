@@ -228,6 +228,7 @@ end
     _ts("partition_turnover",     "partition/turnover.jl")
     _ts("activity_turnover",      "partition/activity_turnover.jl")
     _ts("partition_continuation", "partition/continuation.jl")
+    _ts("partition_gather_block", "partition/gather_block.jl")
     _ts("partition_clock",        "partition/clock.jl")
     _ts("partition_single",       "partition/single_partition.jl")
     _ts("partition_records",      "partition/records.jl")

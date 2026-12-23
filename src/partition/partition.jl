@@ -66,5 +66,6 @@ include("records.jl")               # records of a run: rows of the original buf
 include("build.jl")                 # `partition`: checks and construction
 include("runner.jl")                # `run_partitioned!`, `sim!`, `train!`
 include("gather.jl")                # state of the partitions written back: `merged_weights`, `gather!`
+include("gather_block.jl")          # spikes in flight of an exchange period, put in the delay buffers of the synapses
 
 export gather!, merged_weights, partition, partition_layout, PartitionedModel, PartitionLayout, run_partitioned!, merge_records!, min_delay_steps

@@ -30,8 +30,16 @@ function _gather_connection!(c::SpikingSynapse, pm::PartitionedModel, k::Integer
     synapses, neurons = _slices_of_synapse(pm, k)
     pieces = Pieces(length(c.fireI), neurons, synapses)
     any(t -> t.synapse == k, pm.turnovers) && _gather_structure!(c, pieces)
-    _gather_fields!(c, synapses, pm.conn_layouts[k], pieces)
+    _gather_fields!(c, synapses, _layout_to_gather(pm, k), pieces)
     return nothing
+end
+
+# With an exchange period the delays of the slices are shorter than those of the synapse, and their buffers have fewer slots: the delay parameter of
+# the synapse is not gathered but rebuilt (`gather_block.jl`).
+function _layout_to_gather(pm::PartitionedModel, k::Integer)
+    layout = pm.conn_layouts[k]
+    (pm.exchange === :block && layout.roles.param isa PartitionLayout) || return layout
+    return PartitionLayout(merge(layout.roles, (; param = Constant())), layout.sends, layout.draws, layout.inferred)
 end
 
 function _gather_connection!(c::Union{SpikeRateSynapse,RateReader}, pm::PartitionedModel, k::Integer)
@@ -136,8 +144,11 @@ results of a continuation. With `streams = :independent`, if the model has priva
 of the partitions: the noise of a continuation is independent of the past noise and reproducible for the same seed and number of
 partitions. To continue on the same streams, run `pm` again instead.
 
-Not supported with `exchange = :block` for a model with synapses (`ArgumentError`): the partitions hold spikes that the serial model has
-delivered to its delay buffers.
+With `exchange = :block` the partitions hold the spikes of the last period in their exchange buffers, and their synapses hold delays that are
+shorter by the period. The gathered synapses have the state of the serial run: delay buffer or ring of spike lists, with the spikes of the last
+period in it (`gather_block.jl`). With plasticity the weights of those spikes are the current ones, not those of their emission, as the partitions
+hold them. A multi-receptor synapse is not supported (`ArgumentError`). A model with spikes in flight can be partitioned again only with
+`exchange = :in_step`.
 
 With one partition the model already has this state: only the random stream is set.
 """
@@ -146,8 +157,7 @@ function gather!(pm::PartitionedModel)
         copy!(Random.default_rng(), only(pm.parts).rng)
         return pm
     end
-    pm.exchange === :block && !isempty(pm.sources) && throw(ArgumentError(
-        "gather!: with exchange = :block the spikes in flight are held in the exchange buffers; use exchange = :in_step"))
+    pm.exchange === :block && _check_block_gather(pm)
 
     _check_common_values(pm)
     pm.interrupted && throw(ArgumentError(
@@ -164,6 +174,8 @@ function gather!(pm::PartitionedModel)
         target = findfirst(p -> p.id == s.targets[:post], pm.pops)
         _gather_stimulus!(s, [part.S[k] for part in pm.parts], pm.slices[target])
     end
+
+    pm.exchange === :block && _deliver_spikes_in_flight!(pm)
 
     update_time!(pm.time, pm.parts[1].time)
     copy!(Random.default_rng(), _stream_after(pm.parts))
