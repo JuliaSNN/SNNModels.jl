@@ -160,12 +160,12 @@ exchanged in every step: a model in which they are read is not supported with `e
 
 # Records
 The monitors of the populations at the call of `partition` record in the original populations what the serial run records, also for a subset of the neurons
-(`monitor!(E, [(:v, [3, 1])])`), for values common to all neurons, and for samples that are not `Float32`. An `ArgumentError` names a monitor that is
-not supported: work arrays without a meaning between two steps, the bookkeeping of an update, the number of neurons, several values per neuron in one
-vector. The monitors of connections and stimuli record the variables of the synapses (weights, efficacies, delays), of their plasticity rules (traces), of
-the normalisation and scaling rules, and the input that a stimulus writes, with the samples of the serial run (`component_monitors.jl`). A partition
-holds the form of a stimulus that draws private noise, which has only those variables: an `ArgumentError` names a monitor that is not supported (`:fire` of a stimulus, the structure of a synapse, the state of the
-draws, a turnover rule, a value per synapse of a connection that a turnover rule moves). The monitors must not be changed after the call.
+(`monitor!(E, [(:v, [3, 1])])`), for values common to all neurons, and for samples that are not `Float32`. The monitors of connections and stimuli record, with
+the samples of the serial run (`component_monitors.jl`): the variables of the synapses (weights, efficacies, delays), of their plasticity rules (traces), of
+the normalisation and scaling rules, and the vectors that a stimulus writes. An `ArgumentError` names a monitor that cannot be reproduced: work arrays and the
+bookkeeping of an update (no meaning between two steps), several values per neuron in one vector, the structure of a synapse (its numbers are those of the slice),
+`:fire` of a connection or stimulus, the state of a turnover rule, and a value per synapse of a connection that a turnover rule moves (the synapses change
+partition). The monitors must not be changed after the call.
 
 # Populations and rules of the user
 A population or a plasticity rule that is not of the library is accepted if the meaning of its fields can be told; otherwise an

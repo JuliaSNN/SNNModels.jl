@@ -350,28 +350,6 @@ end
 
 
 
-"""
-    SNNsave(model; path, name, info, suffix = "", config = nothing, type = :all, count = 0, kwargs...)
-
-Save a model to `SNNfolder(path, name, info)` with JLD2 (through `DrWatson.save`).
-
-# Arguments
-- `model`: the model to save.
-- `path`, `name`, `info`: base directory, model name and metadata `NamedTuple`; the folder name is
-  `savename(name, info, connector = "-")`.
-- `suffix = ""`, `count = 0`: file suffix and counter, see `SNNfile`.
-- `config = nothing`: configuration stored with the model and written in `config.jl`.
-- `type = :all`: `:all` writes the `:data` file (model with records) and the `:model` file
-  (a `deepcopy` with `clear_records!` applied); `:model` writes only the `:model` file. Any other
-  value logs an error and saves nothing.
-- `kwargs...`: additional entries stored in the same file.
-
-When `count < 2`, the folder also receives a human-readable `config.jl` written by
-`write_config`, with a timestamp and the git commit hash (`"unknown"` outside a git repository).
-
-# Returns
-- The path of the `:model` file.
-"""
 # ---- models whose partitions have run ------------------------------------------------------------------------------------------
 # A partitioned run (`partition`, more than one partition) works on copies of the model: the original objects keep the state at the start of the run until
 # `gather!`. They are marked while they are older than the partitions, and `SNNsave` refuses them. The table holds the identity of the populations and weak
@@ -406,6 +384,30 @@ function _check_gathered(model)
     return nothing
 end
 
+"""
+    SNNsave(model; path, name, info, suffix = "", config = nothing, type = :all, count = 0, kwargs...)
+
+Save a model to `SNNfolder(path, name, info)` with JLD2 (through `DrWatson.save`).
+
+# Arguments
+- `model`: the model to save.
+- `path`, `name`, `info`: base directory, model name and metadata `NamedTuple`; the folder name is
+  `savename(name, info, connector = "-")`.
+- `suffix = ""`, `count = 0`: file suffix and counter, see `SNNfile`.
+- `config = nothing`: configuration stored with the model and written in `config.jl`.
+- `type = :all`: `:all` writes the `:data` file (model with records) and the `:model` file
+  (a `deepcopy` with `clear_records!` applied); `:model` writes only the `:model` file. Any other
+  value logs an error and saves nothing.
+- `kwargs...`: additional entries stored in the same file.
+
+When `count < 2`, the folder also receives a human-readable `config.jl` written by
+`write_config`, with a timestamp and the git commit hash (`"unknown"` outside a git repository).
+
+# Returns
+- The path of the `:model` file.
+
+A model whose partitions (more than one) have run since the last `gather!` is an `ArgumentError`: its objects hold the state before the run. Call `gather!(pm)` first.
+"""
 function SNNsave(
     model;
     path,
