@@ -2,7 +2,7 @@
 Partitioned simulation of one network on several cores.
 
 Purpose   `partition(model, nparts; dt)` splits a network into `nparts` smaller models that run at the same time and exchange their
-          spikes. Partition p owns some neurons of every population, a contiguous slice or any ascending list, and all the synapses that end
+          spikes and rates. Partition p owns some neurons of every population, a contiguous slice or any ascending list, and all the synapses that end
           on them, so every postsynaptic variable and every weight has one writer.
 Inputs    the populations, connections and stimuli of a model (`compose`), and the time step.
 Outputs   a `PartitionedModel`, run with `sim!` / `train!`. Records are merged into the original populations; `gather!` writes the
@@ -10,6 +10,8 @@ Outputs   a `PartitionedModel`, run with `sim!` / `train!`. Records are merged i
 
 Every presynaptic population is represented in a partition by a proxy (`Identity` with a fed spike list of the full size): a synapse
 `proxy -> local slice` is an ordinary `SpikingSynapse`, and the integrate, forward and plasticity functions run unchanged on the slices.
+
+Connections that read rates get those of the whole population in the same way, one value per neuron and step (`value_exchange.jl`).
 
 What is cut and how is declared per type (`partition_layout`, folder `layout/`): the role of every field, what the component sends to the other
 partitions and whose random numbers it draws. The slices, `gather!` and the records read this description.

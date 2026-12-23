@@ -3,10 +3,11 @@ Exchange of values between partitions: one number per neuron, needed by the conn
 
 Purpose   every partition writes the values of its own neurons in a vector of the whole population, which all the partitions read.
 Inputs    the declared field (`SendsValues`) of the slices of a population, at every step.
-Outputs   `ValueBoard`; `ValueWriter`, `ValueReader` (a partition that writes in it, a connection that reads it); `_post_values!` and `_read_values!`, called before and after the partitions meet.
+Outputs   `ValueBoard`; `ValueWriter`, `ValueReader` (a partition that writes in it, a connection that reads it); `_post_values!` and `_read_values!`,
+          called before and after the partitions meet; `_value_boards`: which populations are exchanged.
 
 Which values a connection reads: in a step of the serial loop all populations are integrated before the first connection runs, and no connection changes a
-rate. The connections of step `t` therefore read the rates of the same step `t`, those of their own population included. The partitions post after the
+rate. The connections of step `t`, and the weight update of `RateSynapse`, therefore read the rates of the same step `t`. The partitions post after the
 integration and read after the barrier, as for the spikes of this step. There is no delay to hide a later exchange: `:in_step` mode only.
 =#
 

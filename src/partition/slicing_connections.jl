@@ -37,7 +37,8 @@ _check_connection(c::Union{FLSynapse,FLSparseSynapse,PINningSynapse,PINningSpars
 
 _check_connection(c) = throw(ArgumentError(
     "partition: connection type $(nameof(typeof(c))) is not supported by the partition runner " *
-    "(supported: SpikingSynapse, SpikeRateSynapse, RateSynapse, RateSpikeSynapse, SynapseNormalization, AggregateScaling, RandomTurnover, ActivityDependentTurnover)"))
+    "(supported: SpikingSynapse, SpikeRateSynapse, RateSynapse, RateSpikeSynapse, SynapseNormalization, AggregateScaling, " *
+    "RandomTurnover, ActivityDependentTurnover)"))
 
 _check_unmonitored(c) = isempty(get(c.records, :data, ())) ? nothing : throw(ArgumentError(
     "partition: monitors on the connection $(_owner_name(c)) are not supported (read the weights with `merged_weights` or `gather!`)"))
