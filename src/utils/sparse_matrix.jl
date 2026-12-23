@@ -697,6 +697,17 @@ function _sort_columns!(c)
         @assert _is_sorted_column(I, rows) "duplicate synapses after rewiring"
     end
 
+    _rebuild_row_tables!(c)
+    if delays !== nothing
+        length(delays) > 1 && allequal(delays) && (c.param.delaytime = delays[1:1])      # a common delay is stored once
+        c.param.dt[1] = NaN32                 # the delays in steps and the ring buffer are rebuilt at the next forward!
+    end
+    return nothing
+end
+
+# Tables that follow from `c.colptr` and `c.I`, in place: `rowptr`, `J` and `index` (if `c` has them or a rule needs them), and the chunks.
+function _rebuild_row_tables!(c)
+    (; colptr, I) = c
     _count_rows!(c.rowptr, I)
     if has_transpose(c) || needs_transpose(c)
         n = length(I)
@@ -704,10 +715,6 @@ function _sort_columns!(c)
         _transpose_index!(resize!(c.index, n), colptr, I, c.rowptr)
     end
     hasfield(typeof(c), :chunkptr) && invalidate_chunk_ptr!(c.chunkptr)
-    if delays !== nothing
-        length(delays) > 1 && allequal(delays) && (c.param.delaytime = delays[1:1])      # a common delay is stored once
-        c.param.dt[1] = NaN32                 # the delays in steps and the ring buffer are rebuilt at the next forward!
-    end
     return nothing
 end
 
