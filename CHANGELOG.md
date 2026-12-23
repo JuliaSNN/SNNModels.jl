@@ -1,5 +1,18 @@
 # SNNModels changelog
 
+## Unreleased
+
+### Fixed (RESULTS CHANGE)
+
+- **`BalancedStimulus` and `RateSpikeSynapse` lost their input onto receptors that are views.** The receptors `:r1 ... :rn` of a population with `AlphaCurrentSynapse` or `DoubleAlphaCurrentSynapse` are views of the rows of one matrix
+  (`receptor_matrix`). The target fields of these two components were typed `Vector`, which converted the view into a private copy: the component wrote into the copy, nothing reached the population and no message was given (the membrane potential stayed exactly constant).
+  The target fields now have the type of the target (a type parameter `GT`; `GT` and `GIT` for the excitatory and inhibitory targets of `BalancedStimulus`), as `SpikingSynapse`, `PoissonStimulus`, `PoissonStimulusLayer` and `SpikeTimeStimulus` already had.
+  - *Who is affected*: every model that connects a `BalancedStimulus` or a `RateSpikeSynapse` to a receptor `:r1 ... :rn` of a population with `AlphaCurrentSynapse` or `DoubleAlphaCurrentSynapse` (`GLIF`, `IF`, `AdEx`, `Tripod`, `BallAndStick`, `Multipod`, soma or dendrite). The input of these components was zero; it is now delivered.
+  - *Since when*: the release that introduced the receptor matrix, for every such target (2.5.0 for `GLIF` with `AlphaCurrentSynapse`).
+  - *Not affected*: targets that are plain vectors (`:ge`, `:gi`, `:glu`, `:gaba`, the receptors of `ReceptorSynapse` and `MultiReceptorSynapse`) give bit-identical results and no allocation. All other components that store a target (`SpikingSynapse`, `PoissonStimulus`, `Stimulus(PoissonLayer...)`, `SpikeTimeStimulus`, the rate connections, `CurrentStimulus`) already kept the memory of the population (checked by `Base.mightalias` for every kind of target in `test/syn/receptor_views.jl`).
+  - *How to recognise it*: `Base.mightalias(stim.ge, population.receptors.r1)` is `false`; the potential of the population does not change under the stimulus.
+  - *Files*: models saved by earlier versions with these two types still load (`io_upgrade.jl`); the loaded target is the vector of the saved population.
+
 ## 2.6.3 - 2026-12-22
 
 Correctness release: the simulation time and the step counter are exact for any run length. Results at `dt = 0.125` ms below 2097 s (35 min) are bit-identical

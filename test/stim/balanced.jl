@@ -151,3 +151,62 @@ true
     @test_throws ArgumentError Stimulus(BalancedParameter(), P, :foo)
     @test sim!([P], [EmptySynapse()], [Stimulus(BalancedParameter(), P, :ge)]; duration = 10ms) isa SNNModels.Time
 end
+
+# ── onto the receptors of a population that stores them as rows of a matrix ───
+
+using Random
+
+# A GLIF population with `AlphaCurrentSynapse` has the receptors `:r1`, `:r2` as views of the rows of one matrix: the stimulus must
+# write into that memory (a private copy of the view would lose the input without a message).
+@testset "BalancedStimulus onto receptor views" begin
+    alpha_population(; N = 12) = GLIF(N = N, param = GLIFParameter(1), synapse = AlphaCurrentSynapse(τ = [2.0, 5.0, 8.0]))
+    param = BalancedParameter(r0 = 2kHz, w = 0.5, kIE = 1.0)
+    dt = 0.125f0
+
+    @testset "the targets are the memory of the population" begin
+        G = alpha_population()
+        stim = BalancedStimulus(G, :r1, :r2; param)
+        @test stim.ge isa SubArray && stim.gi isa SubArray
+        @test Base.mightalias(stim.ge, G.receptors.r1)
+        @test Base.mightalias(stim.gi, G.receptors.r2)
+        @test Base.mightalias(stim.ge, receptor_matrix(G)) && !Base.mightalias(stim.ge, stim.gi)
+    end
+
+    @testset "the input arrives and equals that of plain-vector targets" begin
+        G = alpha_population()
+        P = IF(N = 12)
+        stim_view = BalancedStimulus(G, :r1, :r2; param)
+        stim_vector = BalancedStimulus(P, :ge, :gi; param)
+        @test stim_vector.ge isa Vector{Float32}
+
+        # same random stream for both: the same operations on the same numbers
+        Random.seed!(7)
+        stimulate!(stim_view, param, SNNModels.Time(), dt)
+        Random.seed!(7)
+        stimulate!(stim_vector, param, SNNModels.Time(), dt)
+
+        @test any(>(0), G.receptors.r1) && any(>(0), G.receptors.r2)      # the input arrived in the memory of the population
+        @test G.receptors.r1 == P.receptors.glu
+        @test G.receptors.r2 == P.receptors.gaba
+        # each spike adds `w` (excitatory) or `w * wIE` (inhibitory), so every entry is a multiple of it
+        @test all(x -> x ≈ round(x / param.w) * param.w, G.receptors.r1)
+    end
+
+    @testset "the potential of the population changes in a run" begin
+        G = alpha_population()
+        stim = Stimulus(BalancedParameter(r0 = 2kHz, w = 5.0), G, :r1, :r2)
+        monitor!(G, :v)
+        sim!(model = compose(; G, stim, silent = true), duration = 50ms)
+        v = record(G, :v)
+        @test maximum(v) > minimum(v)          # a lost input leaves the potential exactly constant
+    end
+
+    @testset "plain-vector targets keep their type and do not allocate" begin
+        P = IF(N = 12)
+        stim = BalancedStimulus(P, :ge, :gi; param)
+        @test typeof(stim) <: BalancedStimulus{Vector{Float32},Int32,Vector{Float32},Vector{Float32}}
+        T = SNNModels.Time()
+        stimulate!(stim, param, T, dt)
+        @test (@allocated stimulate!(stim, param, T, dt)) == 0
+    end
+end
