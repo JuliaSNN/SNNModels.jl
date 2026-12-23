@@ -66,8 +66,8 @@ the other defaults of `BalancedParameter`.
 # Fields
 - `id::String`; `param::BalancedParameter`; `name::String = "Balanced"`
 - `N::Int32`: number of target neurons (`post.N`).
-- `ge::Vector{Float32}`, `gi::Vector{Float32}`: excitatory and inhibitory targets of `post`
-  (shared).
+- `ge::GT`, `gi::GIT`: excitatory and inhibitory targets of `post` (shared, never copied: a `Vector`, or a row view of the
+  receptor matrix of `post`, see `receptor_matrix`).
 - `fire::Vector{Bool} = zeros(Bool, 0)`: unused.
 - `r::Vector{Float32}`: adaptive rate offset per neuron (initialised to `r0`).
 - `noise::Vector{Float32}`: rate noise per neuron (initialised to 0).
@@ -76,14 +76,14 @@ the other defaults of `BalancedParameter`.
 """
 BalancedStimulus
 
-@snn_kw struct BalancedStimulus{VFT = Vector{Float32},IT = Int32} <: AbstractStimulus
+@snn_kw struct BalancedStimulus{VFT = Vector{Float32},IT = Int32,GT = VFT,GIT = GT} <: AbstractStimulus
     id::String = randstring(12)
     param::BalancedParameter
     name::String = "Balanced"
     ##
     N::IT
-    ge::VFT # target conductance for exc
-    gi::VFT # target conductance for inh
+    ge::GT  # target conductance for exc (the memory of `post`)
+    gi::GIT # target conductance for inh (the memory of `post`)
     fire::VBT = zeros(Bool, 0)
     r::VFT
     noise::VFT
@@ -117,6 +117,8 @@ function BalancedStimulus(
     noise = zeros(Float32, post.N)
 
     return BalancedStimulus(;
+        GT = typeof(ge),   # the targets may be row views of a receptor matrix: a `Vector` field would copy them
+        GIT = typeof(gi),
         param = param,
         N,
         targets,

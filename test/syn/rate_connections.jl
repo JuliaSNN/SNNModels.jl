@@ -316,3 +316,44 @@ end
         @test _alloc_forward(c, c.param, FT(0.1), T) == 0
     end
 end
+
+# ── RateSpikeSynapse onto the receptors of a population that stores them as rows of a matrix ──
+
+# A GLIF population with `AlphaCurrentSynapse` has the receptors `:r1`, `:r2` as views of the rows of one matrix: the connection must
+# write into that memory (a private copy of the view would lose the input without a message).
+@testset "RateSpikeSynapse onto receptor views" begin
+    alpha_population() = GLIF(N = 4, param = GLIFParameter(1), synapse = AlphaCurrentSynapse(τ = [2.0, 5.0]))
+    R = _fixed_rate_population([1.0, 4.0, 7.0])
+    M = Float32.(0.1 .+ rand(MersenneTwister(5), 4, 3))
+    dt = 0.1f0
+
+    G = alpha_population()
+    c = RateSpikeSynapse(R, G, :r2; conn = M)
+    @test c.g isa SubArray
+    @test Base.mightalias(c.g, G.receptors.r2) && Base.mightalias(c.g, receptor_matrix(G))
+    @test !Base.mightalias(c.g, G.receptors.r1)
+
+    # the input arrives: the hand computation dt W r on the receptor, nothing on the other one
+    forward!(c, c.param, dt, SNNModels.Time())
+    @test isapprox(G.receptors.r2, dt .* (M * R.r); rtol = 1e-6)
+    @test all(iszero, G.receptors.r1)
+
+    # equal to a plain-vector target
+    E = IF(N = 4)
+    forward!(RateSpikeSynapse(R, E, :ge; conn = M), c.param, dt, SNNModels.Time())
+    @test G.receptors.r2 == E.receptors.glu
+
+    # in a run, the potential of the population changes
+    G = alpha_population()
+    monitor!(G, :v)
+    c = RateSpikeSynapse(R, G, :r1; conn = 200 .* M)
+    sim!(model = compose(; R, G, c, silent = true), duration = 50ms)
+    v = record(G, :v)
+    @test maximum(v) > minimum(v)
+
+    # no allocation in forward! (measured in a function: a global `c` would allocate on its own)
+    alloc_forward(c, dt, T) = @allocated forward!(c, c.param, dt, T)
+    T = SNNModels.Time()
+    alloc_forward(c, dt, T)
+    @test alloc_forward(c, dt, T) == 0
+end
