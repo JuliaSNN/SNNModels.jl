@@ -18,9 +18,9 @@ _is_transmitting(c) = c isa Union{SpikeReader,RateReader}
 function _check_connection(c::SpikingSynapse)
     c.param isa Union{SpikingSynapseParameter,SpikingSynapseDelayParameter,SpikingSynapseReceptorParameter} || throw(ArgumentError(
         "partition: synapse $(c.name) has the parameter type $(nameof(typeof(c.param))): not supported by the partition runner"))
-    return _check_unmonitored(c)
+    return nothing
 end
-_check_connection(c::Union{SynapseNormalization,AggregateScaling,SpikeRateSynapse,RateReader}) = _check_unmonitored(c)
+_check_connection(::Union{SynapseNormalization,AggregateScaling,SpikeRateSynapse,RateReader}) = nothing
 _check_connection(::EmptySynapse) = nothing
 function _check_connection(c::Turnover)
     c.param isa Union{RandomTurnover,ActivityDependentTurnover} || throw(ArgumentError(
@@ -41,7 +41,8 @@ _check_connection(c) = throw(ArgumentError(
     "RandomTurnover, ActivityDependentTurnover)"))
 
 _check_unmonitored(c) = isempty(get(c.records, :data, ())) ? nothing : throw(ArgumentError(
-    "partition: monitors on the connection $(_owner_name(c)) are not supported (read the weights with `merged_weights` or `gather!`)"))
+    "partition: monitors on the connection $(_owner_name(c)) are not supported: the state of a turnover rule is held by the rule on the whole synapse, " *
+    "which has no samples of its own (record the weights of the synapse that it rewires)"))
 
 # ---- delays ---------------------------------------------------------------------------------------------------------------------
 

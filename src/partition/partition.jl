@@ -55,6 +55,7 @@ include("balanced_stimulus.jl")     # stimuli with fluctuating rates, per neuron
 include("turnover.jl")              # structural turnover of the whole synapse
 include("fire_log.jl")              # spikes of a slice for the `:fire` record
 include("monitors.jl")              # which partition records what
+include("component_monitors.jl")    # ... for connections and stimuli
 include("random_populations.jl")    # populations that draw random numbers: replicas and private streams
 include("checks/shared_objects.jl") # objects that two components have in common
 include("checks/targets.jl")        # vectors of the populations that the connections and stimuli read and write

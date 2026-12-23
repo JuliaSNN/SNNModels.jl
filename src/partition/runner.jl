@@ -130,6 +130,18 @@ function _update_all_columns!(pm::PartitionedModel, mine, barrier::PartitionBarr
     return nothing
 end
 
+# The weights of a connection that learns are the whole of them, which the partitions have updated together (`_update_all_columns!`): they are recorded after
+# the partitions have all finished, by the worker of the first one. Every worker decides from the clock of its own partition, since the others may have
+# started the next step, and from the monitors of the first partition, which holds them; without a monitor of the weights, or at a step that is not
+# sampled, nobody waits.
+function _record_learned_weights!(pm::PartitionedModel, mine, barrier::PartitionBarrier, plastic::Bool)
+    part = pm.parts[first(mine)]
+    _weights_sampled(first(pm.parts).learning, part.time) || return nothing
+    plastic && barrier_wait!(barrier)
+    1 in mine && foreach(c -> _record_in_step!(c.columns, part.time, _step_start(part.time)), part.learning)
+    return nothing
+end
+
 # ---- loops of a worker ----------------------------------------------------------------------------------------------------------
 # `mine`: indices of the partitions of the worker. The outbox buffers alternate, so a buffer is never written while it is read.
 
@@ -157,6 +169,7 @@ function _loop_in_step!(pm::PartitionedModel, mine, nsteps::Int, barrier::Partit
             end
         end
         plastic && !isempty(first(pm.parts).learning) && _update_all_columns!(pm, mine, barrier, dtr)
+        isempty(first(pm.parts).learning) || _record_learned_weights!(pm, mine, barrier, plastic)
     end
     return nothing
 end

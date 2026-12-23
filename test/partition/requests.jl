@@ -51,7 +51,7 @@ end
     outside = SynapseNormalization([EE]; param = MultiplicativeNorm(τ = 20ms))
     @test occursin("not in the model", refusal(() -> split_network(network([E], [outside]))))
     monitor!(EE, [:W])
-    @test occursin("monitors on the connection", refusal(() -> split_network(network([E], [EE]))))
+    @test split_network(network([E], [EE])) isa PartitionedModel          # the weights of a connection can be recorded
 end
 
 @testset "FORCE connections are refused by name" begin
@@ -73,16 +73,12 @@ end
     @test occursin("zero delay", refusal(() -> split_network(network([X, E], [SpikeRateSynapse(E, X; conn = dense)]); exchange = :block)))
 end
 
-@testset "monitors on a rule are refused by name: $name" for (name, key, rule) in (
-        ("normalisation (SynapseNormalization)", :W0, EE -> SynapseNormalization([EE]; name = "normalisation", param = MultiplicativeNorm(τ = 20ms))),
-        ("AggregateScaling", :Wt, EE -> AggregateScaling(300, [EE];
-                                                         param = AggregateScalingParameter(300, 10Hz; τ = 10ms, Wmin = 0.01, Wmax = 5.0))),
-        ("turnover (Turnover)", :p_rewire, EE -> MetaPlasticity(RandomTurnover(τ = 5.0f0, threshold = 0.2f0, μ = 1.0f0), EE; name = "turnover")))
-    net = ei_network(; meta = EE -> [rule(EE)])
+@testset "monitors on a turnover rule are refused by name" begin
+    net = ei_network(; meta = EE -> [MetaPlasticity(RandomTurnover(τ = 5.0f0, threshold = 0.2f0, μ = 1.0f0), EE; name = "turnover")])
     @test split_network(net) isa PartitionedModel
-    monitor!(net.C[5], [key])
+    monitor!(net.C[5], [:p_rewire])
     message = refusal(() -> split_network(net))
-    @test occursin("monitors on the connection $name", message)
+    @test occursin("monitors on the connection turnover (Turnover)", message) && occursin("whole synapse", message)
 end
 
 @testset "a component on a population outside the model is named" begin

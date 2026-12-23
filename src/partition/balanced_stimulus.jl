@@ -85,6 +85,8 @@ struct PrivateBalancedStimulus{ST<:BalancedStimulus} <: AbstractStimulus
     name::String
     param::BalancedParameter
     part::ST
+    ge::AbstractVector                   # the targets of `part`, for the monitors; the loop does not read them
+    gi::AbstractVector
     rng::Random.Xoshiro
     common::Random.Xoshiro
     targets::Dict
@@ -125,7 +127,7 @@ function _slice_stimulus(s::BalancedStimulus, param, pop, post, r::NeuronList, r
     targets = Dict(s.targets..., :post => post.id)
     param.same_input && return CommonRateStimulus(randstring(12), s.name, param, s.r[1:1], s.noise[1:1], ge, gi, rng, targets, Dict())
     part = _balanced_copy(s, length(r), ge, gi, s.r[r], s.noise[r])
-    return PrivateBalancedStimulus(randstring(12), s.name, param, part, rng, copy(rng), targets, Dict())
+    return PrivateBalancedStimulus(randstring(12), s.name, param, part, ge, gi, rng, copy(rng), targets, Dict())
 end
 
 function stimulate!(p::CommonRateStimulus, param::BalancedParameter, time::Time, dt::Float32)

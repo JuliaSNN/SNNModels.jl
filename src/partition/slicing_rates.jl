@@ -77,6 +77,33 @@ function _slice_rate_synapse(c::RateSynapse, layout::PartitionLayout, rates::Val
     return LocalRateSynapse(randstring(12), c.name, rows.param, rows, columns, positions, rows.targets, Dict())
 end
 
+# ---- records of a connection that learns ------------------------------------------------------------------------------------------
+# The variables of the rows are recorded in the step, as those of any connection. The weights are the whole of them, `columns.W`, which the partitions have
+# updated together: they are recorded after the meeting that follows the update (`_record_learned_weights!`).
+
+_recorder_of(c::LocalRateSynapse, key::Symbol) = key === :W ? c.columns : c.rows
+_record_in_step!(c::LocalRateSynapse, T::Time, start::ClockReading, first_sample::Bool = false) = _record_in_step!(c.rows, T, start, first_sample)
+function _record_first_sample!(c::LocalRateSynapse, T::Time)
+    _record_first_sample!(c.rows, T)
+    _record_first_sample!(c.columns, T)
+    return nothing
+end
+
+# Whether a weight of a connection that learns is sampled at the step of the clock `T`, with the rule of the recorder: the same answer in all the partitions.
+function _weights_sampled(learning, T::Time)
+    for c in learning
+        records = c.columns.records
+        isempty(records) && continue
+        meta = records[:meta]
+        for key in records[:data]
+            dense = get(meta[:mode], key, :legacy) === :dense
+            sampled = dense ? get_step(T) % meta[:period][key] == 0 : record_step(T, records[:sr][key])
+            sampled && return true
+        end
+    end
+    return false
+end
+
 # Weights of the rows, after the updates that all the partitions have made since the last call.
 @noinline function _take_weights!(c::LocalRateSynapse)
     W, whole, positions = c.rows.W, c.columns.W, c.positions
