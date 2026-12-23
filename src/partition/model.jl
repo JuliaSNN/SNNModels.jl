@@ -64,7 +64,8 @@ Result of [`partition`](@ref). `parts` are the partitions, `pops`, `conns` and `
 `slices[i][p]` the neurons of population `i` in partition `p` (an ascending list: a range, or `ScatteredNeurons`). `sources` are the indices of the
 populations that send spikes, `outboxes[k][p]` the spikes of the `k`-th source emitted by partition `p`, and `in_order[k]` tells whether its
 partitions follow one another in the population, so that their spikes need no merge. `turnovers` are the structural rules, which act on whole
-synapses. `monitors[i]` are the recorded variables of population `i`, `monitor_settings[i]` the monitors from which they come. `layouts` and
+synapses. `monitors[i]` are the recorded variables of population `i`, `monitor_settings[i]` the monitors from which they come; `conn_monitors[k]` and
+`stim_monitors[k]` (and their settings) are those of the `k`-th connection and stimulus. `layouts` and
 `conn_layouts` are the completed layouts of the populations and of the connections (`partition_layout`), empty if the model is not split. `D` is the
 exchange period in steps, `nblocks` the number of periods completed, `time` the clock of the original model, `streams` the kind of random streams.
 `interrupted`: a run has started and not ended, i.e. it was stopped by an error.
@@ -86,6 +87,10 @@ mutable struct PartitionedModel{FT<:AbstractFloat}
     const turnovers::Vector{WholeTurnover}
     const monitors::Vector{Vector{MonitoredVariable}}
     const monitor_settings::Vector{Dict{Symbol,Vector{Int}}}
+    const conn_monitors::Vector{Vector{MonitoredVariable}}
+    const conn_monitor_settings::Vector{Dict{Symbol,Vector{Int}}}
+    const stim_monitors::Vector{Vector{MonitoredVariable}}
+    const stim_monitor_settings::Vector{Dict{Symbol,Vector{Int}}}
     const layouts::Vector{PartitionLayout}
     const conn_layouts::Vector{PartitionLayout}
     const time::Time{FT}

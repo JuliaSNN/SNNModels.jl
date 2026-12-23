@@ -190,7 +190,7 @@ end
     flicker = UserModels.Flicker(; N = 64)
     for (population, monitor, reason) in (
             (Tripod(; N = 64), ([:ic],), "work array"), (PoissonPopulation(; N = 64), ([:randcache],), "work array"),
-            (IF(; N = 64), ([:N],), "number of neurons"), (Identity(; N = 64), ([:nwriters],), "belongs to the implementation"),
+            (Identity(; N = 64), ([:nwriters],), "belongs to the implementation"),
             (IF(; N = 64), ([:spikes],), "belongs to the implementation"), (flicker, ([:blocks],), "several values per neuron"),
             (UserModels.Flicker(; N = 64), ([:counts],), "does not store a value of type Dict"),
             (IF(; N = 64), ([(:v, [3, 65])],), "lists the neuron 65, which is not in 1:64"),

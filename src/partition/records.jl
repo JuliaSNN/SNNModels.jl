@@ -23,14 +23,16 @@ Before a run of `nsteps` steps: size the buffers of the original populations as 
 would overflow during the run, and point the dense records of the slices to their rows.
 """
 function _open_records!(pm::PartitionedModel, nsteps::Int, duration)
-    foreach(i -> _check_same_monitors(pm, i), eachindex(pm.pops))
+    components = _recorded_components(pm)
+    foreach(component -> _check_same_monitors(component.original, component.settings), components)
     _drop_cleared_spikes!(pm)                            # a cleared record can be told until its buffer is allocated again
-    foreach(pop -> _follow_records!(pop, ClockReading(pm.parts[1].time), get_time(pm.parts[1].time)), pm.pops)
-    _allocate_records!(pm.pops, (), (), pm.dt, duration)
-    for (i, pop) in enumerate(pm.pops), variable in pm.monitors[i]
-        variable.dense && _ensure_samples!(pop, variable.key, pm.parts[1].time, nsteps)
-        for (part, rows) in zip(pm.parts, variable.rows)
-            rows === nothing || _open_rows!(part.P[i], pop, variable, rows)
+    clock = ClockReading(pm.parts[1].time)
+    foreach(component -> _follow_records!(component.original, clock, get_time(pm.parts[1].time)), components)
+    _allocate_records!(pm.pops, pm.conns, pm.stims, pm.dt, duration)
+    for (; original, variables, forms) in components, variable in variables
+        variable.dense && _ensure_samples!(original, variable.key, pm.parts[1].time, nsteps)
+        for (form, rows) in zip(forms, variable.rows)
+            rows === nothing || _open_rows!(form, original, variable, rows)
         end
     end
     for part in pm.parts, (i, log) in part.firelogs
@@ -40,10 +42,31 @@ function _open_records!(pm::PartitionedModel, nsteps::Int, duration)
     return nothing
 end
 
-# The slices were given the monitors of population `i` by `partition`.
-function _check_same_monitors(pm::PartitionedModel, i::Int)
-    _monitor_settings(pm.pops[i]) == pm.monitor_settings[i] || throw(ArgumentError(
-        "run_partitioned!: the monitors of the population $(pm.pops[i].name) have changed since the call of `partition`"))
+"""
+    _recorded_components(pm) -> [(; original, variables, forms, settings)]
+
+The components of the model: populations, connections and stimuli, with their `MonitoredVariable`s, their forms in the partitions and the
+monitors that they had at the call of `partition`.
+"""
+function _recorded_components(pm::PartitionedModel)
+    component(original, variables, forms, settings) = (; original, variables, forms, settings)
+    out = NamedTuple[]
+    for (i, pop) in enumerate(pm.pops)
+        push!(out, component(pop, pm.monitors[i], Any[part.P[i] for part in pm.parts], pm.monitor_settings[i]))
+    end
+    for (k, c) in enumerate(pm.conns)
+        push!(out, component(c, pm.conn_monitors[k], Any[part.C[k] for part in pm.parts], pm.conn_monitor_settings[k]))
+    end
+    for (k, s) in enumerate(pm.stims)
+        push!(out, component(s, pm.stim_monitors[k], Any[part.S[k] for part in pm.parts], pm.stim_monitor_settings[k]))
+    end
+    return out
+end
+
+# The slices were given the monitors of the component `original` by `partition`.
+function _check_same_monitors(original, settings)
+    _monitor_settings(original) == settings || throw(ArgumentError(
+        "run_partitioned!: the monitors of $(_owner_description(original)) have changed since the call of `partition`"))
     return nothing
 end
 
@@ -58,7 +81,7 @@ function _drop_cleared_spikes!(pm::PartitionedModel)
 end
 
 # Room in the buffer of `key` for the samples of the next `nsteps` steps.
-function _ensure_samples!(pop::AbstractPopulation, key::Symbol, T::Time, nsteps::Int)
+function _ensure_samples!(pop, key::Symbol, T::Time, nsteps::Int)
     meta = pop.records[:meta]
     period = meta[:period][key]
     before = get_step(T) - (get_time(T) == 0)            # a model at time 0 is sampled before its first step
@@ -69,8 +92,9 @@ function _ensure_samples!(pop::AbstractPopulation, key::Symbol, T::Time, nsteps:
 end
 
 # Prepare the record of `variable` in the slice `q`, which writes the rows `rows` of every sample.
-function _open_rows!(q::AbstractPopulation, pop::AbstractPopulation, variable::MonitoredVariable, rows)
+function _open_rows!(form, pop, variable::MonitoredVariable, rows)
     (; key) = variable
+    q = _recorder_of(form, key)
     if variable.dense
         q.records[key] = _sample_rows(variable.role, pop.records[key], rows)
         for setting in (:allocated, :period)
@@ -102,7 +126,9 @@ function _reserve_logs!(part::Partition, pm::PartitionedModel, nsteps::Int)
 end
 
 # Record the slices of a partition at the time `T`: dense variables into the rows of the original buffers, spikes into the logs. `first_sample`: the sample
-# before the first step. The records of the original populations follow the clock once per run (`_open_records!`), those of the slices hold no time.
+# before the first step. The records of the original components follow the clock once per run (`_open_records!`), those of the slices hold no time.
+# The connections and stimuli record themselves after their update in the steps (the loop of the serial simulation does it); only the sample before the
+# first step is taken here, for all the components, as `record_zero!` does.
 function _record_partition!(part::Partition, T::Time, first_sample::Bool = false)
     for p in part.P
         isempty(p.records) || _record!(p, T, first_sample)
@@ -111,8 +137,11 @@ function _record_partition!(part::Partition, T::Time, first_sample::Bool = false
     for (i, log) in part.firelogs
         _log_spikes!(log, part.P[i], T, first_sample)
     end
+    first_sample && foreach(x -> _record_first_sample!(x, T), Iterators.flatten((part.C, part.S)))
     return nothing
 end
+
+_record_first_sample!(x, T::Time) = isempty(getfield(x, :records)) ? nothing : (_record!(x, T, true); nothing)
 
 # After a run: the samples taken by the partitions become part of the records of the original populations. The times of the `:fire` record
 # are set here too, whether its spikes are merged now or later.
@@ -120,23 +149,24 @@ function _close_records!(pm::PartitionedModel)
     for (i, log) in first(pm.parts).firelogs             # all the partitions logged the same steps
         _extend_sample_times!(pm.pops[i], :fire, log.start_time, log.end_time)
     end
-    for (i, pop) in enumerate(pm.pops), variable in pm.monitors[i]
-        _close_variable!(pop, variable, [part.P[i].records for part in pm.parts])
+    components = _recorded_components(pm)
+    for (; original, variables, forms) in components, variable in variables
+        _close_variable!(original, variable, [_recorder_of(form, variable.key).records for form in forms])
     end
     clock = pm.parts[1].time                             # the time of the last recorded step
-    foreach(pop -> _follow_records!(pop, ClockReading(clock), get_time(clock)), pm.pops)
+    foreach(component -> _follow_records!(component.original, ClockReading(clock), get_time(clock)), components)
     return nothing
 end
 
-# `records`: those of the slices. The partitions that record the variable took their samples at the same steps.
-function _close_variable!(pop::AbstractPopulation, variable::MonitoredVariable, records)
+# `records`: those of the forms of the component in the partitions. The partitions that record the variable took their samples at the same steps.
+function _close_variable!(pop, variable::MonitoredVariable, records)
     (; key, rows) = variable
     recording = findall(!isnothing, rows)
     one = records[first(recording)]
     if variable.dense
         pop.records[:meta][:allocated][key] = one[:meta][:allocated][key]
     else
-        _append_samples!(pop.records[key], variable, [records[p][key] for p in recording], rows[recording])
+        _append_samples!(pop.records[key], variable, [records[p][key] for p in recording], rows[recording], pop)
         foreach(p -> empty!(records[p][key]), recording)
     end
     _extend_sample_times!(pop, key, one[:start_time][key], get(one[:end_time], key, NaN))
@@ -144,9 +174,11 @@ function _close_variable!(pop::AbstractPopulation, variable::MonitoredVariable, 
 end
 
 # Samples that are not columns of an array: each is put together from its parts, `samples[k][s]` being the rows `rows[k]` of sample `s`.
-function _append_samples!(record::Vector, variable::MonitoredVariable, samples, rows)
+function _append_samples!(record::Vector, variable::MonitoredVariable, samples, rows, component)
     (; role, count) = variable
     role isa Shared && return append!(record, only(samples))
+    # the number of neurons of the whole component, not that of the slice that recorded it
+    role isa NeuronCount && return append!(record, fill(get_model_field(component, variable.key, component.records[:meta][:var_map], Time()), length(only(samples))))
     for s in eachindex(first(samples))
         part = first(samples)[s]
         whole = similar(part, role isa PerNeuron ? (count, size(part)[2:end]...) : (size(part)[1:(end-1)]..., count))

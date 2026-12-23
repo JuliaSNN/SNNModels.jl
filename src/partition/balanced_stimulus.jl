@@ -12,6 +12,10 @@ Outputs   the form of the stimulus in a partition, with its `stimulate!`, and `_
 # Targets of `s` in the slice `post` of its population `pop`. The stimulus holds the arrays that it writes (vectors, or row views of the receptor matrix),
 # and the name of the second one only.
 function _balanced_targets(s::BalancedStimulus, pop, post)
+    # the serial stimulus drives the first `N` neurons only, in the order of the population: which neurons a slice drives would depend on the slice
+    Int(s.N) < Int(pop.N) && throw(ArgumentError(
+        "partition: the stimulus $(_owner_name(s)) has N = $(Int(s.N)), fewer than the $(Int(pop.N)) neurons of the population $(pop.name): the serial run " *
+        "drives only the first N neurons, which the partitions do not reproduce. Build the stimulus with N equal to the size of the population"))
     places = (_counterpart(pop, post, s.ge), _counterpart(pop, post, s.gi))
     any(isnothing, places) && throw(ArgumentError(
         "partition: a target of the stimulus $(_owner_name(s)) is not a vector of the population $(pop.name): it was replaced after the construction, or " *
@@ -85,6 +89,8 @@ struct PrivateBalancedStimulus{ST<:BalancedStimulus} <: AbstractStimulus
     name::String
     param::BalancedParameter
     part::ST
+    ge::AbstractVector                   # the targets of `part`, for the monitors; the loop does not read them
+    gi::AbstractVector
     rng::Random.Xoshiro
     common::Random.Xoshiro
     targets::Dict
@@ -125,7 +131,7 @@ function _slice_stimulus(s::BalancedStimulus, param, pop, post, r::NeuronList, r
     targets = Dict(s.targets..., :post => post.id)
     param.same_input && return CommonRateStimulus(randstring(12), s.name, param, s.r[1:1], s.noise[1:1], ge, gi, rng, targets, Dict())
     part = _balanced_copy(s, length(r), ge, gi, s.r[r], s.noise[r])
-    return PrivateBalancedStimulus(randstring(12), s.name, param, part, rng, copy(rng), targets, Dict())
+    return PrivateBalancedStimulus(randstring(12), s.name, param, part, ge, gi, rng, copy(rng), targets, Dict())
 end
 
 function stimulate!(p::CommonRateStimulus, param::BalancedParameter, time::Time, dt::Float32)

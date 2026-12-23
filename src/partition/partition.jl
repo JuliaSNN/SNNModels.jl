@@ -55,14 +55,17 @@ include("balanced_stimulus.jl")     # stimuli with fluctuating rates, per neuron
 include("turnover.jl")              # structural turnover of the whole synapse
 include("fire_log.jl")              # spikes of a slice for the `:fire` record
 include("monitors.jl")              # which partition records what
+include("component_monitors.jl")    # ... for connections and stimuli
 include("random_populations.jl")    # populations that draw random numbers: replicas and private streams
 include("checks/shared_objects.jl") # objects that two components have in common
 include("checks/targets.jl")        # vectors of the populations that the connections and stimuli read and write
 include("model.jl")                 # `Partition`, `PartitionedModel`
+include("progress.jl")              # bar of a run, shown by one worker
 include("clock.jl")                 # clock of the partitions, and a reset of the clock of the model
 include("records.jl")               # records of a run: rows of the original buffers, logs of the spikes, `merge_records!`
 include("build.jl")                 # `partition`: checks and construction
 include("runner.jl")                # `run_partitioned!`, `sim!`, `train!`
 include("gather.jl")                # state of the partitions written back: `merged_weights`, `gather!`
+include("gather_block.jl")          # spikes in flight of an exchange period, put in the delay buffers of the synapses
 
 export gather!, merged_weights, partition, partition_layout, PartitionedModel, PartitionLayout, run_partitioned!, merge_records!, min_delay_steps

@@ -18,8 +18,6 @@ function _check_stimulus(s)
     partition_layout(s).draws === nothing && throw(ArgumentError(
         "partition: stimulus $(nameof(typeof(s))) with the parameter $(nameof(typeof(s.param))) is not supported by the partition runner " *
         "(supported: PoissonStimulus, CurrentStimulus, BalancedStimulus, PoissonStimulusLayer and SpikeTimeStimulus with the parameter types of the library)"))
-    isempty(get(s.records, :data, ())) || throw(ArgumentError(
-        "partition: monitors on the stimulus $(s.name) ($(nameof(typeof(s)))) are not supported"))
     return nothing
 end
 

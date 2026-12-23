@@ -160,9 +160,12 @@ exchanged in every step: a model in which they are read is not supported with `e
 
 # Records
 The monitors of the populations at the call of `partition` record in the original populations what the serial run records, also for a subset of the neurons
-(`monitor!(E, [(:v, [3, 1])])`), for values common to all neurons, and for samples that are not `Float32`. An `ArgumentError` names a monitor that is
-not supported: work arrays without a meaning between two steps, the bookkeeping of an update, the number of neurons, several values per neuron in one
-vector. Monitors of connections and stimuli are not supported. The monitors must not be changed after the call.
+(`monitor!(E, [(:v, [3, 1])])`), for values common to all neurons, and for samples that are not `Float32`. The monitors of connections and stimuli record, with
+the samples of the serial run (`component_monitors.jl`): the variables of the synapses (weights, efficacies, delays), of their plasticity rules (traces), of
+the normalisation and scaling rules, and the vectors that a stimulus writes. An `ArgumentError` names a monitor that cannot be reproduced: work arrays and the
+bookkeeping of an update (no meaning between two steps), several values per neuron in one vector, the structure of a synapse (its numbers are those of the slice),
+`:fire` of a connection or stimulus, the state of a turnover rule, and a value per synapse of a connection that a turnover rule moves (the synapses change
+partition). The monitors must not be changed after the call.
 
 # Populations and rules of the user
 A population or a plasticity rule that is not of the library is accepted if the meaning of its fields can be told; otherwise an
@@ -215,6 +218,9 @@ function partition(P::AbstractVector, C::AbstractVector, S::AbstractVector, npar
 
     # source populations: those with an outgoing synapse, or whose spikes are read by a rule that acts on the whole synapse
     index = Dict(p.id => i for (i, p) in enumerate(pops))
+    conn_monitors = [_is_monitored(c) ? _connection_monitors(c, layout, _connection_owners(c, index, pops, slices, conns)) : MonitoredVariable[]
+                     for (c, layout) in zip(conns, conn_layouts)]
+    stim_monitors = [_is_monitored(s) ? _stimulus_monitors(s, _stimulus_owners(s, index, pops, slices)) : MonitoredVariable[] for s in stims]
     sources = sort!(unique!([[index[c.targets[:pre]] for c in conns if c isa SpikeReader]; [index[c.targets[:post]] for c in conns if _has_traces(c)]]))
     foreach(i -> _check_spikes(pops[i], layouts[i]), sources)
     outboxes = [[Outbox(r, D) for r in slices[i]] for i in sources]
@@ -226,7 +232,7 @@ function partition(P::AbstractVector, C::AbstractVector, S::AbstractVector, npar
     rng = copy(Random.default_rng())
     shift = exchange === :block ? D : 0
     parts, turnovers = try
-        network = (; pops, conns, stims, slices, layouts, conn_layouts, monitors, index, sources, in_order, boards,
+        network = (; pops, conns, stims, slices, layouts, conn_layouts, monitors, conn_monitors, stim_monitors, index, sources, in_order, boards,
                    delays = Dict(c.id => _delay_for_slices(c, dt, shift) for c in conns if _is_transmitting(c)),
                    updates = Dict(c.id => (W = copy(c.W), columns = _balanced_columns(c.colptr, nparts)) for c in conns if c isa RateSynapse))
         built = map(1:nparts) do p
@@ -239,8 +245,11 @@ function partition(P::AbstractVector, C::AbstractVector, S::AbstractVector, npar
         copy!(Random.default_rng(), rng)
     end
     return PartitionedModel(Int(nparts), exchange, streams, D, dt, parts, pops, conns, stims, slices, sources, outboxes, in_order, turnovers,
-                            monitors, map(_monitor_settings, pops), layouts, conn_layouts, time, 0, false)
+                            monitors, map(_monitor_settings, pops), conn_monitors, map(_monitor_settings, conns), stim_monitors, map(_monitor_settings, stims),
+                            layouts, conn_layouts, time, 0, false)
 end
+
+_is_monitored(x) = !isempty(get(x.records, :data, ()))
 
 function partition(model::NamedTuple, nparts::Integer; dt, assignment = nothing, kwargs...)
     pop, syn, stim = _args_model((), model)
@@ -254,18 +263,20 @@ function _unsplit_model(P, C, S, dt::FT, exchange::Symbol, streams::Symbol, time
     whole = Partition{FT}(1, pops, conns, stims, Identity[], time, copy(Random.default_rng()))
     return PartitionedModel(1, exchange, streams, 1, dt, [whole], pops, conns, stims,
                             Vector{NeuronList}[[1:Int(p.N)] for p in pops], Int[], Vector{Outbox}[], Bool[], WholeTurnover[],
+                            Vector{MonitoredVariable}[], Dict{Symbol,Vector{Int}}[], Vector{MonitoredVariable}[], Dict{Symbol,Vector{Int}}[],
                             Vector{MonitoredVariable}[], Dict{Symbol,Vector{Int}}[], PartitionLayout[], PartitionLayout[], time, 0, false)
 end
 
 # Partition `p` of `network` (see `partition`: the parts of the model, the slices and what the partitions are cut from).
 function _build_partition(network, p::Int, dt::FT, time, rng, streams::Symbol) where {FT}
-    (; pops, stims, slices, layouts, monitors, index, sources, in_order, boards, conns) = network
+    (; pops, stims, slices, layouts, monitors, conn_monitors, stim_monitors, index, sources, in_order, boards, conns) = network
 
     P = AbstractPopulation[_slice_population(pop, slices[i][p], layouts[i]) for (i, pop) in enumerate(pops)]
     logs = [_mirror_monitors!(P[i], pop, monitors[i], p, slices[i][p]) for (i, pop) in enumerate(pops)]
     firelogs = Pair{Int,FireLog}[i => log for (i, log) in enumerate(logs) if log !== nothing]
     proxies = Identity[_proxy(pops[i]) for i in sources]
     C = _build_connections(network, p, P, proxies)
+    foreach((q, c, variables) -> _mirror_variables!(q, c, variables, p), C, conns, conn_monitors)
 
     S, noise = AbstractStimulus[], Pair{Int,Random.Xoshiro}[]
     for (k, (s, param)) in enumerate(zip(stims, _copy_parameters(stims)))
@@ -278,6 +289,7 @@ function _build_partition(network, p::Int, dt::FT, time, rng, streams::Symbol) w
         push!(S, _slice_stimulus(s, param, pops[i], P[i], slices[i][p], stream))
     end
     _seed_private_streams!(noise, rng, p)
+    foreach((q, s, variables) -> _mirror_variables!(q, s, variables, p), S, stims, stim_monitors)
     random = _random_updates(pops, layouts, [lists[p] for lists in slices], rng, streams)
 
     clock = Time{FT}()
