@@ -74,6 +74,14 @@ plastic_net(; kwargs...) = ei_network(; delay = :het, ltp = STDPGerstner(), stp 
     @test length(seen) == 2 * round(Int, 2 / PDT) && serial_differences(A, B) == String[]
 end
 
+@testset "declared in one line, as in the docstring" begin
+    hyperpolarise = LocalPerturbation((; P, t, _...) -> (3 <= t < 9 && (P[1].v .-= 0.1f0)))
+    A = serial_with(plastic_net(), hyperpolarise; plastic = false)
+    B = partitioned_with(plastic_net(), 3, hyperpolarise; plastic = false)
+    @test serial_differences(A, B) == String[]
+    @test !isempty(serial_differences(A, serial_with(plastic_net(), nothing; plastic = false)))
+end
+
 @testset "what the function is given" begin
     # the empty stimulus, which the partitions do not hold, keeps its position
     function build()
@@ -356,6 +364,40 @@ end
         only_one(; P, t, kwargs...) = t >= 5 && P[1].N == length(last(PSM._slices(300, 3, 16))) && error("my message")
         @test occursin("my message", local_error(only_one))
     end
+end
+
+# ---- which changes are seen ----------------------------------------------------------------------------------------------------
+
+@testset "a change is seen in a part of the entries" begin
+    P = [IF(; N = 5000, name = "E"), GLIF(; N = 1000, param = GLIFParameter(1), synapse = alpha_synapse(3), name = "G"), IZ(; N = 200)]
+    E, G, Z = P
+    EE = SpikingSynapse(E, E, :ge; conn = (p = 0.02, μ = 1.0), LTPParam = STDPGerstner())
+    print = PSM.Fingerprint([P; EE])
+    # number of calls until a change that is made in every call is seen
+    function calls_until_seen(change!; limit = 100)
+        for k in 1:limit
+            PSM._remember!(print)
+            @test !PSM._has_changed(print)
+            change!()
+            PSM._has_changed(print) && return k
+        end
+        return limit + 1
+    end
+
+    @testset "$name at once" for (name, change!) in (
+        "all neurons" => () -> (E.v .-= 1), "the first 50" => () -> (E.v[1:50] .+= 1), "50 neurons elsewhere" => () -> (E.v[1234:1283] .+= 1),
+        "last neuron" => () -> (E.v[end] += 1), "sign" => () -> (E.v .*= -1), "one receptor, a row of a matrix" => () -> (G.receptors.r2 .+= 1),
+        "50 neurons of a receptor" => () -> (G.receptors.r3[301:350] .+= 1), "weights" => () -> (EE.W .*= 1.5f0), "first trace" => () -> (EE.LTPVars.tpost[1] += 1),
+        "parameter" => () -> (Z.param = IZParameter(; a = rand())))
+        # wherever the reading starts
+        @test all(_ -> calls_until_seen(change!) == 1, 1:50)
+    end
+    @testset "one neuron, repeated" for i in (2, 777, 4999)
+        @test 1 <= calls_until_seen(() -> (E.v[i] += 1)) <= PSM._ENTRY_DISTANCE
+    end
+    # an array put in the place of another one between two calls is followed
+    Z.v = copy(Z.v)
+    @test calls_until_seen(() -> (Z.v .+= 1)) == 1
 end
 
 # ---- cost -----------------------------------------------------------------------------------------------------------------------

@@ -29,11 +29,22 @@ function _run_parallel!(plastic::Bool, P, C, S, dt::AbstractFloat, duration::Rea
         end
 
         _warn_inexact_slices(plan.pops, plan.slices)
-        pm = _split_model(plan)
-        run_partitioned!(pm, nsteps; plastic, duration, pbar, perturbation!, flush_subnormals = flush)
-        gather!(pm)
+        _run_and_gather!(_split_model(plan), nsteps; plastic, duration, pbar, perturbation!, flush_subnormals = flush)
         return time
     end
+end
+
+function _run_and_gather!(pm::PartitionedModel, nsteps::Int; kwargs...)
+    up_to_date = filter(!_is_older_than_partitions, pm.pops)
+    try
+        run_partitioned!(pm, nsteps; kwargs...)
+        gather!(pm)
+    catch
+        # the partitions are lost with this call: `save_model` must not ask for a `gather!` of them. A model marked before the call belongs to other partitions
+        _unmark_older_than_partitions!(up_to_date)
+        rethrow()
+    end
+    return nothing
 end
 
 # ---- arguments ------------------------------------------------------------------------------------------------------------------

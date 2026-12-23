@@ -101,7 +101,7 @@ function _perturb_partition!(calls::PerturbationCalls, pm::PartitionedModel, p::
     part, view, fingerprint = pm.parts[p], calls.views[p], calls.fingerprints[p]
     t = _elapsed(n, calls.grid...)
 
-    is_watched = !calls.has_acted[]
+    is_watched = !calls.has_acted[]                      # nobody has seen a change yet
     is_watched && _remember!(fingerprint)
     _mark_relays!(view)
     copy!(part.stream, Random.default_rng())
@@ -110,10 +110,17 @@ function _perturb_partition!(calls::PerturbationCalls, pm::PartitionedModel, p::
     _same_stream(part.stream) || _refuse_perturbation_draws(t)
     _check_same_components(view, t)
     _check_relays(view, t)
-    # the first partition that sees a change makes the comparison, on copies of the original model; the others go on. The first call was compared before the run
-    is_watched && _has_changed(fingerprint) && !Threads.atomic_xchg!(calls.has_acted, true) && n > 0 && _check_is_local(calls, pm, t)
+    is_watched && _has_changed(fingerprint) && _check_first_change(calls, pm, n, t)
 
     _follow_changes!(part)
+    return nothing
+end
+
+# The first partition that sees a change compares the call on copies of the original model; the others go on. The call before the first step (`n` = 0) was
+# compared before the run.
+function _check_first_change(calls::PerturbationCalls, pm::PartitionedModel, n::Int, t::Float64)
+    seen_by_another = Threads.atomic_xchg!(calls.has_acted, true)
+    seen_by_another || n == 0 || _check_is_local(calls, pm, t)
     return nothing
 end
 

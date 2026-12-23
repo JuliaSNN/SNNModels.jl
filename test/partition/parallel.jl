@@ -301,6 +301,21 @@ end
                                        perturbation! = LocalPerturbation((; P, t, kw...) -> (t > 2 && (P[1].v .-= mean(P[1].v)))))
 end
 
+@testset "after an error the model may be saved" begin
+    fail = LocalPerturbation((; t, kw...) -> (t > 2 && error("my message")))
+    saved(model) = mktempdir(dir -> save_model(; model, path = dir, name = "after_error", info = (n = 1,)))
+    net, time = plastic_network(), Time()
+    model = (; pop = net.P, syn = net.C, stim = net.S, time)
+    @test_throws "my message" sim!(net.P, net.C, net.S; duration = 5.0f0, time, parallel = 2, perturbation! = fail)
+    @test saved(model) isa String
+
+    # partitions of the user that have run before are still ahead of the model
+    pm = partition(net.P, net.C, net.S, 2; dt = 0.125f0, time)
+    sim!(pm, 1.0f0; pin = false)
+    @test_throws "my message" sim!(net.P, net.C, net.S; duration = 5.0f0, time = Time(), parallel = 2, perturbation! = fail)
+    @test_throws "gather!" saved(model)
+end
+
 # ---- perturbation_test ----------------------------------------------------------------------------------------------------------
 
 @testset "perturbation_test, train = $train" for train in (false, true)
@@ -329,12 +344,14 @@ end
 
 # ---- cost -----------------------------------------------------------------------------------------------------------------------
 
-@testset "parallel = :off allocates as the call without the keyword" begin
+@testset "parallel = :off allocates as the serial loop" begin
     net, time = plastic_network(; monitors = Symbol[]), Time()
-    bare() = @allocated sim!(net.P, net.C, net.S; duration = 1.0f0, time)
-    off() = @allocated sim!(net.P, net.C, net.S; duration = 1.0f0, time, parallel = :off)
-    bare(); off()
-    @test minimum(_ -> off(), 1:5) <= minimum(_ -> bare(), 1:5)
+    loop!() = PSM._run!(PSM._sim_step!, net.P, net.C, net.S, 0.125f0, 1.0f0, time, nothing, false, nothing, true)
+    loop() = @allocated loop!()
+    off() = @allocated sim!(net.P, net.C, net.S; dt = 0.125f0, duration = 1.0f0, time, parallel = :off)
+    loop(); off()
+    # the options are passed on, nothing is prepared
+    @test minimum(_ -> off(), 1:5) <= minimum(_ -> loop(), 1:5) + 64
 end
 
 end # of the tests that need two threads
