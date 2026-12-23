@@ -147,6 +147,20 @@ function SNNModels.integrate!(p::Linear, ::LinearParameter, dt::Float32)
 end
 SNNModels.synaptic_target(targets::Dict, p::Linear, sym, target) = (targets[:sym] = :g; (p.g, p.r))
 SNNModels.synaptic_target(targets::Dict, p::Linear) = SNNModels.synaptic_target(targets, p, :g, nothing)
+
+# The same population with the form of `synaptic_target` that has no name only, which a connection built from `(pre, post)` uses
+@snn_kw mutable struct Unnamed{VFT = Vector{Float32}} <: AbstractPopulation
+    id::String = randstring(12)
+    name::String = "Unnamed"
+    param::LinearParameter = LinearParameter()
+    N::Int32 = 100
+    r::VFT = zeros(Float32, N)
+    output::VFT = zeros(Float32, N)
+    g::VFT = zeros(Float32, N)
+    records::Dict = Dict()
+end
+SNNModels.integrate!(p::Unnamed, param::LinearParameter, dt::Float32) = SNNModels.integrate!(Linear(; p.id, p.name, p.N, p.r, p.g), param, dt)
+SNNModels.synaptic_target(targets::Dict, p::Unnamed) = (targets[:sym] = :g; (p.g, p.r))
 end
 
 @testset "a rate population of a user" begin
@@ -164,6 +178,23 @@ end
     Base.invokelatest() do
         for owners in (nothing, random_owners)
             test_exact(build; plastic = true, owners)
+        end
+    end
+end
+
+@testset "a population of a user whose target can be found without a name only" begin
+    @eval SNNModels.partition_layout(::UserRates.Unnamed) = PartitionLayout(; sends = SNNModels.SendsValues(:r))
+    Base.invokelatest() do
+        L, X, E = UserRates.Unnamed(; N = 64, name = "L"), Rate(; N = 64, name = "X"), IF(; N = 64, name = "E")
+        for c in (RateSynapse(X, L; μ = 1.0, p = 0.2, name = "XL"), SpikeRateSynapse(E, L; μ = 1.0, p = 0.2, name = "EL"))
+            error = try
+                partition(network([L, X, E], [c])..., 2; dt = PDT)
+                nothing
+            catch e
+                e
+            end
+            @test error isa ArgumentError
+            @test occursin("connection $(c.name)", error.msg) && occursin("`SNNModels.synaptic_target(targets::Dict, post::Unnamed, sym::Symbol, target)`", error.msg)
         end
     end
 end

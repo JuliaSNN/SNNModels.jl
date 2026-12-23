@@ -110,6 +110,16 @@ function _target_symbols(post, sym)
     return Symbol(str[1:k-1]), Symbol(str[k+1:end])
 end
 
+# The partitions find the target of a connection by its name, `synaptic_target(targets, post, sym, comp)`. A population of a user that defines only the form
+# without a name (the one that a connection built from `(pre, post)` uses) cannot be asked for it: say which method to define.
+function _check_named_target(c, post, sym, comp)
+    hasmethod(synaptic_target, Tuple{Dict{Symbol,Any},typeof(post),typeof(sym),typeof(comp)}) && return nothing
+    throw(ArgumentError(
+        "partition: connection $(_owner_name(c)) ends on the $(_describe(post)) ($(nameof(typeof(post)))), whose target the partitions find by its name " *
+        "`:$sym`: define `SNNModels.synaptic_target(targets::Dict, post::$(nameof(typeof(post))), sym::Symbol, target)`, which returns the vector of the " *
+        "target and the potential, as the form with two arguments does and sets `targets[:sym]`"))
+end
+
 """
     _slice_synapse(c, layout, proxy, post, r, delay) -> SpikingSynapse
 
@@ -127,6 +137,7 @@ function _slice_synapse(c::SpikingSynapse, layout::PartitionLayout, proxy::Ident
     # `delay_dist` only selects the type of the parameter, which is then replaced
     delay_dist = delay === nothing ? nothing : Distributions.Dirac(zero(float_type(c)))
     sym, comp = _target_symbols(post, c.targets[:sym])
+    _check_named_target(c, post, sym, comp)
     q = SpikingSynapse(proxy, post, sym, comp; conn = weights, delay_dist, LTPParam = slice(:LTPParam), STPParam = slice(:STPParam), name = c.name)
 
     delay === nothing || (q.param = slice(:param, delay))

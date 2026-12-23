@@ -29,7 +29,11 @@ function _check_target_type(c, slice, target)
 end
 
 # Target variable of `c` in the slice `post`; an `Identity` counts the connections that write to it.
-_target_in_slice(c, post) = first(synaptic_target(Dict{Symbol,Any}(), post, _target_symbols(post, c.targets[:sym])...))
+function _target_in_slice(c, post)
+    sym, comp = _target_symbols(post, c.targets[:sym])
+    _check_named_target(c, post, sym, comp)
+    return first(synaptic_target(Dict{Symbol,Any}(), post, sym, comp))
+end
 
 # The proxy holds the spikes of the whole presynaptic population.
 _slice_synapse(c::SpikeRateSynapse, layout::PartitionLayout, proxy::Identity, post, r::NeuronList, delay) =
