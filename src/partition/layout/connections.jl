@@ -30,6 +30,12 @@ partition_layout(x::RateSynapseParameter) = PartitionLayout(; roles = _all_field
 partition_layout(x::EmptySynapse) = PartitionLayout(; roles = _all_fields(x, Rebuilt()))
 
 # ---- parameters of the rules ---------------------------------------------------------------------------------------------------
+partition_layout(::RateSynapse) = PartitionLayout(; roles = _roles(
+    Rebuilt() => (:id, :colptr, :I, :rI, :rJ, :g, :targets, :records), Shared() => (:name,), PerSynapse() => (:W,), Constant() => (:param,)))
+partition_layout(::RateSpikeSynapse) = PartitionLayout(; roles = _roles(
+    Rebuilt() => (:id, :colptr, :I, :rJ, :g, :targets, :records), Shared() => (:name,), PerSynapse() => (:W,), Constant() => (:param,)))
+
+partition_layout(::RateSpikeSynapseParameter) = PartitionLayout()
 
 partition_layout(x::Union{NoLTP,NoSTP,LTP,STP,STDPGerstner,STDPConfavreux2025,STDPMexicanHat,STDPTriplet,STDPWeightDependent,STDPSymmetric,
                           STDPAntiSymmetric,iSTDPRate,iSTDPPotential,vSTDPParameter,vSTDPDenseParameter,MarkramSTPParameterTimestep,

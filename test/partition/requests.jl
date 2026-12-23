@@ -54,19 +54,23 @@ end
     @test occursin("monitors on the connection", refusal(() -> split_network(network([E], [EE]))))
 end
 
-@testset "connections of rate units are refused by name" begin
-    X, Y, E = Rate(N = 20), Rate(N = 20), IF(N = 20)
-    dense = ones(Float32, 20, 20)
-    for (connection, reason) in (
-            (RateSynapse(X, Y; conn = dense), "reads the rates of all its presynaptic neurons"),
-            (RateSpikeSynapse(SigmoidRate(N = 20), E, :ge; conn = dense), "reads the rates of all its presynaptic neurons"),
-            (FLSynapse(X, X), "reads the rates of all its presynaptic neurons"),
-            (PSM.FLSparseSynapse(X, X; p = 0.5), "reads the rates of all its presynaptic neurons"),
-            (PINningSynapse(X, X), "reads the rates of all its presynaptic neurons"),
-            (PSM.PINningSparseSynapse(X, X; p = 0.5), "reads the rates of all its presynaptic neurons"))
-        message = refusal(() -> split_network(network([X, Y, E], [connection])))
-        @test occursin(string(nameof(typeof(connection))), message) && occursin(reason, message)
+@testset "FORCE connections are refused by name" begin
+    X = Rate(N = 20)
+    for connection in (FLSynapse(X, X), PSM.FLSparseSynapse(X, X; p = 0.5), PINningSynapse(X, X), PSM.PINningSparseSynapse(X, X; p = 0.5))
+        message = refusal(() -> split_network(network([X], [connection])))
+        @test occursin("of type $(nameof(typeof(connection))) is not supported: every step sums over all its neurons", message)
+        @test occursin("neurons_per_thread", message)
     end
+end
+
+@testset "rates and an exchange period" begin
+    X, S, E = Rate(N = 20), SigmoidRate(N = 20), IF(N = 20)
+    dense = ones(Float32, 20, 20)
+    for connection in (RateSynapse(X, X; conn = dense, name = "XX"), RateSpikeSynapse(S, E, :ge; conn = dense, name = "SE"))
+        message = refusal(() -> split_network(network([X, S, E], [connection]); exchange = :block))
+        @test occursin(connection.name, message) && occursin("rates, which have no delay", message)
+    end
+    @test occursin("zero delay", refusal(() -> split_network(network([X, E], [SpikeRateSynapse(E, X; conn = dense)]); exchange = :block)))
 end
 
 @testset "monitors on a rule are refused by name: $name" for (name, key, rule) in (

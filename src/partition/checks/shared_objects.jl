@@ -67,7 +67,8 @@ end
 
 # Whether `c` has a rule that changes its weights.
 _learns(c::SpikingSynapse) = !(c.LTPParam isa NoLTP)
-_learns(c::SpikeRateSynapse) = false
+_learns(::RateSynapse) = true
+_learns(::Union{SpikeRateSynapse,RateSpikeSynapse}) = false
 
 # State of a stimulus, without the vector that it writes, which belongs to a population.
 const _STIMULUS_STATE = (:fire, :spikes, :spiking, :next_spike, :next_index, :last_call, :randcache, :r, :noise, :randcache_β)

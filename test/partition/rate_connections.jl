@@ -10,6 +10,9 @@ Outputs   tests: spikes, states, weights and records equal the serial run for ev
 
 const LINKS = (
     "spikes to rates" => (:spikes_to_rates,),
+    "rates to rates" => (:rates,),
+    "rates to spikes" => (:rates_to_spikes,),
+    "all connections" => (:spikes_to_rates, :rates, :rates_to_spikes),
 )
 
 # A partitioned run must be able to fail: the rate units move, and the connections change what they do.
@@ -22,6 +25,46 @@ input_of(net, name) = net.P[findfirst(p -> p.name == name, net.P)]
         unlinked = run_serial!(mixed_network(; links = ()); plastic)
         :spikes_to_rates in links && @test input_of(A, "X").x != input_of(unlinked, "X").x && input_of(A, "S").x != input_of(unlinked, "S").x
     end
+end
+
+@testset "the weights of the rates change, in both precisions" begin
+    for FT in (Float32, Float64), owners in (nothing, random_owners)
+        build() = mixed_network(; links = (:spikes_to_rates, :rates), FT, lr = 1e-2)
+        A = test_exact(build; plastic = true, owners)
+        XX(net) = net.C[findfirst(c -> c.name == "XX", net.C)]
+        @test eltype(XX(A).W) === FT && count(XX(A).W .!= XX(build()).W) > 0.9 * length(XX(A).W)
+        @test all(isfinite, XX(A).W)
+    end
+end
+
+@testset "rates onto dendrites and relays" begin
+    function with_rates(net, targets...)
+        S = SigmoidRate(; N = 100, name = "S", param = SigmoidRateParameter(θ = 0.5))
+        S.x .= randn(100)
+        links = [RateSpikeSynapse(S, net.P[1], target...; conn = (p = 0.3, μ = 5.0), name = "S $target") for target in targets]
+        back = SpikeRateSynapse(net.P[1], S; μ = 1.0, p = 0.2, name = "back")
+        return network([S, net.P...], [net.C..., links..., back], net.S), S
+    end
+    # the monitored population stays the first one of the comparison
+    reordered((net, S)) = network([net.P[2:end]..., S], net.C, net.S)
+    for owners in (nothing, random_owners)
+        test_exact(() -> reordered(with_rates(tripod_network(), (:glu, :d1), (:gaba, :s))); owners)
+        test_exact(() -> reordered(with_rates(relay_network(:layer), (:g,))); owners)
+    end
+end
+
+@testset "columns updated by the partitions" begin
+    for (colptr, nparts) in ((Int32[1, 3, 3, 10, 11], 2), (Int32[1, 1, 1], 3), (Int32[1, 100, 101], 4), (Int32.(1:7:701), 8))
+        columns = PSM._balanced_columns(colptr, nparts)
+        @test length(columns) == nparts && reduce(vcat, columns) == 1:length(colptr)-1
+    end
+    @test maximum(length, PSM._balanced_columns(Int32.(1:7:701), 8)) <= 14
+end
+
+@testset "a population that does not send its rates is named" begin
+    P, X = InhomogeneousPoisson(N = 64, name = "source", param = InhomogeneousPoissonParam(r0 = 20Hz)), Rate(N = 64)
+    PX = RateSynapse(P, X; conn = ones(Float32, 64, 64), name = "PX")
+    @test_throws "connection PX (RateSynapse) reads the rates of the population source" partition(network([P, X], [PX])..., 2; dt = PDT)
 end
 
 # Run `chunks` in partitions, written back and partitioned in another way between two runs; the last one is serial. `reset`: with the clock set to 0.

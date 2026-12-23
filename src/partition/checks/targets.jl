@@ -55,6 +55,18 @@ end
 _reads_potential(c::SpikingSynapse) = _reads_potential(c.LTPParam) || _reads_potential(c.STPParam)
 _reads_potential(rule) = true
 _reads_potential(::Union{NoLTP,NoSTP,STDPGerstner,STDPConfavreux2025,STDPMexicanHat,STDPTriplet,STDPWeightDependent,STDPSymmetric,STDPAntiSymmetric,
+# The values that a partition receives are those of the field that the population sends (`SendsValues`).
+function _check_connection_wiring(c::RateReader, q, pops, index, post, conns)
+    what, rows = "connection $(c.name)", _stored_rows(q)
+    _check_target(what, :g, c.g, rows.g, pops, post)
+    ends = c isa RateSynapse ? (:rJ => pops[index[c.targets[:pre]]], :rI => first(post)) : (:rJ => pops[index[c.targets[:pre]]],)
+    for (field, p) in ends
+        sent = partition_layout(p).sends.field
+        getfield(c, field) === getfield(p, sent) || _refuse_target(what, field, "`$sent` of the $(_describe(p))")
+    end
+    return nothing
+end
+
                          iSTDPRate,MarkramSTPParameterTimestep,MarkramSTPParameterEvent,MarkramSTPParameterHet}) = false
 
 # A rule that acts on synapses holds them, and its slice is given the synapses with their identifiers.

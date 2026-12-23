@@ -21,7 +21,8 @@ _current_weights(c::SpikingSynapse) = plasticity_value(c, :W)
 _current_weights(c) = c.W
 
 # Slices of the `k`-th connection, a synapse, and the neurons of every partition in its postsynaptic population.
-_slices_of_synapse(pm::PartitionedModel, k::Integer) = [part.C[k] for part in pm.parts], pm.slices[_target_position(pm, pm.conns[k])]
+_slices_of_synapse(pm::PartitionedModel, k::Integer) =
+    [_stored_rows(part.C[k]) for part in pm.parts], pm.slices[_target_position(pm, pm.conns[k])]
 
 # ---- connections ----------------------------------------------------------------------------------------------------------------
 
@@ -33,7 +34,7 @@ function _gather_connection!(c::SpikingSynapse, pm::PartitionedModel, k::Integer
     return nothing
 end
 
-function _gather_connection!(c::SpikeRateSynapse, pm::PartitionedModel, k::Integer)
+function _gather_connection!(c::Union{SpikeRateSynapse,RateReader}, pm::PartitionedModel, k::Integer)
     synapses, neurons = _slices_of_synapse(pm, k)
     _gather_fields!(c, synapses, pm.conn_layouts[k], Pieces(length(c.g), neurons, synapses))
     return nothing

@@ -11,7 +11,8 @@ Outputs   `_check_connection`, `min_delay_steps`, `_delay_for_slices`, `_slice_s
 
 # Connections that carry the activity of a population to another one, by what they read from it: its spikes, or a value per neuron.
 const SpikeReader = Union{SpikingSynapse,SpikeRateSynapse}
-_is_transmitting(c) = c isa SpikeReader
+const RateReader = Union{RateSynapse,RateSpikeSynapse}
+_is_transmitting(c) = c isa Union{SpikeReader,RateReader}
 
 # Throw an `ArgumentError` naming the connection if the partition runner cannot run it.
 function _check_connection(c::SpikingSynapse)
@@ -20,7 +21,7 @@ function _check_connection(c::SpikingSynapse)
         "partition runner"))
     return _check_unmonitored(c)
 end
-_check_connection(c::Union{SynapseNormalization,AggregateScaling,SpikeRateSynapse}) = _check_unmonitored(c)
+_check_connection(c::Union{SynapseNormalization,AggregateScaling,SpikeRateSynapse,RateReader}) = _check_unmonitored(c)
 _check_connection(::EmptySynapse) = nothing
 function _check_connection(c::Turnover)
     c.param isa RandomTurnover || throw(ArgumentError(
@@ -30,13 +31,14 @@ function _check_connection(c::Turnover)
 end
 
 # Connections of the library that cannot be split.
-_check_connection(c::Union{RateSynapse,RateSpikeSynapse,FLSynapse,FLSparseSynapse,PINningSynapse,PINningSparseSynapse}) = throw(ArgumentError(
-    "partition: connection $(c.name) of type $(nameof(typeof(c))) reads the rates of all its presynaptic neurons in every step (an exchange of " *
-    "continuous values): not supported by the partition runner, which exchanges spikes"))
+_check_connection(c::Union{FLSynapse,FLSparseSynapse,PINningSynapse,PINningSparseSynapse}) = throw(ArgumentError(
+    "partition: connection $(c.name) of type $(nameof(typeof(c))) is not supported: every step sums over all its neurons (the readout and the recursive " *
+    "least squares), so that the partitions would wait for each other several times per step. Use the serial simulation, or `neurons_per_thread` for the " *
+    "other components of the model"))
 
 _check_connection(c) = throw(ArgumentError(
     "partition: connection type $(nameof(typeof(c))) is not supported by the partition runner " *
-    "(supported: SpikingSynapse, SpikeRateSynapse, SynapseNormalization, AggregateScaling, RandomTurnover)"))
+    "(supported: SpikingSynapse, SpikeRateSynapse, RateSynapse, RateSpikeSynapse, SynapseNormalization, AggregateScaling, RandomTurnover)"))
 
 _check_unmonitored(c) = isempty(get(c.records, :data, ())) ? nothing : throw(ArgumentError(
     "partition: monitors on the connection $(_owner_name(c)) are not supported (read the weights with `merged_weights` or `gather!`)"))
@@ -134,7 +136,7 @@ _assign!(dest::Vector, src::AbstractVector) = copyto!(resize!(dest, length(src))
 # ---- delays of a slice ----------------------------------------------------------------------------------------------------------
 
 """
-    _delay_for_slices(c, dt, shift) -> SpikingSynapseDelayParameter or nothing
+    _delay_for_slices(c, dt, shift) -> parameter or nothing
 
 Delay parameter of `c` from which the partitions are cut, or `nothing` if their synapses have no delay. `shift`: steps by which the
 proxies are late (0 in `:in_step` mode). `c` is not modified.

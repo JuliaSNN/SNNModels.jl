@@ -56,6 +56,10 @@ function _exchange_period(C, exchange::Symbol, D, dt)
         return 1
     end
 
+    rates = [c.name for c in C if c isa RateReader]
+    isempty(rates) || throw(ArgumentError(
+        "partition: connection(s) $rates transmit rates, which have no delay: every partition needs the rates of the others in the step in which they are " *
+        "computed, not supported with exchange = :block; use :in_step"))
     any(c -> partition_layout(c).sends isa SendsReduction, C) && throw(ArgumentError(
         "partition: RandomTurnover moves synapses between partitions and needs them at the same step: not supported with " *
         "exchange = :block, use :in_step"))
@@ -149,8 +153,9 @@ the rate of a `BalancedStimulus` with `same_input = true`,
 
 # Populations
 All exported populations are supported except `HetRec`, whose somas read the dendrites of other neurons. The rate units (`Rate`, `SigmoidRate`,
-`WilsonCowan`) are split as any other, and receive spikes through a `SpikeRateSynapse`; the connections that read their rates (`RateSynapse`,
-`RateSpikeSynapse`, the FORCE connections) are not supported (`ArgumentError`).
+`WilsonCowan`) are split as any other, with the connections `SpikeRateSynapse`, `RateSynapse` (and its weight update) and `RateSpikeSynapse`. Their rates are
+exchanged in every step: a model in which they are read is not supported with `exchange = :block`, since rates have no delay. The FORCE connections (`FLSynapse`,
+`PINningSynapse` and their sparse forms) are not supported: every step sums over all their neurons.
 
 # Records
 The monitors of the populations at the call of `partition` record in the original populations what the serial run records, also for a subset of the neurons
@@ -209,17 +214,20 @@ function partition(P::AbstractVector, C::AbstractVector, S::AbstractVector, npar
 
     # source populations: those with an outgoing synapse
     index = Dict(p.id => i for (i, p) in enumerate(pops))
-    sources = sort!(unique!(Int[index[c.targets[:pre]] for c in conns if _is_transmitting(c)]))
+    sources = sort!(unique!(Int[index[c.targets[:pre]] for c in conns if c isa SpikeReader]))
     foreach(i -> _check_spikes(pops[i], layouts[i]), sources)
     outboxes = [[Outbox(r, D) for r in slices[i]] for i in sources]
     in_order = Bool[_in_order(slices[i]) for i in sources]
+
+    boards = _value_boards(pops, layouts, conns, index)
 
     # the constructors draw identifiers from the stream of the caller: it is saved first and restored at the end
     rng = copy(Random.default_rng())
     shift = exchange === :block ? D : 0
     parts, turnovers = try
-        network = (; pops, conns, stims, slices, layouts, conn_layouts, monitors, index, sources, in_order,
-                   delays = Dict(c.id => _delay_for_slices(c, dt, shift) for c in conns if _is_transmitting(c)))
+        network = (; pops, conns, stims, slices, layouts, conn_layouts, monitors, index, sources, in_order, boards,
+                   delays = Dict(c.id => _delay_for_slices(c, dt, shift) for c in conns if _is_transmitting(c)),
+                   updates = Dict(c.id => (W = copy(c.W), columns = _balanced_columns(c.colptr, nparts)) for c in conns if c isa RateSynapse))
         built = map(1:nparts) do p
             part = _build_partition(network, p, dt, time, rng, streams)
             p == 1 && _check_wiring(network, part)           # the same for all partitions
@@ -250,7 +258,7 @@ end
 
 # Partition `p` of `network` (see `partition`: the parts of the model, the slices and what the partitions are cut from).
 function _build_partition(network, p::Int, dt::FT, time, rng, streams::Symbol) where {FT}
-    (; pops, stims, slices, layouts, monitors, index, sources, in_order) = network
+    (; pops, stims, slices, layouts, monitors, index, sources, in_order, boards, conns) = network
 
     P = AbstractPopulation[_slice_population(pop, slices[i][p], layouts[i]) for (i, pop) in enumerate(pops)]
     logs = [_mirror_monitors!(P[i], pop, monitors[i], p, slices[i][p]) for (i, pop) in enumerate(pops)]
@@ -276,26 +284,36 @@ function _build_partition(network, p::Int, dt::FT, time, rng, streams::Symbol) w
     unchecked_draws = findall(_draws_unknown, layouts)
     merged_sources = [Int(pops[i].N) for (i, ordered) in zip(sources, in_order) if !ordered]
     merging = MergeBuffer(maximum(merged_sources; init = 0), length(slices[1]))
-    part = Partition{FT}(p, P, C, S, proxies, clock, copy(rng); noise, random, firelogs, unchecked_draws, merging)
+    writers = Pair{Int,ValueWriter}[board.source => ValueWriter(board, slices[board.source][p]) for board in boards]
+    readers = _value_readers(conns, C, Dict(board.source => board for board in boards), index)
+    part = Partition{FT}(p, P, C, S, proxies, clock, copy(rng); noise, random, firelogs, unchecked_draws, merging, writers, readers)
     _seed_private_streams!(part.population_noise, rng, p, _population_seed)
     return part
 end
 
 # Connections of partition `p`, in the order of the model. The synapses are built first: the metaplasticity objects refer to them.
 function _build_connections(network, p::Int, P, proxies)
-    (; conns, conn_layouts, slices, index, sources, delays) = network
+    (; conns, conn_layouts, slices, index, sources, delays, boards, updates) = network
     proxy_of = Dict(i => proxy for (i, proxy) in zip(sources, proxies))
+
+    board_of = Dict(board.source => board for board in boards)
 
     sliced = Dict{String,AbstractConnection}()
     for (c, layout) in zip(conns, conn_layouts)
         _is_transmitting(c) || continue
         pre, post = index[c.targets[:pre]], index[c.targets[:post]]
-        sliced[c.id] = _slice_synapse(c, layout, proxy_of[pre], P[post], slices[post][p], delays[c.id])
+        if c isa RateSynapse
+            (; W, columns) = updates[c.id]
+            sliced[c.id] = _slice_rate_synapse(c, layout, board_of[pre], P[post], slices[post][p], W, columns[p])
+        else
+            source = c isa SpikeReader ? proxy_of[pre] : board_of[pre]
+            sliced[c.id] = _slice_synapse(c, layout, source, P[post], slices[post][p], delays[c.id])
+        end
     end
     return AbstractConnection[_build_connection(c, layout, sliced, network, p, P) for (c, layout) in zip(conns, conn_layouts)]
 end
 
-_build_connection(c::SpikeReader, layout, sliced, network, p, P) = sliced[c.id]
+_build_connection(c::Union{SpikeReader,RateReader}, layout, sliced, network, p, P) = sliced[c.id]
 _build_connection(::EmptySynapse, layout, sliced, network, p, P) = EmptySynapse()
 function _build_connection(c, layout, sliced, network, p, P)
     ids = c.targets[:synapses]
