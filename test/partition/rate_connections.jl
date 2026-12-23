@@ -61,6 +61,50 @@ end
     @test maximum(length, PSM._balanced_columns(Int32.(1:7:701), 8)) <= 14
 end
 
+# A population of a user with rates, defined outside the package.
+module UserRates
+using SNNModels, Random
+using SNNModels: @snn_kw, AbstractPopulation, AbstractPopulationParameter
+struct LinearParameter <: AbstractPopulationParameter end
+@snn_kw mutable struct Linear{VFT = Vector{Float32}} <: AbstractPopulation
+    id::String = randstring(12)
+    name::String = "Linear"
+    param::LinearParameter = LinearParameter()
+    N::Int32 = 100
+    r::VFT = zeros(Float32, N)
+    output::VFT = zeros(Float32, N)
+    g::VFT = zeros(Float32, N)
+    records::Dict = Dict()
+end
+function SNNModels.integrate!(p::Linear, ::LinearParameter, dt::Float32)
+    for i in 1:p.N
+        p.r[i] += dt * (0.1f0 - p.r[i] + 0.1f0 * p.g[i])
+        p.g[i] = 0
+    end
+end
+SNNModels.synaptic_target(targets::Dict, p::Linear, sym, target) = (targets[:sym] = :g; (p.g, p.r))
+SNNModels.synaptic_target(targets::Dict, p::Linear) = SNNModels.synaptic_target(targets, p, :g, nothing)
+end
+
+@testset "a rate population of a user" begin
+    build() = begin
+        Random.seed!(1)
+        E, L, X = IF(; N = 100, name = "E"), UserRates.Linear(; N = 200, name = "L"), Rate(; N = 200, name = "X")
+        monitor!(E, :fire; RATE_SIZE...)
+        monitor!(L, [:r]; SAMPLE_SIZE...)
+        input = PoissonStimulus(E, :ge; param = PoissonFixed(rate = 4kHz, μ = 3.0f0))
+        return network([E, L, X], [RateSynapse(L, X; μ = 1.0, p = 0.2, name = "LX"), RateSynapse(X, L; μ = 1.0, p = 0.2, name = "XL"),
+                                   SpikeRateSynapse(E, L; μ = 1.0, p = 0.2, name = "EL")], [input])
+    end
+    @test_throws "declare `sends = SNNModels.SendsValues(:r)`" partition(build()..., 2; dt = PDT)
+    @eval SNNModels.partition_layout(::UserRates.Linear) = PartitionLayout(; sends = SNNModels.SendsValues(:r))
+    Base.invokelatest() do
+        for owners in (nothing, random_owners)
+            test_exact(build; plastic = true, owners)
+        end
+    end
+end
+
 @testset "a population that does not send its rates is named" begin
     P, X = InhomogeneousPoisson(N = 64, name = "source", param = InhomogeneousPoissonParam(r0 = 20Hz)), Rate(N = 64)
     PX = RateSynapse(P, X; conn = ones(Float32, 64, 64), name = "PX")

@@ -177,6 +177,14 @@ To make the draws of the serial run, every partition updates a copy of the whole
 `streams = :replay` for both kinds of draws, with `:independent` for common draws. A population with such draws cannot receive the input of a
 synapse or of a stimulus in these cases (`ArgumentError`), since a partition has the input of its own neurons only.
 
+# A population of rate units
+A connection that reads the rates of a population (`RateSynapse`, `RateSpikeSynapse`) needs those of the neurons of all partitions. Name the field that holds
+them, one value per neuron, computed by the update and not changed by the connections; it is exchanged in every step, if a connection reads it:
+
+```julia
+SNNModels.partition_layout(::MyRates) = PartitionLayout(; sends = SNNModels.SendsValues(:r))
+```
+
 # What the update must respect
 The update of a neuron reads the state of this neuron, its input and the common values. Two violations are detected during a run, for the
 fields and the draws that are not declared:
