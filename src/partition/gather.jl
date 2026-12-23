@@ -136,7 +136,7 @@ _is_updated_in_place(x::AbstractArray, y::AbstractArray) = typeof(x) === typeof(
     gather!(pm::PartitionedModel) -> pm
 
 Write the state of the partitions into the original model: neuron state, structure and weights of the synapses, spikes in flight,
-plasticity variables, state of the stimuli and of the random populations, and clock. The model can then be
+plasticity variables, state of the stimuli and of the random populations, clock, and the parameters that a `perturbation!` has changed. The model can then be
 continued with `sim!` / `train!`, saved, or partitioned again. Until `gather!` the original model holds the state at the start of the partitioned run, and
 `save_model` of it is an `ArgumentError`; after it the model is saved as a serial one, and a loaded model can be partitioned and continued
 (the file holds no random stream, in a serial run neither).
@@ -176,6 +176,7 @@ function gather!(pm::PartitionedModel)
         _gather_stimulus!(s, [part.S[k] for part in pm.parts], pm.slices[target])
     end
 
+    pm.is_perturbed && _gather_parameters!(pm)
     pm.exchange === :block && _deliver_spikes_in_flight!(pm)
 
     update_time!(pm.time, pm.parts[1].time)

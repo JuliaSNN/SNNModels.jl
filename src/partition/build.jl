@@ -197,14 +197,29 @@ function partition(P::AbstractVector, C::AbstractVector, S::AbstractVector, npar
     _check_exchange(exchange)
     assigned = assignment === nothing ? nothing : _assigned_neurons(P, nparts, assignment)
     nparts == 1 && return _unsplit_model(P, C, S, dt, exchange, streams, time)
+
+    slices = assigned === nothing ? _aligned_slices(P, nparts, align) : assigned
+    plan = _plan_partition(P, C, S, slices; dt, exchange, D, streams, time)
+    _warn_inexact_slices(plan.pops, slices)
+    return _split_model(plan)
+end
+
+_aligned_slices(P, nparts, align) = Vector{NeuronList}[_slices(Int(p.N), nparts, align) for p in P]
+
+"""
+    _plan_partition(P, C, S, slices; dt, exchange, D, streams, time) -> NamedTuple
+
+Check that the model can be split into the slices `slices[i][p]` (neurons of population `i` in partition `p`), and collect what the construction needs: the
+components, their layouts, the monitors and the wiring. Nothing is built or changed, and no random number is drawn.
+"""
+function _plan_partition(P, C, S, slices; dt, exchange::Symbol, D, streams::Symbol, time)
     _check_partition_request(P, C, S)
     D = _exchange_period(C, exchange, D, dt)
 
     pops = AbstractPopulation[p for p in P]
     conns = AbstractConnection[c for c in C]
     stims = AbstractStimulus[s for s in S if !(s isa EmptyStimulus)]
-    slices = assigned === nothing ? Vector{NeuronList}[_slices(Int(p.N), nparts, align) for p in pops] : assigned
-    _warn_inexact_slices(pops, slices)
+    stim_slots = _positions_of_stimuli(S)
 
     layouts = PartitionLayout[_population_layout_of(p) for p in pops]
     conn_layouts = PartitionLayout[_complete_layout(c) for c in conns]
@@ -223,17 +238,26 @@ function partition(P::AbstractVector, C::AbstractVector, S::AbstractVector, npar
     stim_monitors = [_is_monitored(s) ? _stimulus_monitors(s, _stimulus_owners(s, index, pops, slices)) : MonitoredVariable[] for s in stims]
     sources = sort!(unique!([[index[c.targets[:pre]] for c in conns if c isa SpikeReader]; [index[c.targets[:post]] for c in conns if _has_traces(c)]]))
     foreach(i -> _check_spikes(pops[i], layouts[i]), sources)
-    outboxes = [[Outbox(r, D) for r in slices[i]] for i in sources]
-    in_order = Bool[_in_order(slices[i]) for i in sources]
-
     boards = _value_boards(pops, layouts, conns, index)
+    in_order = Bool[_in_order(slices[i]) for i in sources]
+    return (; pops, conns, stims, stim_slots, slices, layouts, conn_layouts, monitors, conn_monitors, stim_monitors, index, sources, in_order, boards,
+            dt, exchange, D, streams, time)
+end
+
+# Position, among the stimuli that are not empty, of every stimulus of the model; 0 for an empty one.
+_positions_of_stimuli(S) = (n = 0; Int[s isa EmptyStimulus ? 0 : (n += 1) for s in S])
+
+# The partitioned model of a plan (`_plan_partition`). The components of the model are only read.
+function _split_model(plan)
+    (; pops, conns, stims, slices, index, sources, in_order, dt, exchange, D, streams, time) = plan
+    nparts = length(first(slices))
+    outboxes = [[Outbox(r, D) for r in slices[i]] for i in sources]
 
     # the constructors draw identifiers from the stream of the caller: it is saved first and restored at the end
     rng = copy(Random.default_rng())
     shift = exchange === :block ? D : 0
     parts, turnovers = try
-        network = (; pops, conns, stims, slices, layouts, conn_layouts, monitors, conn_monitors, stim_monitors, index, sources, in_order, boards,
-                   delays = Dict(c.id => _delay_for_slices(c, dt, shift) for c in conns if _is_transmitting(c)),
+        network = (; plan..., delays = Dict(c.id => _delay_for_slices(c, dt, shift) for c in conns if _is_transmitting(c)),
                    updates = Dict(c.id => (W = copy(c.W), columns = _balanced_columns(c.colptr, nparts)) for c in conns if c isa RateSynapse))
         built = map(1:nparts) do p
             part = _build_partition(network, p, dt, time, rng, streams)
@@ -244,9 +268,9 @@ function partition(P::AbstractVector, C::AbstractVector, S::AbstractVector, npar
     finally
         copy!(Random.default_rng(), rng)
     end
-    return PartitionedModel(Int(nparts), exchange, streams, D, dt, parts, pops, conns, stims, slices, sources, outboxes, in_order, turnovers,
-                            monitors, map(_monitor_settings, pops), conn_monitors, map(_monitor_settings, conns), stim_monitors, map(_monitor_settings, stims),
-                            layouts, conn_layouts, time, 0, false)
+    return PartitionedModel(nparts, exchange, streams, D, dt, parts, pops, conns, stims, plan.stim_slots, slices, sources, outboxes, in_order, turnovers,
+                            plan.monitors, map(_monitor_settings, pops), plan.conn_monitors, map(_monitor_settings, conns), plan.stim_monitors,
+                            map(_monitor_settings, stims), plan.layouts, plan.conn_layouts, time, 0, false, false)
 end
 
 _is_monitored(x) = !isempty(get(x.records, :data, ()))
@@ -261,10 +285,10 @@ function _unsplit_model(P, C, S, dt::FT, exchange::Symbol, streams::Symbol, time
     _check_serial_threading()
     pops, conns, stims = AbstractPopulation[P...], AbstractConnection[C...], AbstractStimulus[S...]
     whole = Partition{FT}(1, pops, conns, stims, Identity[], time, copy(Random.default_rng()))
-    return PartitionedModel(1, exchange, streams, 1, dt, [whole], pops, conns, stims,
+    return PartitionedModel(1, exchange, streams, 1, dt, [whole], pops, conns, stims, collect(eachindex(stims)),
                             Vector{NeuronList}[[1:Int(p.N)] for p in pops], Int[], Vector{Outbox}[], Bool[], WholeTurnover[],
                             Vector{MonitoredVariable}[], Dict{Symbol,Vector{Int}}[], Vector{MonitoredVariable}[], Dict{Symbol,Vector{Int}}[],
-                            Vector{MonitoredVariable}[], Dict{Symbol,Vector{Int}}[], PartitionLayout[], PartitionLayout[], time, 0, false)
+                            Vector{MonitoredVariable}[], Dict{Symbol,Vector{Int}}[], PartitionLayout[], PartitionLayout[], time, 0, false, false)
 end
 
 # Partition `p` of `network` (see `partition`: the parts of the model, the slices and what the partitions are cut from).

@@ -16,6 +16,9 @@ Connections that read rates get those of the whole population in the same way, o
 What is cut and how is declared per type (`partition_layout`, folder `layout/`): the role of every field, what the component sends to the other
 partitions and whose random numbers it draws. The slices, `gather!` and the records read this description.
 
+A function that changes the model before every step (`perturbation!`) is called by every partition with its own pieces, if it is declared to act neuron by
+neuron (`LocalPerturbation`, folder `perturbation/`).
+
 Two exchange modes (keyword `exchange`):
 - `:in_step` (default). Serial order of a step: (A) stimuli, integration and spike detection of all populations; (B) all connections.
   The partitions run A, meet at one barrier, and run B with the spikes of this same step. Any delay is allowed, zero included.
@@ -64,7 +67,12 @@ include("progress.jl")              # bar of a run, shown by one worker
 include("clock.jl")                 # clock of the partitions, and a reset of the clock of the model
 include("records.jl")               # records of a run: rows of the original buffers, logs of the spikes, `merge_records!`
 include("build.jl")                 # `partition`: checks and construction
+include("perturbation/declaration.jl")         # `LocalPerturbation`
+include("perturbation/fingerprint.jl")         # whether a call has changed something
+include("perturbation/call.jl")                # calls of a `perturbation!` by the partitions
+include("checks/local_perturbation.jl")        # a function that is not local
 include("runner.jl")                # `run_partitioned!`, `sim!`, `train!`
+include("gather_parameters.jl")     # ... of what only a `perturbation!` changes
 include("gather.jl")                # state of the partitions written back: `merged_weights`, `gather!`
 include("gather_block.jl")          # spikes in flight of an exchange period, put in the delay buffers of the synapses
 

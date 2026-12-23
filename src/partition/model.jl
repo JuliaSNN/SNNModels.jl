@@ -61,6 +61,7 @@ end
     PartitionedModel
 
 Result of [`partition`](@ref). `parts` are the partitions, `pops`, `conns` and `stims` the original objects (`stims` without the empty stimuli),
+`stim_slots` the position in `stims` of every stimulus of the model (0 for an empty one),
 `slices[i][p]` the neurons of population `i` in partition `p` (an ascending list: a range, or `ScatteredNeurons`). `sources` are the indices of the
 populations that send spikes, `outboxes[k][p]` the spikes of the `k`-th source emitted by partition `p`, and `in_order[k]` tells whether its
 partitions follow one another in the population, so that their spikes need no merge. `turnovers` are the structural rules, which act on whole
@@ -68,7 +69,8 @@ synapses. `monitors[i]` are the recorded variables of population `i`, `monitor_s
 `stim_monitors[k]` (and their settings) are those of the `k`-th connection and stimulus. `layouts` and
 `conn_layouts` are the completed layouts of the populations and of the connections (`partition_layout`), empty if the model is not split. `D` is the
 exchange period in steps, `nblocks` the number of periods completed, `time` the clock of the original model, `streams` the kind of random streams.
-`interrupted`: a run has started and not ended, i.e. it was stopped by an error.
+`interrupted`: a run has started and not ended, i.e. it was stopped by an error. `is_perturbed`: a `perturbation!` has run,
+which may have changed the parameters too.
 """
 mutable struct PartitionedModel{FT<:AbstractFloat}
     const nparts::Int
@@ -80,6 +82,7 @@ mutable struct PartitionedModel{FT<:AbstractFloat}
     const pops::Vector{AbstractPopulation}
     const conns::Vector{AbstractConnection}
     const stims::Vector{AbstractStimulus}
+    const stim_slots::Vector{Int}
     const slices::Vector{Vector{NeuronList}}
     const sources::Vector{Int}
     const outboxes::Vector{Vector{Outbox}}
@@ -96,4 +99,5 @@ mutable struct PartitionedModel{FT<:AbstractFloat}
     const time::Time{FT}
     nblocks::Int
     interrupted::Bool
+    is_perturbed::Bool
 end

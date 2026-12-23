@@ -29,6 +29,10 @@ struct PartitionBarrier
 end
 PartitionBarrier(n::Integer) = PartitionBarrier(PaddedCounter(), PaddedCounter(), PaddedCounter(), Int(n))
 
+# Thrown at the barrier when another worker has failed.
+struct WorkerAborted <: Exception end
+Base.showerror(io::IO, ::WorkerAborted) = print(io, "partition runner: another worker failed, run aborted")
+
 abort_barrier!(b::PartitionBarrier) = (@atomic :release b.aborted.value = 1; nothing)
 
 """
@@ -46,7 +50,7 @@ Return when all `b.n` workers have called it; no-op for one worker.
         @atomic :release b.round.value = round + 1
     else
         while (@atomic :acquire b.round.value) == round
-            (@atomic :acquire b.aborted.value) != 0 && error("partition runner: another worker failed, run aborted")
+            (@atomic :acquire b.aborted.value) != 0 && throw(WorkerAborted())
             GC.safepoint()                   # a waiting worker must not block a garbage collection
             ccall(:jl_cpu_pause, Cvoid, ())
         end
