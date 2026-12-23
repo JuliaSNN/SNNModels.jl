@@ -46,8 +46,6 @@ end
     @test occursin("UnknownPopulation", refusal(() -> split_network(network([UnknownPopulation("u", "u", 20)]))))
     E = IF(N = 20)
     EE = SpikingSynapse(E, E, :ge; conn = (p = 0.5, μ = 1.0))
-    balanced = Stimulus(BalancedParameter(r0 = 1kHz), E, :ge)
-    @test occursin("BalancedStimulus", refusal(() -> split_network(network([E], [], [balanced]))))
     activity = MetaPlasticity(ActivityDependentTurnover(τ = 50.0f0), EE)
     @test occursin("ActivityDependentTurnover", refusal(() -> split_network(network([E], [EE, activity]))))
     outside = SynapseNormalization([EE]; param = MultiplicativeNorm(τ = 20ms))

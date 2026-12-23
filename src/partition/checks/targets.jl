@@ -21,7 +21,7 @@ function _check_wiring(network, part)
         c isa EmptySynapse || _check_connection_wiring(c, q, pops, index, neurons_of(c), conns)
     end
     for (s, q) in zip(stims, part.S)
-        # the target of a `CurrentStimulus` is found by the vector itself
+        # the targets of a `CurrentStimulus` and of a `BalancedStimulus` are found by the vectors themselves
         hasfield(typeof(s), :g) && _check_target("stimulus $(_owner_name(s))", :g, s.g, q.g, pops, neurons_of(s))
     end
     return nothing

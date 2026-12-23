@@ -217,6 +217,7 @@ end
     _ts("partition_rates",        "partition/rate_connections.jl")
     _ts("partition_monitors",     "partition/monitors.jl")
     _ts("replayed_stimuli",       "partition/replayed_stimuli.jl")
+    _ts("balanced_stimulus",      "partition/balanced_stimulus.jl")
     _ts("independent_streams",    "partition/independent_streams.jl")
     _ts("partition_turnover",     "partition/turnover.jl")
     _ts("partition_continuation", "partition/continuation.jl")

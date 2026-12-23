@@ -131,8 +131,9 @@ The stream of the model starts from the stream of the calling task at the call o
 Neither `partition` nor the runs change the stream of the caller; `gather!` sets it to the stream with which the model goes on. Two
 models partitioned one after the other therefore receive the same random numbers, unless the caller seeds or draws in between.
 
-Draws are of two kinds. Private noise belongs to one neuron: `PoissonStimulus`, `CurrentNoise`, and the spikes of `PoissonPopulation` and
+Draws are of two kinds. Private noise belongs to one neuron: `PoissonStimulus`, `CurrentNoise`, `BalancedStimulus`, and the spikes of `PoissonPopulation` and
 `InhomogeneousPoisson`. All others are common to the neurons: the spikes of a `PoissonLayer`, a rate function of `PoissonVariable` that draws,
+the rate of a `BalancedStimulus` with `same_input = true`,
 `RandomTurnover`, and `VariablePoisson`, whose neurons follow one random rate.
 
 - `streams = :replay`: every partition holds a copy of the stream and makes all the draws of the serial simulation, using those of its own

@@ -67,7 +67,8 @@ end
 
 # ---- stimuli --------------------------------------------------------------------------------------------------------------------
 
-# `s`: original stimulus, `q`: the stimulus of a partition; the state of a stimulus is the same in all of them.
+# `s`: original stimulus, `parts`: the stimulus of every partition, whose neurons are `neurons`. The state of most stimuli is the same in all of them.
+_gather_stimulus!(s, parts, neurons) = _gather_stimulus!(s, first(parts))
 _gather_stimulus!(s::PoissonStimulus, q) = _restore_state!(s.param, q.param)
 _gather_stimulus!(s::CurrentStimulus, q) = nothing        # its parameter is constant, its target is a field of the population
 function _gather_stimulus!(s::Union{PoissonStimulusLayer,SpikeTimeStimulus}, q)
@@ -156,7 +157,10 @@ function gather!(pm::PartitionedModel)
     for (k, c) in enumerate(pm.conns)
         _gather_connection!(c, pm, k)
     end
-    foreach(_gather_stimulus!, pm.stims, pm.parts[1].S)
+    for (k, s) in enumerate(pm.stims)
+        target = findfirst(p -> p.id == s.targets[:post], pm.pops)
+        _gather_stimulus!(s, [part.S[k] for part in pm.parts], pm.slices[target])
+    end
 
     update_time!(pm.time, pm.parts[1].time)
     copy!(Random.default_rng(), _stream_after(pm.parts))

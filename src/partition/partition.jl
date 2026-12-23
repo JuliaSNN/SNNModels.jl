@@ -47,6 +47,7 @@ include("slicing_rates.jl")         # slices of the connections of rate units
 include("streams.jl")               # private streams of the partitions
 include("slicing_stimuli.jl")       # slices of the stimuli
 include("private_stimuli.jl")       # stimuli with private noise per neuron
+include("balanced_stimulus.jl")     # stimuli with fluctuating rates, per neuron or common
 include("turnover.jl")              # structural turnover of the whole synapse
 include("fire_log.jl")              # spikes of a slice for the `:fire` record
 include("monitors.jl")              # which partition records what

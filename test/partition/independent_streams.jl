@@ -61,7 +61,6 @@ rows(input, slice) = view(input, slice, :)
     @test partition(net.P, net.C, net.S, 2; dt = PDT).streams === :replay            # the default
     @test_throws "streams must be :replay or :independent" partition(net.P, net.C, net.S, 2; dt = PDT, streams = :shared)
     @test_throws ArgumentError partition(net.P, net.C, net.S, 2; dt = PDT, streams = :shared)
-    @test_throws "is not supported" independent(network([net.P[1]], [], [Stimulus(BalancedParameter(r0 = 1kHz), net.P[1], :ge)]), 2)
 end
 
 # ---- statistics of private noise -------------------------------------------------------------------------------------------------

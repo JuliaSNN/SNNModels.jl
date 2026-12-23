@@ -13,5 +13,6 @@ _draws_if(known::Bool, draws) = PartitionLayout(; draws = known ? draws : nothin
 
 partition_layout(s::PoissonStimulus) = _draws_if(s.param isa Union{PoissonFixed,PoissonInterval,PoissonVariable}, PrivateDraws())
 partition_layout(s::CurrentStimulus) = _draws_if(s.param isa CurrentNoise, PrivateDraws())
+partition_layout(s::BalancedStimulus) = _draws_if(true, PrivateDraws())      # a rate common to all neurons is drawn on the common stream
 partition_layout(s::PoissonStimulusLayer) = _draws_if(s.param isa Union{PoissonLayer,PoissonLayerHet}, CommonDraws())
 partition_layout(s::SpikeTimeStimulus) = _draws_if(s.param isa SpikeTimeStimulusParameter, CommonDraws())

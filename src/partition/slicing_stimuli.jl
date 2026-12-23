@@ -3,7 +3,7 @@ Slices of the stimuli: the input of the neurons `r` of the target population.
 
 A layer (`PoissonStimulusLayer`, `SpikeTimeStimulus`) is run whole in every partition, with the weights onto the local neurons only: its
 spikes are common to all partitions, and it draws from the common stream (`streams.jl`). A stimulus with private noise per neuron is
-replaced by its form for a partition (`private_stimuli.jl`).
+replaced by its form for a partition (`private_stimuli.jl`, `balanced_stimulus.jl`).
 The parameters are copied: a stimulus may change them during a run (e.g. `PoissonVariable.variables`).
 
 Inputs    a stimulus of the model, the slice of its target population and the stream of its private noise.
@@ -17,7 +17,7 @@ function _check_stimulus(s)
     s isa EmptyStimulus && return nothing
     partition_layout(s).draws === nothing && throw(ArgumentError(
         "partition: stimulus $(nameof(typeof(s))) with the parameter $(nameof(typeof(s.param))) is not supported by the partition runner " *
-        "(supported: PoissonStimulus, CurrentStimulus, PoissonStimulusLayer and SpikeTimeStimulus with the parameter types of the library)"))
+        "(supported: PoissonStimulus, CurrentStimulus, BalancedStimulus, PoissonStimulusLayer and SpikeTimeStimulus with the parameter types of the library)"))
     isempty(get(s.records, :data, ())) || throw(ArgumentError(
         "partition: monitors on the stimulus $(s.name) ($(nameof(typeof(s)))) are not supported"))
     return nothing
