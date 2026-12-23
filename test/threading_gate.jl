@@ -74,10 +74,8 @@ function _gate_network(; delay = true)
     pre = SM.PoissonPopulation(N = 500, param = PoissonParameter(60Hz))
     post = IF(N = 900, param = IFParameter(τm = 20ms, R = 0.06, El = -60mV, Vt = -50mV, Vr = -60mV))
     kw = delay ? (; delay_dist = SM.Uniform(0.2ms, 3.0ms)) : (;)
-    # WAITS FOR PHASE 3 (one delay per pair with a plasticity rule): the plastic synapse has one common delay until then
-    common = delay ? (; delay_dist = SM.Dirac(1.5ms)) : (;)
     plastic = SpikingSynapse(pre, post, :ge; conn = (p = 0.2, μ = 5.0), LTPParam = SM.STDPGerstner(A_pre = 5e-3, A_post = -5e-3),
-                             STPParam = SM.MarkramSTPParameterEvent(), common...)
+                             STPParam = SM.MarkramSTPParameterEvent(), kw...)
     fixed = SpikingSynapse(pre, post, :ge; conn = (p = 0.2, μ = 1.0), kw...)
     return (P = [pre, post], C = [plastic, fixed], plastic = plastic, fixed = fixed)
 end

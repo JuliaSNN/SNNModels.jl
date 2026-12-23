@@ -17,19 +17,25 @@ steps, `ceil(delay / dt)`, at the first `forward!` and whenever `dt` changes.
 
 One delay common to all synapses: the spike lists of the last steps wait in a ring, and the list that arrives is delivered with the
 weight ``W_{ij}`` and the efficacy ``\rho_{ij}`` of the arrival step; the plasticity rules read the same list (`arrival/spike_ring.jl`).
-Different delays, only without plasticity rule: the increments ``W_{ij}\,\rho_{ij}``, evaluated at emission, wait in a ring buffer
-indexed by arrival step.
+One delay per pair: a spike is put in the queue of the arrival step of each of its synapses, delivered with the weight of this step and with the efficacy
+computed at its emission; the plasticity rules read the same queues (`arrival/arrival_events.jl`). Without plasticity rule, and if no normalisation, scaling or
+turnover acts on the synapse, the weights are taken as constant while a spike is in flight: the increments ``W_{ij}\,\rho_{ij}``, evaluated at emission, wait in a
+ring buffer indexed by arrival step. For weights that you change yourself during a run, call `SNNModels.expect_weight_changes!(c)`.
 
 # Fields
 - `delaytime::Vector{FT}`: delay of each synapse (ms) in the CSC order of `W`, or one value common to all synapses.
 - `delaysteps::Vector{Int32}`: the same in steps of the `dt` of the last `forward!`.
-- `buffer::Matrix{FT}`: `Npost x (max(delaysteps) + 1)` ring of pending increments, indexed from `pos` (different delays only).
+- `buffer::Matrix{FT}`: `Npost x (max(delaysteps) + 1)` ring of pending increments, indexed from `pos` (one delay per pair and constant weights).
 - `dt::Vector{FT}`: the step `delaysteps` was computed for (`NaN` before the first `forward!`).
 - `pos::Vector{Int}`: ring slot (0-based) of the current step.
-- `spike_ring::Vector{Vector{Int32}}`: spike lists of the last `d + 1` steps (one common delay only).
-- `drain::Vector{Int}`: steps left to deliver the increments of `buffer` after a change from different delays to a common one.
+- `spike_ring::Vector{Vector{Int32}}`: spike lists of the last `max(delaysteps) + 1` steps (not if the increments wait in `buffer`).
+- `drain::Vector{Int}`: steps left to deliver the increments of `buffer` after a change from the buffer to the spike lists.
 - `stored::Bool`: whether the spikes of the present step are in the ring, which has not turned yet; `false` between two steps.
 - `flags::Vector{Bool}`: scratch of `arriving_flags`.
+- `efficacy_ring::Vector{Vector{FT}}`: efficacy of every spike in `spike_ring` (one delay per pair and a short-term rule).
+- `weights_change::Bool`: whether something else than a plasticity rule changes the weights (`expect_weight_changes!`).
+- `pair_traces::Bool`: whether the long-term rule has one presynaptic trace per synapse (one delay per pair).
+- `events::ArrivalEvents`: queues of the spikes in flight, which follow from the other fields (not saved).
 """
 SpikingSynapseDelayParameter
 
@@ -44,6 +50,10 @@ const SpikeRing = Vector{Vector{Int32}}   # spike lists of the last steps (arriv
     drain::VPT = [0]
     stored::Bool = false
     flags::VBT = Bool[]
+    efficacy_ring::Vector{VFT} = Vector{typeof(delaytime)}()
+    weights_change::Bool = false
+    pair_traces::Bool = false
+    events::ArrivalEvents{VFT} = ArrivalEvents{typeof(delaytime)}()
 end
 
 # Delay in steps of `dt`, rounded up; 1e-4 steps of tolerance for the rounding error of the quotient. Stored as Int32.
@@ -58,12 +68,16 @@ end
 function _delay_steps!(param::SpikingSynapseDelayParameter, dt::AbstractFloat, Npost::Int)
     @unpack delaytime, delaysteps = param
     (param.dt[1] == dt && length(delaysteps) == length(delaytime)) && return nothing
+    same_dt = isnan(param.dt[1]) || param.dt[1] == dt      # `NaN` after a rewiring
     resize!(delaysteps, length(delaytime))
     for s in eachindex(delaytime)
         delaysteps[s] = _delay_in_steps(delaytime[s], dt)
     end
     nslots = Int(isempty(delaysteps) ? 0 : maximum(delaysteps)) + 1
     size(param.buffer, 2) == nslots || (param.buffer = zeros(eltype(param.buffer), 0, nslots))   # rows: _delay_buffer!
+    # other delays for the same step: the spikes in flight are kept; with another step their arrival steps no longer exist
+    same_dt && length(delaytime) > 1 && !isempty(param.spike_ring) && length(param.spike_ring) != nslots && _keep_recent_lists!(param, nslots)
+    param.events.valid = false
     param.pos[1] = clamp(param.pos[1], 0, nslots - 1)
     param.dt[1] = dt
     return nothing
@@ -132,8 +146,13 @@ this arrival step.
 The plasticity rules, long-term and short-term, see a presynaptic spike when it arrives at the synapse, and a postsynaptic spike at once.
 With a delay ``d`` the synapse behaves as without delay for a presynaptic spike train shifted by ``d``: the pairing interval of STDP is
 ``t_{post} - (t_{pre} + d)``. The weight and the efficacy that are delivered are those of the arrival step, before the updates of this step.
-A synapse with a rule needs one delay common to all its synapses (e.g. `delay_dist = Dirac(1ms)`); different delays are an `ArgumentError`.
-A rule of your own must read the arriving spikes, see [`sees_arrivals`](@ref).
+With one delay per pair every synapse has its own presynaptic trace: `LTPVars.tpre` (`r1`, `r2`, `tr_x`, `tr_y`, `x` of the other rules) holds one value per synapse in the
+order of `W`, what this synapse sees, instead of one per presynaptic neuron. A synapse created by `update_sparse_matrix!` starts with the trace 0; one that is moved to
+another target keeps its trace. The state of a short-term rule stays that of the presynaptic neuron, at the emission of its spikes: a spike
+emitted while the rule runs (`train!`) carries its efficacy to every synapse; one emitted while it does not run is delivered with the efficacy `ρ` that the synapse has
+at the arrival. `vSTDPParameter` needs one delay common to all synapses (e.g. `delay_dist = Dirac(1ms)`), different delays are an `ArgumentError`; its
+clock-driven form `vSTDPDenseParameter` accepts them.
+A rule of your own must read the arriving spikes, see [`sees_arrivals`](@ref), and needs one common delay.
 
 # Arguments
 - `pre`, `post`: populations (`AbstractPopulation`).
@@ -142,7 +161,7 @@ A rule of your own must read the arriving spikes, see [`sees_arrivals`](@ref).
 - `conn`: either a `NamedTuple` of `sparse_matrix` options (`p` or `ρ`, `μ`, `σ`, `dist`, `rule`,
   `γ`, `kmin`) or an explicit `Npost x Npre` matrix (dense or sparse, any element type).
 - `delay_dist`: optional `Distribution`; one delay (ms) per synapse is drawn from it (stored once if all
-  drawn delays are equal, e.g. `Dirac(d)`, which a synapse with a plasticity rule needs).
+  drawn delays are equal, e.g. `Dirac(d)`).
 - `dt`: unused (kept for backward compatibility).
 - `LTPParam`: long-term plasticity rule (`STDPGerstner`, `STDPTriplet`, `STDPWeightDependent`,
   `iSTDPRate`, `vSTDPParameter`, ...). Applied only when the network is run with `train!`;
@@ -305,6 +324,7 @@ function SpikingSynapse(
             post_spikes = spike_index(post),
         )
     needs_transpose(c) && ensure_transpose!(c)
+    _is_plastic(c) && _ensure_pair_traces!(c)
     return c
 end
 
@@ -328,6 +348,7 @@ _ensure_rule_arrays!(c) = c
 function _ensure_rule_arrays!(c::SpikingSynapse)
     needs_transpose(c) && !has_transpose(c) && ensure_transpose!(c)
     c.STPParam isa NoSTP || length(c.ρ) == length(c.W) || materialize_efficacy!(c)
+    _ensure_pair_traces!(c)
     return c
 end
 
@@ -374,6 +395,7 @@ function update_plasticity!(c::SpikingSynapse; LTP = nothing, STP = nothing)
         _same_plasticity_types(c.LTPParam, LTP, c.LTPVars, vars) || throw(_plasticity_type_error("LTP"))
         c.LTPParam = LTP
         c.LTPVars = vars
+        c.param isa SpikingSynapseDelayParameter && (c.param.pair_traces = false)     # the new state has one trace per neuron
     end
     if !isnothing(STP)
         vars = plasticityvariables(STP, Npre, Npost)
@@ -406,9 +428,14 @@ result has the type, memory and per-step work of a synapse built without plastic
 is 1 again (to freeze `ρ` instead, keep the rule and call `set_STP!(c, false)`).
 
 # What is shared
-`W`, the connectivity, `g`, `v_post`, `fireI`, `fireJ`, `param` (delays and delay queue), `records`, `id`, `name`, the spike
+`W`, the connectivity, `g`, `v_post`, `fireI`, `fireJ`, `param` (delays and spikes in flight), `records`, `id`, `name`, the spike
 lists, the chunk cache and any kept rule with its state are the same objects in `c` and in the result: use only one of the
 two in a model, or `deepcopy(c)` first. A `SynapseNormalization` or `AggregateScaling` built on `c` keeps using `c`.
+
+# Different delays per synapse
+The result has its own `param`, which shares the delays and the spikes in flight, and its own presynaptic traces, one per synapse. If `c` had no rule, its spikes in flight
+are delivered at their arrival, but a new long-term rule does not see them arrive: `c` keeps what they add to the target, not the spikes. Call
+`SNNModels.expect_weight_changes!(c)` when `c` is built to keep the spikes, so that the rule sees them.
 
 # Records
 `:W`, `:ρ` and the population records continue across the switch. A rule variable continues if the new rule has it
@@ -444,6 +471,7 @@ function with_plasticity(c::SpikingSynapse; LTP = nothing, STP = nothing)
     fields[:VFT] = typeof(c.W)
     fields[:VIT] = typeof(c.I)
     fields[:GT] = typeof(c.g)
+    fields[:param] = _with_new_rule(c.param; long_term = !isnothing(LTP), short_term = !isnothing(STP))
     if !isnothing(LTP)
         fields[:LTPParam] = LTP
         fields[:LTPVars] = plasticityvariables(LTP, Npre, Npost)
@@ -471,6 +499,7 @@ function with_plasticity(c::SpikingSynapse; LTP = nothing, STP = nothing)
     end
     new = SpikingSynapse(; fields...)
     needT && ensure_transpose!(new)                        # no-op when shared; fills the fresh vectors otherwise
+    _is_plastic(new) && _ensure_pair_traces!(new)
     isnothing(LTP) || _close_rule_records!(new, :LTPVars)
     isnothing(STP) || _close_rule_records!(new, :STPVars)
     return new
@@ -598,9 +627,9 @@ release_spikes!(c::SpikingSynapse) = (_disarm!(c.pre_spikes); _disarm!(c.post_sp
 @doc raw"""
     forward!(c::SpikingSynapse, param::SpikingSynapseDelayParameter, dt, T)
 
-Delayed transmission. One delay common to all synapses: add ``W_{ij}\rho_{ij}`` to `c.g[i]` for the spikes that arrive in this step. Different delays:
-add each increment to the ring buffer of target ``i`` at its arrival step, then add the arrivals of the current step to `c.g`. See
-`SpikingSynapseDelayParameter`.
+Delayed transmission: add ``W_{ij}\rho_{ij}`` to `c.g[i]` for the spikes that arrive in this step, from the list that arrives (one delay common to all synapses) or
+from the queue of this step (one delay per pair). One delay per pair and constant weights: add each increment to the ring buffer of target ``i`` at its arrival step,
+then add the arrivals of the current step to `c.g`. See `SpikingSynapseDelayParameter`.
 """
 function forward!(c::SpikingSynapse, param::SpikingSynapseDelayParameter, dt::AbstractFloat, T::Time)
     @unpack colptr, I, W, g = c
@@ -609,6 +638,9 @@ function forward!(c::SpikingSynapse, param::SpikingSynapseDelayParameter, dt::Ab
     if _use_spike_ring(c)                          # one common delay (delay_kernels.jl)
         _store_emitted_spikes!(c, param, dt)       # done by `update_traces!` in a plastic step
         return _forward_spike_ring!(c, param, Npost)
+    elseif _uses_arrival_events(c, param)          # one per pair (arrival/arrival_events.jl)
+        _store_emitted_spikes!(c, param, dt)
+        return _forward_arrival_events!(c, param, Npost)
     end
     _delay_buffer!(c, param, Npost)
     @unpack delaysteps, buffer = param

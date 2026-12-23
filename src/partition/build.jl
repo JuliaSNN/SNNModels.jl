@@ -64,6 +64,7 @@ function _exchange_period(C, exchange::Symbol, D, dt)
     isempty(turnovers) || throw(ArgumentError(
         "partition: $(join(turnovers, ", ")) moves synapses between partitions and needs them at the same step: not supported with " *
         "exchange = :block, use :in_step"))
+    foreach(_check_block_connection, C)
     undelayed = [c.name for c in C if _is_transmitting(c) && min_delay_steps((c,), dt) == 0]
     isempty(undelayed) || throw(ArgumentError(
         "partition: synapse(s) $undelayed have zero delay: in :block mode a spike cannot reach another partition in the step it is " *
@@ -206,6 +207,8 @@ function partition(P::AbstractVector, C::AbstractVector, S::AbstractVector, npar
     slices = assigned === nothing ? Vector{NeuronList}[_slices(Int(p.N), nparts, align) for p in pops] : assigned
     _warn_inexact_slices(pops, slices)
 
+    # delays written into a synapse since its last step: its traces must have their final form before they are cut
+    foreach(c -> c isa SpikingSynapse && _is_plastic(c) && _ensure_pair_traces!(c), conns)
     layouts = PartitionLayout[_population_layout_of(p) for p in pops]
     conn_layouts = PartitionLayout[_complete_layout(c) for c in conns]
     _check_shared_objects(pops, layouts, conns, conn_layouts, stims, time)

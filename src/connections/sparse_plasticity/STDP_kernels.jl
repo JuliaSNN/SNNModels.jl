@@ -128,6 +128,14 @@ end
     end
 end
 
+# same, without the spike times
+@inline function _increment_traces!(x, spikes::AbstractVector{Int32}, a::Real)
+    @inbounds for k in spikes
+        x[k] += a
+    end
+    return nothing
+end
+
 """
     _spike_set!(x, last, spikes, t, a)
 
@@ -417,6 +425,89 @@ end
     else
         foreach_chunk_c(Npost) do ch, rng
             _post_spike_pass_c!(f, W, rowptr, index, J, spikes_post, first(rng), last(rng), Wmin, Wmax)
+        end
+    end
+    return nothing
+end
+
+#=
+Passes over the synapses that a spike reaches, with one delay per pair
+----------------------------------------------------------------------
+The presynaptic spikes of the step are `ArrivalEvents` instead of a list of neurons: a queue of synapses for each chunk of targets. The operations on a
+synapse, their order (presynaptic pass, postsynaptic pass, clamp, trace increment) and the threads are those of the passes above. A synapse is at most once in
+the queue of a step. The presynaptic trace is stored per synapse, so the rules do not read the index `j` of the presynaptic neuron, which is given as 0.
+=#
+const _NO_PRE = Int32(0)
+
+@inline function _arrival_pass!(f::F, W, I, queue::ArrivalQueue, Wmin, Wmax) where {F}
+    @inbounds for k in 1:queue.n
+        s = queue.synapse[k]
+        W[s] = clamp(W[s] + f(W[s], I[s], _NO_PRE, s), Wmin, Wmax)
+    end
+    return nothing
+end
+@inline function _arrival_add!(f::F, W, I, queue::ArrivalQueue) where {F}
+    @inbounds for k in 1:queue.n
+        s = queue.synapse[k]
+        W[s] += f(W[s], I[s], _NO_PRE, s)
+    end
+    return nothing
+end
+
+# clamp the synapses touched in this step in one chunk: those that a spike reaches, and the inputs of the targets that fired
+@inline function _clamp_touched_c!(W, queue::ArrivalQueue, rowptr, index, spikes_post, lo, hi, Wmin, Wmax)
+    @inbounds for k in 1:queue.n
+        s = queue.synapse[k]
+        W[s] = clamp(W[s], Wmin, Wmax)
+    end
+    @inbounds for i in spikes_post
+        (lo <= i <= hi) || continue
+        for st = rowptr[i]:(rowptr[i+1]-1)
+            s = index[st]
+            W[s] = clamp(W[s], Wmin, Wmax)
+        end
+    end
+    return nothing
+end
+
+@inline function _stdp_passes!(c, f_pre::F1, f_post::F2, arrivals::ArrivalEvents, spikes_post, Wmin, Wmax) where {F1,F2}
+    @unpack rowptr, I, J, index, W = c
+    foreach_arrival_chunk(arrivals) do ch, targets
+        _arrival_pass!(f_pre, W, I, _due(arrivals, ch), Wmin, Wmax)
+        _post_spike_pass_c!(f_post, W, rowptr, index, J, spikes_post, first(targets), last(targets), Wmin, Wmax)
+    end
+    return nothing
+end
+
+@inline function _add_passes!(c, f_pre::F1, f_post::F2, arrivals::ArrivalEvents, spikes_post, Wmin, Wmax) where {F1,F2}
+    @unpack rowptr, I, J, index, W = c
+    foreach_arrival_chunk(arrivals) do ch, targets
+        lo, hi, queue = first(targets), last(targets), _due(arrivals, ch)
+        _arrival_add!(f_pre, W, I, queue)
+        _post_spike_add_c!(f_post, W, rowptr, index, J, spikes_post, lo, hi)
+        _clamp_touched_c!(W, queue, rowptr, index, spikes_post, lo, hi, Wmin, Wmax)
+    end
+    return nothing
+end
+
+@inline function _pre_pass!(c, f::F, arrivals::ArrivalEvents, Wmin, Wmax) where {F}
+    @unpack I, W = c
+    foreach_arrival_chunk((ch, targets) -> _arrival_pass!(f, W, I, _due(arrivals, ch), Wmin, Wmax), arrivals)
+    return nothing
+end
+
+# Trace increments. The spike times `last` are per presynaptic neuron and stay as they are: with one delay per pair a spike has one arrival time per synapse.
+@inline _increment_traces!(x, arrivals::ArrivalEvents, a::Real) = _change_traces!(y -> y + a, x, arrivals)
+@inline _spike_increment!(x, last, arrivals::ArrivalEvents, t::Real, a::Real = one(eltype(x))) = _increment_traces!(x, arrivals, a)
+@inline _spike_set!(x, last, arrivals::ArrivalEvents, t::Real, a::Real) = _change_traces!(y -> oftype(y, a), x, arrivals)
+
+@inline function _change_traces!(f::F, x, arrivals::ArrivalEvents) where {F}
+    isempty(x) && return nothing                                   # a trace that the rule does not read
+    foreach_arrival_chunk(arrivals) do ch, targets
+        queue = _due(arrivals, ch)
+        @inbounds for k in 1:queue.n
+            s = queue.synapse[k]
+            x[s] = f(x[s])
         end
     end
     return nothing

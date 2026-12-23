@@ -20,6 +20,14 @@ function _check_connection(c::SpikingSynapse)
         "partition: synapse $(c.name) has the parameter type $(nameof(typeof(c.param))): not supported by the partition runner"))
     return nothing
 end
+
+# With one delay per pair the short-term state and the traces of a slice follow the emission or the arrival of the spikes, and a period of `:block` moves the
+# emission only: this is not supported.
+_check_block_connection(c) = nothing
+_check_block_connection(c::SpikingSynapse) = _is_plastic(c) && _has_pair_delays(c.param) && !isempty(c.W) && throw(ArgumentError(
+    "partition: synapse $(c.name) has a plasticity rule and a different delay for each pair: not supported with exchange = :block; use exchange = :in_step, or one " *
+    "delay common to all its synapses"))
+
 _check_connection(::Union{SynapseNormalization,AggregateScaling,SpikeRateSynapse,RateReader}) = nothing
 _check_connection(::EmptySynapse) = nothing
 function _check_connection(c::Turnover)
@@ -174,7 +182,7 @@ function _delay_for_slices(c::SpikingSynapse, dt::AbstractFloat, shift::Int)
     if shift == 0
         # the arrays that `_delay_steps!` writes are copied; it replaces the buffer if its size changes
         q = _delay_parameter(p.delaytime; delaysteps = copy(p.delaysteps), dt = copy(p.dt), pos = copy(p.pos), drain = copy(p.drain),
-                             buffer = p.buffer, spike_ring = p.spike_ring)
+                             buffer = p.buffer, spike_ring = copy(p.spike_ring), efficacy_ring = copy(p.efficacy_ring), p.weights_change, p.pair_traces)
         _delay_steps!(q, dt, length(c.fireI))
         return q
     end
@@ -182,13 +190,15 @@ function _delay_for_slices(c::SpikingSynapse, dt::AbstractFloat, shift::Int)
     (any(!iszero, p.buffer) || any(!isempty, p.spike_ring)) && _refuse_spikes_in_flight(c)
     delays = _delay_steps_of(c, dt)
     all(==(shift), delays) && return nothing                  # nothing left to wait for
-    return _delay_parameter(eltype(p.delaytime)[(d - shift) * dt for d in delays])
+    return _delay_parameter(eltype(p.delaytime)[(d - shift) * dt for d in delays]; p.weights_change)
 end
 
 _delay_for_slices(c, dt::AbstractFloat, shift::Int) = nothing
 
 _refuse_spikes_in_flight(c) = throw(ArgumentError(
     "partition: synapse $(c.name) has spikes in flight: a model that has run can be partitioned only with exchange = :in_step"))
+
+_slice_field(::Rebuilt, x::ArrivalEvents, cut::Cut, what) = typeof(x)()
 
 _delay_parameter(delaytime::VFT; kwargs...) where {VFT} =
     SpikingSynapseDelayParameter(; VFT, MFT = Matrix{eltype(VFT)}, delaytime, kwargs...)

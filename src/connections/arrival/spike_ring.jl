@@ -1,8 +1,9 @@
 #=
-Spikes in flight of a synapse with one transmission delay common to all pairs.
+Spikes in flight of a synapse with transmission delays.
 
-Purpose   The delivery and the plasticity rules use the presynaptic spikes when they arrive. With one delay of `d` steps, the spikes that arrive now are
-          those emitted `d` steps ago: a ring keeps the spike lists of the last `d + 1` steps, and every kernel reads the list that arrives.
+Purpose   The delivery and the plasticity rules use the presynaptic spikes when they arrive. A ring keeps the spike lists of the last `d + 1` steps, with `d` the
+          longest delay in steps. With one delay common to all pairs, the spikes that arrive now are those emitted `d` steps ago, and every kernel reads this
+          list. With one delay per pair the lists are the state from which the queues of `arrival_events.jl` are made.
 
 Inputs    the spikes of the presynaptic population in this step, the delay parameter.
 Outputs   `arriving_spikes(c)`, `arriving_flags(c)`: what the rules and the delivery read; `_store_emitted_spikes!`, `_turn_spike_ring!`: the ring.
@@ -22,6 +23,7 @@ Order in one step (`param.pos` is the slot of the step, 0-based)
 
 Ascending `Int32` indices of the presynaptic neurons whose spike reaches the synapses of `c` in this step: the spikes of this step without transmission
 delay, those emitted `d` steps ago with a delay of `d` steps common to all synapses. This is what a plasticity rule reads (see [`sees_arrivals`](@ref)).
+With one delay per pair there is no such list (`ArgumentError`): a spike reaches the synapses of a neuron in different steps.
 Valid in `update_traces!`, `forward!` and `plasticity!` of the step.
 """
 arriving_spikes(c::AbstractSparseSynapse) = presynaptic_spikes(c)
@@ -29,10 +31,14 @@ arriving_spikes(c::SpikingSynapse) = _arriving_spikes(c, c.param)
 
 _arriving_spikes(c, ::AbstractSpikingSynapseParameter) = presynaptic_spikes(c)
 @inline function _arriving_spikes(c, param::SpikingSynapseDelayParameter)
-    isempty(param.spike_ring) && return @inbounds view(c.pre_spikes.idx, 1:0)   # no step yet, or no synapse: nothing arrives
+    length(param.delaytime) > 1 && _refuse_arriving_list()
+    (isempty(param.spike_ring) || isempty(param.delaytime)) && return @inbounds view(c.pre_spikes.idx, 1:0)   # no step yet, or no synapse: nothing arrives
     list = param.spike_ring[_arriving_slot(param)+1]
     return @inbounds view(list, 1:length(list))                      # a view, as `presynaptic_spikes`: one type for all kernels
 end
+
+@noinline _refuse_arriving_list() = throw(ArgumentError(
+    "arriving_spikes: with one transmission delay per pair a spike reaches the synapses of a neuron in different steps, there is no list of arriving spikes"))
 
 # slot (0-based) of the list that arrives in this step: before the ring has turned the one after `pos`, afterwards `pos`
 @inline _arriving_slot(param) = param.stored ? _next_slot(param) : param.pos[1]
@@ -75,13 +81,14 @@ _store_emitted_spikes!(c, ::AbstractSpikingSynapseParameter, dt) = nothing
 @inline function _store_emitted_spikes!(c, param::SpikingSynapseDelayParameter, dt)
     param.stored && return nothing
     _delay_steps!(param, dt, length(c.fireI))
-    _use_spike_ring(c) || return nothing
+    _use_spike_ring(c) || _uses_arrival_events(c, param) || return nothing
     _resize_spike_ring!(param)
 
-    spikes = presynaptic_spikes(c)
-    list = param.spike_ring[param.pos[1]+1]
+    spikes, slot = presynaptic_spikes(c), param.pos[1] + 1
+    list = param.spike_ring[slot]
     resize!(list, length(spikes))
     copyto!(list, spikes)
+    _efficacy_travels(c) && _open_efficacies!(param, slot, length(spikes))
     param.stored = true
     return nothing
 end
@@ -89,7 +96,7 @@ end
 # One slot per step of the delay and one for the step itself. At the first call, or when the delay in steps changes: empty lists (the spikes in flight are
 # dropped, their arrival steps no longer exist).
 @inline function _resize_spike_ring!(param)
-    ring, nslots = param.spike_ring, _dconst(param) + 1
+    ring, nslots = param.spike_ring, size(param.buffer, 2)
     length(ring) == nslots && return nothing
     resize!(ring, nslots)
     for k in eachindex(ring)

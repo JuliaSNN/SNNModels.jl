@@ -15,7 +15,8 @@ per step and per connection, `update_traces!` before `forward!`, `plasticity!` a
 The transmission delay is axonal. A rule sees a presynaptic spike when it ARRIVES at the synapse (`arriving_spikes`,
 src/connections/arrival/), and the postsynaptic spike at once: with a delay of d steps it does what the undelayed rule
 does with the presynaptic spike train shifted by d steps. In the docstrings of the rules "presynaptic spike" is the
-arrival; without delay this is the step of the spike.
+arrival; without delay this is the step of the spike. With one delay per pair d belongs to the synapse, and so does the
+presynaptic trace (`arrival/presynaptic_traces.jl`).
 =#
 
 abstract type LTPVariables <: PlasticityVariables end
@@ -382,6 +383,15 @@ include("sparse_plasticity/STDP_traces.jl")
 include("sparse_plasticity/STDP_weight_dependent.jl")
 include("sparse_plasticity/STDP_triplet.jl")
 include("sparse_plasticity/STDP_structured.jl")
+
+# Rules whose kernels take what arrives in the step as an argument (`arrivals_of_step`: a list of neurons, or the queues of a synapse with one delay per pair).
+# This call is the function barrier between the two.
+const _ArrivalRule = Union{STDPGerstner,STDPConfavreux2025,STDPWeightDependent,STDPMexicanHat,STDPTriplet,STDPAntiSymmetric,STDPSymmetric,iSTDPRate,
+                           iSTDPPotential,vSTDPDenseParameter}
+const _ArrivalRuleVariables = Union{LTPVariables,iSTDPVariables}
+
+plasticity!(c::AbstractSparseSynapse, param::_ArrivalRule, variables::_ArrivalRuleVariables, dt::AbstractFloat, T::Time) =
+    plasticity!(c, param, variables, arrivals_of_step(c), dt, T)
 
 """
     change_plasticity!(syn; LTP = nothing, STP = nothing)

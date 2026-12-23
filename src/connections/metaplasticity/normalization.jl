@@ -173,6 +173,7 @@ function SynapseNormalization(synapses; param::NormParam, kwargs...)
     for syn in synapses
         @assert isa(syn, AbstractSparseSynapse)
         sync_weights!(syn)   # event-driven rules (vSTDPParameter) keep `W` stale between syncs
+        expect_weight_changes!(syn)
         ensure_transpose!(syn)   # the inputs of every neuron are read through `index`
         @unpack rowptr, W, index = syn
         Is = 1:(length(rowptr)-1)
@@ -223,6 +224,7 @@ function plasticity!(c::SynapseNormalization, param::NormParam)
     @unpack W1, W0, μ, synapses = c
     additive = param isa AdditiveNorm
     foreach(sync_weights!, synapses)   # the rescaling acts on the current weights (deferred updates are materialised)
+    foreach(expect_weight_changes!, synapses)   # for an object that was not made by the constructor, e.g. read from a file
     fill!(W1, zero(eltype(W1)))
     # `c.synapses` has an abstract element type: every loop runs in a kernel called through a
     # function barrier, so that it is compiled for the concrete synapse type.

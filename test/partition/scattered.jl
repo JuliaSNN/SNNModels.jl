@@ -119,7 +119,7 @@ end
         Random.seed!(5)
         E, I = IF(; N = 8, name = "E"), IF(; N = 8, name = "I")
         dk = delay_keywords(delay)
-        EE = SpikingSynapse(E, E, :ge; conn = (p = 0.6, μ = 3.0), LTPParam = STDPGerstner(), name = "EE", delay_keywords(delay, STDPGerstner())...)
+        EE = SpikingSynapse(E, E, :ge; conn = (p = 0.6, μ = 3.0), LTPParam = STDPGerstner(), name = "EE", delay_keywords(delay)...)
         IE = SpikingSynapse(I, E, :gi; conn = (p = 0.5, μ = 2.0), name = "IE", dk...)
         foreach(p -> monitor!(p, [:v, :fire]; SAMPLE_SIZE...), (E, I))
         return network([E, I], [EE, IE, rewired(EE)...], [PoissonStimulus(p, :ge; param = PoissonFixed(rate = 8kHz, μ = 3.0f0)) for p in (E, I)])

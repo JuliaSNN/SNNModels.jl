@@ -24,7 +24,7 @@ function receptor_network(; delay = :het, seed = 1, N = 300, dt = PDT, edges = n
     E, I = receptor_population(N, "E"), IF(; N = N ÷ 4, name = "I")
     EE = edges === nothing ? receptor_synapse(E, E, 6000; delay, dt, name = "EE") : edges(E)
     IE = receptor_synapse(I, E, 2000; delay, dt, μ = -30.0, name = "IE")
-    EI = SpikingSynapse(E, I, :ge; conn = (p = 0.2, μ = 3.0), name = "EI", LTPParam = STDPGerstner(), delay_keywords(delay, STDPGerstner())...)
+    EI = SpikingSynapse(E, I, :ge; conn = (p = 0.2, μ = 3.0), name = "EI", LTPParam = STDPGerstner(), delay_keywords(delay)...)
     input = [Stimulus(PoissonLayer(20Hz, N = 500), E, r; conn = (p = 0.1, μ = 200.0)) for r in (:r1, :r3)]
     foreach(p -> monitor!(p, :fire; monitor_rate = 500Hz, monitor_time = 200ms), (E, I))
     monitor!(E, [:v]; SAMPLE_SIZE...)

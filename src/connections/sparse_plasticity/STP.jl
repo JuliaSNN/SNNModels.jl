@@ -179,7 +179,7 @@ State of the Markram STP rules, one entry per presynaptic neuron. Created by
 
 # Fields
 - `Npost`, `Npre`: number of postsynaptic and presynaptic neurons.
-- `u`: utilisation of each presynaptic neuron.
+- `u`: utilisation of each presynaptic neuron. With a transmission delay `u`, `x` and `_ρ` advance when a spike arrives, with one delay per pair when it is emitted.
 - `x`: fraction of available resources of each presynaptic neuron.
 - `_ρ`: efficacy ``u x`` that the last spike of each presynaptic neuron transmitted, copied to the synapse vector `c.ρ`.
 - `last_spike::Vector{Float64}`: time of the previous spike (ms), used by the event-driven rules. `Float64` for every precision
@@ -236,9 +236,22 @@ _relax_event(y, last_spike, target, τ, t::Real) =
 # time from the last spike to `t` (0 if it is later): difference of Float64 times, then rounded to the precision `FT` of the state
 @inline _time_since(::Type{FT}, t::Real, last_spike::Float64) where {FT<:AbstractFloat} = FT(max(t - last_spike, 0.0))
 
+# The spikes that advance the state of the presynaptic neurons: those that arrive, or with one delay per pair, when they arrive in different steps, those of this
+# step. The intervals are the same, and so are the efficacies.
+@inline _short_term_spikes(c) = _efficacy_travels(c) ? presynaptic_spikes(c) : arriving_spikes(c)
+
+# Interval between two spikes. With one delay per pair it is a whole number of steps: the difference of two clock times has another last bit when both are shifted
+# by the same delay, and the efficacy of a spike must not depend on that.
+@inline function _spike_interval(c, ::Type{FT}, tnow, last_spike, dt) where {FT}
+    _efficacy_travels(c) || return _time_since(FT, tnow, last_spike)
+    step = _ms64(dt)
+    return FT(max(round((tnow - last_spike) / step), 0.0) * step)
+end
+
 # `ρ[s] = _ρ[j]` for every outgoing synapse of each `j` whose spike arrives, partitioned by postsynaptic range like `forward!`
-# (the per-neuron state is updated serially by the callers).
+# (the per-neuron state is updated serially by the callers). With one delay per pair the efficacies are sent with the spikes instead.
 function _set_efficacy!(c, spikes, _ρ)
+    _efficacy_travels(c) && return _send_efficacies!(c.param, spikes, _ρ)
     @unpack colptr, I, ρ = c
     Npost = length(c.fireI)
     ptr = _gate_chunk_ptr(_chunkptr(c), Npost, colptr, I)
@@ -276,9 +289,9 @@ function update_traces!(
 
     # @inbounds @simd 
     FT = eltype(u)
-    tnow = get_time(T)
-    for j in arriving_spikes(c) # presynaptic neurons whose spike arrives now
-        ΔT = _time_since(FT, tnow, variables.last_spike[j])
+    tnow, spikes = get_time(T), _short_term_spikes(c)
+    for j in spikes
+        ΔT = _spike_interval(c, FT, tnow, variables.last_spike[j], dt)
         variables.last_spike[j] = tnow
         # relax u and x over the interval since the previous spike (exact solution)
         u[j] = U - (U - u[j]) * exp(-ΔT / τF)
@@ -288,7 +301,7 @@ function update_traces!(
         _ρ[j] = u[j] * x[j]
         x[j] -= u[j] * x[j]
     end
-    _set_efficacy!(c, arriving_spikes(c), _ρ)
+    _set_efficacy!(c, spikes, _ρ)
 end
 
 function update_traces!(
@@ -304,9 +317,9 @@ function update_traces!(
 
     # @inbounds @simd 
     FT = eltype(u)
-    tnow = get_time(T)
-    for j in arriving_spikes(c) # presynaptic neurons whose spike arrives now
-        ΔT = _time_since(FT, tnow, variables.last_spike[j])
+    tnow, spikes = get_time(T), _short_term_spikes(c)
+    for j in spikes
+        ΔT = _spike_interval(c, FT, tnow, variables.last_spike[j], dt)
         variables.last_spike[j] = tnow
         # relax u and x over the interval since the previous spike (exact solution)
         u[j] = U[j] - (U[j] - u[j]) * exp(-ΔT / τF[j])
@@ -316,7 +329,7 @@ function update_traces!(
         _ρ[j] = u[j] * x[j]
         x[j] -= u[j] * x[j]
     end
-    _set_efficacy!(c, arriving_spikes(c), _ρ)
+    _set_efficacy!(c, spikes, _ρ)
 end
 
 
@@ -359,12 +372,13 @@ function update_traces!(
     @unpack colptr, ρ = c
     @unpack u, x, _ρ = variables
     @unpack U = param
-    @inbounds for j in arriving_spikes(c)
+    spikes = _short_term_spikes(c)
+    @inbounds for j in spikes
         u[j] += U * (1 - u[j])
         _ρ[j] = u[j] * x[j]
         x[j] -= u[j] * x[j]
     end
-    _set_efficacy!(c, arriving_spikes(c), _ρ)
+    _set_efficacy!(c, spikes, _ρ)
 end
 
 

@@ -47,12 +47,10 @@ function _emitted_before_end(pm::PartitionedModel, source::Int, m::Int)
     return _emitted_in_step(pm, source, b, pm.D - k)
 end
 
-# First partition whose slice of the connection has a delay, or `nothing` if all its delays are the period (the slices have none).
+# Delay parameter of the slice with the longest spike lists (that with the longest delay), or `nothing` if all delays are the period (the slices have none).
 function _delayed_slice(pm::PartitionedModel, k::Int)
-    for part in pm.parts
-        part.C[k].param isa SpikingSynapseDelayParameter && return part.C[k].param
-    end
-    return nothing
+    params = [part.C[k].param for part in pm.parts if part.C[k].param isa SpikingSynapseDelayParameter]
+    return isempty(params) ? nothing : argmax(param -> length(param.spike_ring), params)
 end
 
 # Spike lists of the last `nslots` steps, the most recent first: those of the last period come from the outboxes, the older ones from the rings of the
@@ -91,7 +89,7 @@ function _deliver_synapse!(pm::PartitionedModel, c::SpikingSynapse, k::Int)
     pre = findfirst(p -> p.id == c.targets[:pre], pm.pops)
     source = findfirst(==(pre), pm.sources)
     slice = _delayed_slice(pm, k)
-    if _use_spike_ring(c)
+    if _use_spike_ring(c) || _uses_arrival_events(c, param)
         _store_spike_ring!(param, _spike_history(pm, source, slice, nslots, true), nslots)
     else
         _store_delay_buffer!(pm, c, k, source, slice, nslots)
@@ -107,6 +105,7 @@ function _store_spike_ring!(param, lists, nslots::Int)
         ring[mod(-m, nslots)+1] = list
     end
     param.buffer = zeros(eltype(param.buffer), 0, nslots)
+    param.events.valid = false
     return nothing
 end
 

@@ -8,8 +8,8 @@ Outputs   `bytes_of_steps`, `partitioned_bytes`, `reserve_spike_lists!`.
 
 const LOOP_STEPS = 300
 
-# The lists of the spikes or synapses in flight (one common delay without plasticity, multi-receptor synapses) grow until each has held the largest number of
-# a step.
+# The lists of the spikes or synapses in flight (delays with a rule or in a multi-receptor synapse, one common delay) grow until each has held the largest number
+# of a step.
 function reserve_spike_lists!(C)
     for c in C
         if c isa SpikingSynapse && c.param isa PSM.SpikingSynapseReceptorParameter
@@ -18,6 +18,11 @@ function reserve_spike_lists!(C)
         end
         c isa SpikingSynapse && c.param isa PSM.SpikingSynapseDelayParameter || continue
         foreach(list -> sizehint!(list, length(c.fireJ)), c.param.spike_ring)
+        foreach(list -> sizehint!(list, length(c.fireJ)), c.param.efficacy_ring)
+        for queue in c.param.events.queues                             # their vectors keep the length of the largest number
+            resize!(queue.synapse, length(c.W))
+            resize!(queue.efficacy, length(c.W))
+        end
     end
     return nothing
 end

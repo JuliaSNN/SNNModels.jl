@@ -118,7 +118,7 @@ _rule_threads(::iSTDPPotential) = false     # the per-step kernel is serial
 @doc """
     iSTDPVariables
 
-State of the inhibitory STDP rules: `tpre` (length `Npre`) and `tpost` (length `Npost`)
+State of the inhibitory STDP rules: `tpre` (length `Npre`; with one transmission delay per pair one entry per synapse) and `tpost` (length `Npost`)
 traces, `last_spike` (unused by the update), the `active` flag and `initialized` (used by
 `iSTDPPotential`: while false, the first `plasticity!` call sets `tpost` to `v_post`). Record the traces with
 `LTPVars` as the variable set, e.g. `monitor!(syn, [:tpost], :LTPVars)`.
@@ -126,7 +126,7 @@ traces, `last_spike` (unused by the update), the `active` flag and `initialized`
 !!! warning "iSTDPRate: the stored traces are not the trace values"
     As for `STDPVariables`: the value of `tpre`, `tpost` is the stored vector times `scale[1]`, `scale[2]`.
     Read values with [`trace_values`](@ref) or call [`sync_traces!`](@ref) first. `iSTDPPotential` keeps
-    dense traces (`scale` stays 1).
+    dense traces (`scale` stays 1), except `tpre` with one transmission delay per pair.
 """
 iSTDPVariables
 
@@ -161,10 +161,10 @@ function trace_values(v::iSTDPVariables, key::Symbol)
 end
 
 lazy_variables(::iSTDPVariables) = (:tpre, :tpost)
+_presynaptic_traces(::iSTDPVariables) = (:tpre,)
 
-# iSTDPRate stores its traces scaled; iSTDPPotential (dense: tpost is driven by v_post) as they are
-current_value(v::iSTDPVariables, param::iSTDPRate, key::Symbol, t::Real) = trace_values(v, key)
-current_value(v::iSTDPVariables, param, key::Symbol, t::Real) = getfield(v, key)
+# iSTDPRate stores its traces scaled; iSTDPPotential as they are (their factor is 1), except `tpre` with one transmission delay per pair
+current_value(v::iSTDPVariables, param, key::Symbol, t::Real) = trace_values(v, key)
 
 """
     plasticity!(c::AbstractSparseSynapse, param::iSTDPRate, variables::iSTDPVariables, dt::AbstractFloat, T::Time)
@@ -188,6 +188,7 @@ function plasticity!(
     c::AbstractSparseSynapse,
     param::iSTDPRate,
     plasticity::iSTDPVariables,
+    arrivals,
     dt::AbstractFloat,
     T::Time,
 )
@@ -197,23 +198,19 @@ function plasticity!(
     # a new dt or τy: bring the stored traces to their values before the factor changes
     _decay_stale(decay, dt, τy) && sync_traces!(plasticity)
     (f,) = _euler_factors!(decay, dt, τy)
-    spikes_pre, spikes_post = arriving_spikes(c), postsynaptic_spikes(c)
+    spikes_post = postsynaptic_spikes(c)
     α = 2 * r * τy
     # 1. presynaptic spikes read the postsynaptic trace of the previous step (value = stored * scale)
     spost = _read_scale(scale, 2, tpost)
-    _pre_pass!(c, (w, i, j, s) -> η * (tpost[i] * spost - α), spikes_pre, Wmin, Wmax)
+    _pre_pass!(c, (w, i, j, s) -> η * (tpost[i] * spost - α), arrivals, Wmin, Wmax)
     # 2. Euler decay (one scalar per trace type), then +1 for this step's spikes
     _advance_scale!(scale, 1, tpre, f)
     _advance_scale!(scale, 2, tpost, f)
-    @inbounds for j in spikes_pre
-        tpre[j] += _write_inc(scale, 1, tpre)
-    end
-    @inbounds for i in spikes_post
-        tpost[i] += _write_inc(scale, 2, tpost)
-    end
+    _increment_traces!(tpre, arrivals, _write_inc(scale, 1, tpre))
+    _increment_traces!(tpost, spikes_post, _write_inc(scale, 2, tpost))
     # 3. postsynaptic spikes read the presynaptic trace of this step (decayed, with this step's spikes added)
-    spre = _read_scale(scale, 1, tpre)
-    _post_pass!(c, (w, i, j, s) -> η * seen_trace(tpre, spre, j, s), spikes_post, Wmin, Wmax)
+    spre, storage = _read_scale(scale, 1, tpre), trace_storage(arrivals)
+    _post_pass!(c, (w, i, j, s) -> η * seen_trace(storage, tpre, spre, j, s), spikes_post, Wmin, Wmax)
     return nothing
 end
 
@@ -237,6 +234,7 @@ function plasticity!(
     c::AbstractSparseSynapse,
     param::iSTDPPotential,
     plasticity::iSTDPVariables,
+    arrivals,
     dt::AbstractFloat,
     T::Time,
 )
@@ -271,6 +269,39 @@ function plasticity!(
             end
         end
     end
+end
+
+# One delay per pair: the same step with one trace per synapse, which decays lazily (a pass over all synapses in every step is not needed).
+function plasticity!(
+    c::AbstractSparseSynapse,
+    param::iSTDPPotential,
+    plasticity::iSTDPVariables,
+    arrivals::ArrivalEvents,
+    dt::AbstractFloat,
+    T::Time,
+)
+    @unpack η, v0, τy, Wmax, Wmin = param
+    @unpack tpre, tpost, initialized, scale, decay = plasticity
+    v_post = c.v_post
+    if !initialized[1]
+        tpost .= v_post
+        initialized[1] = true
+    end
+    _decay_stale(decay, dt, τy) && sync_traces!(plasticity)
+    (f,) = _euler_factors!(decay, dt, τy)
+
+    # 1. an arrival reads the filtered potential of the last step and enters the trace of its synapse
+    _pre_pass!(c, (w, i, j, s) -> η * (tpost[i] - v0), arrivals, Wmin, Wmax)
+    _advance_scale!(scale, 1, tpre, f)
+    _increment_traces!(tpre, arrivals, _write_inc(scale, 1, tpre))
+
+    # 2. filter of the potential, one Euler step; the spikes of the targets read the traces of this step
+    @inbounds @simd ivdep for i in eachindex(tpost)
+        tpost[i] += dt * (v_post[i] - tpost[i]) / τy
+    end
+    spre, storage = _read_scale(scale, 1, tpre), trace_storage(arrivals)
+    _post_pass!(c, (w, i, j, s) -> η * seen_trace(storage, tpre, spre, j, s), postsynaptic_spikes(c), Wmin, Wmax)
+    return nothing
 end
 
 export iSTDPRate,

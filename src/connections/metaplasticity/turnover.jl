@@ -133,6 +133,7 @@ Build a `Turnover` acting on `synapse`.
 function MetaPlasticity(param::T, synapse; kwargs...) where {T<:TurnoverParam}
     _require_float32("Turnover", synapse.W)
     targets = Dict(:synapses => [synapse.id], :post => synapse.targets[:post])
+    expect_weight_changes!(synapse)
     Turnover(; param, kwargs..., synapse, targets, ST = typeof(synapse))
 end
 
@@ -236,7 +237,8 @@ Rewire, in place, the synapses of a sparse connection `C` (e.g. `SpikingSynapse`
    postsynaptic index `C.I[s]` and the weight `C.W[s]` are replaced, and the short-term
    efficacy `ρ[s]` of a rewired synapse is reset to 1.
 4. `update_sparse_matrix!(C)` rebuilds `colptr`, `rowptr`, `J` and `index` and reorders the
-   per-synapse arrays (`ρ`, delays) consistently.
+   per-synapse arrays (`ρ`, delays, presynaptic traces) consistently. A rewired synapse keeps its delay and
+   its trace; the spikes in flight reach its new target.
 """
 function synaptic_turnover!(
     C::S;
@@ -246,6 +248,7 @@ function synaptic_turnover!(
     p_values = nothing,
 ) where {S<:AbstractConnection}
     sync_weights!(C)   # deferred weight updates (vSTDPParameter) are materialised before the synapses move
+    expect_weight_changes!(C)
     p_values = isnothing(p_values) ? rand(Uniform(0, 1), length(C.W)) : p_values
     synapses, targets = _draw_new_targets(C.I, C.colptr, length(C.fireI), p_values, p_rewire, p_new)
     _move_synapses!(C, synapses, targets, truncated(Normal(μ, sqrt(μ)), 0, Inf))

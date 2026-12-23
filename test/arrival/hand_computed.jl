@@ -23,3 +23,20 @@ end
     @test change(25.0) == 0                                     # arrival and postsynaptic spike in one step do not interact
     @test weight_change(; delay = 0.0, tpre = 20.0, tpost = 23.0, dt) ≈ exp(-3 / 20) atol = 1e-5
 end
+
+# one presynaptic neuron, two targets: the first pair has a delay of 5 ms, the second none
+@testset "one delay per pair, dt $dt" for dt in (0.1f0, 0.125f0)
+    function changes(tpost)
+        A, B = Identity(N = 1), Identity(N = 2)
+        rule = STDPGerstner(A_pre = 1.0, A_post = -1.0, τpre = 20ms, τpost = 20ms, Wmax = 100.0, Wmin = 0.0)
+        c = SpikingSynapse(A, B, :h; conn = fill(10.0f0, 2, 1), LTPParam = rule, delay_dist = ASM.Uniform(1.0, 2.0))
+        c.param.delaytime = Float32[5, 0]
+        c.g = zeros(Float32, 2)
+        fires_at(pop, t) = SpikeTimeStimulusIdentity(pop, :g; param = SpikeTimeParameter(; neurons = collect(1:pop.N), spiketimes = fill(t, pop.N)))
+        train!([A, B], [c], [fires_at(A, 20.0), fires_at(B, tpost)]; duration = 60ms, dt)
+        return c.W .- 10
+    end
+    @test changes(23.0) ≈ [-exp(-2 / 20), exp(-3 / 20)] atol = 1e-5
+    @test changes(28.0) ≈ [exp(-3 / 20), exp(-8 / 20)] atol = 1e-5
+    @test changes(20.0) ≈ [-exp(-5 / 20), 0] atol = 1e-5
+end

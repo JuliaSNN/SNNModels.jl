@@ -1,8 +1,8 @@
 #=
 Rules and delays that do not go together are refused; a rule of the user that reads the arriving spikes is accepted.
 
-Outputs   tests: a rule without `sees_arrivals` on a delayed synapse, and different delays with a rule, are an `ArgumentError` when the synapse is built, gets
-          the rule, or takes a plastic step; a declared rule sees the spikes at their arrival.
+Outputs   tests: a rule without `sees_arrivals` on a delayed synapse, and different delays with a rule that has no traces per synapse, are an `ArgumentError` when the
+          synapse is built, gets the rule, or takes a plastic step; what is not defined for different delays is refused; a declared rule sees the spikes at their arrival.
 =#
 @isdefined(reference_run) || include("reference.jl")
 
@@ -62,20 +62,39 @@ end
     @test sum(c.LTPVars.count) == 3
 end
 
-@testset "different delays with a rule" begin
-    long, short = STDPGerstner(), MarkramSTPParameterEvent()
-    @test_throws "one transmission delay" synapse_with(; delay_dist = PAIR_DELAYS, LTPParam = long)
-    @test_throws "one transmission delay" synapse_with(; delay_dist = PAIR_DELAYS, STPParam = short)
+@testset "different delays with the lazy voltage rule or a rule of a user" begin
+    for rule in (vSTDPParameter(), ArrivalCounter())
+        @test_throws "one transmission delay" synapse_with(; delay_dist = PAIR_DELAYS, LTPParam = rule)
+        plain = synapse_with(; delay_dist = PAIR_DELAYS)                           # no rule: any delays
+        @test_throws "one transmission delay" ASM.with_plasticity(plain; LTP = rule)
 
-    plain = synapse_with(; delay_dist = PAIR_DELAYS)                               # no rule: any delays
-    @test_throws "one transmission delay" ASM.with_plasticity(plain; LTP = long)
-    @test_throws "one transmission delay" ASM.with_plasticity(plain; STP = short)
-    @test ASM.without_plasticity(plain) isa SpikingSynapse
+        # delays written after the construction, or read from a file: refused at the first plastic step
+        c = synapse_with(; delay_dist = ONE_DELAY, LTPParam = rule)
+        one_step!(c)
+        c.param.delaytime = collect(range(0.5f0, 2.0f0; length = NPOST * NPRE))
+        @test_throws "one transmission delay" one_step!(c)
+        @test_throws "one transmission delay" plasticity!(c, c.param, 0.1f0, Time())
+    end
+    @test_throws "vSTDPDenseParameter" synapse_with(; delay_dist = PAIR_DELAYS, LTPParam = vSTDPParameter())
+end
 
-    # delays written after the construction, or read from a file: refused at the first plastic step
-    c = synapse_with(; delay_dist = ONE_DELAY, LTPParam = long)
+@testset "there is no list of arriving spikes with one delay per pair" begin
+    c = synapse_with(; delay_dist = PAIR_DELAYS, LTPParam = STDPGerstner())
     one_step!(c)
-    c.param.delaytime = collect(range(0.5f0, 2.0f0; length = NPOST * NPRE))
-    @test_throws "one transmission delay" one_step!(c)
-    @test_throws "one transmission delay" plasticity!(c, c.param, 0.1f0, Time())
+    @test_throws "no list of arriving spikes" ASM.arriving_spikes(c)
+    @test_throws "no list of arriving spikes" ASM.arriving_flags(c)
+end
+
+@testset "traces per synapse cannot become traces per neuron" begin
+    c = synapse_with(; delay_dist = PAIR_DELAYS, LTPParam = STDPGerstner())
+    one_step!(c)
+    c.param.delaytime = [1.0f0]
+    @test_throws "one presynaptic trace per synapse" one_step!(c)
+end
+
+@testset "partitions that exchange their spikes by blocks" begin
+    pre, post = Identity(N = 20), IF(N = 256)
+    c = SpikingSynapse(pre, post, :ge; conn = (p = 0.5, μ = 1.0), delay_dist = PAIR_DELAYS, LTPParam = STDPGerstner())
+    @test_throws "different delay for each pair" partition([pre, post], [c], [], 2; dt = 0.1f0, exchange = :block)
+    @test partition([pre, post], [c], [], 2; dt = 0.1f0) isa ASM.PartitionedModel
 end

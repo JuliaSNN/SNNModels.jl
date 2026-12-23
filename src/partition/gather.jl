@@ -31,6 +31,7 @@ function _gather_connection!(c::SpikingSynapse, pm::PartitionedModel, k::Integer
     pieces = Pieces(length(c.fireI), neurons, synapses)
     any(t -> t.synapse == k, pm.turnovers) && _gather_structure!(c, pieces)
     _gather_fields!(c, synapses, _layout_to_gather(pm, k), pieces)
+    invalidate_arrivals!(c)
     return nothing
 end
 

@@ -620,7 +620,9 @@ The per-synapse arrays are resized and reordered with the synapses: the short-te
 `ρ` and, for delayed synapses, the delays `param.delaytime`. In the first form a synapse
 `(i, j)` that already existed keeps its values and a new synapse gets `ρ = 1` and the mean
 delay; in the second form every stored synapse keeps its values (its CSC position may change).
-The plasticity variables are per neuron and are not affected. For a `SpikingSynapse`, an efficacy
+The plasticity variables are per neuron and are not affected, except the presynaptic traces of a synapse with a long-term rule and one delay per pair, which
+are per synapse and move with it (0 for a new synapse). Spikes in flight arrive through the new connectivity, except those of a synapse with one delay per pair,
+no rule and constant weights (see `SpikingSynapseDelayParameter`). For a `SpikingSynapse`, an efficacy
 `ρ` that is not stored stays not stored, `J`/`index` are rebuilt only if they were present or a
 rule needs them, and equal delays are stored once.
 """
@@ -686,6 +688,7 @@ function _sort_columns!(c)
     # per-synapse arrays that move with the synapses (see `_remap_synapse_state!`)
     delays = hasfield(typeof(c), :param) && hasfield(typeof(c.param), :delaytime) ? c.param.delaytime : nothing
     ρ = hasfield(typeof(c), :ρ) ? c.ρ : nothing
+    traces = _traces_per_synapse(c)
     for j in 1:(length(colptr)-1)
         rows = Int(colptr[j]):(Int(colptr[j+1])-1)
         _is_sorted_column(I, rows) && continue
@@ -694,6 +697,7 @@ function _sort_columns!(c)
         _permute_column!(c.W, rows, perm, values)
         _permute_column!(ρ, rows, perm, values)
         _permute_column!(delays, rows, perm, values)
+        foreach(x -> _permute_column!(x, rows, perm, values), traces)
         @assert _is_sorted_column(I, rows) "duplicate synapses after rewiring"
     end
 
@@ -705,8 +709,9 @@ function _sort_columns!(c)
     end
     hasfield(typeof(c), :chunkptr) && invalidate_chunk_ptr!(c.chunkptr)
     if delays !== nothing
-        length(delays) > 1 && allequal(delays) && (c.param.delaytime = delays[1:1])      # a common delay is stored once
+        _store_common_delay_once!(c.param)
         c.param.dt[1] = NaN32                 # the delays in steps and the ring buffer are rebuilt at the next forward!
+        invalidate_arrivals!(c)
     end
     return nothing
 end
@@ -785,10 +790,31 @@ function _remap_synapse_state!(c, perm::AbstractVector{<:Integer}, nold::Integer
         for s in eachindex(perm)
             c.param.delaytime[s] = perm[s] > 0 ? old[perm[s]] : d0
         end
-        length(c.param.delaytime) > 1 && allequal(c.param.delaytime) && (c.param.delaytime = c.param.delaytime[1:1])
+        _store_common_delay_once!(c.param)
         c.param.dt[1] = NaN32   # the delays in steps and the ring buffer are rebuilt at the next forward!
+        invalidate_arrivals!(c)
+    end
+    for x in _traces_per_synapse(c)
+        isempty(x) && continue                # a trace that the rule does not use
+        old = copy(x)
+        resize!(x, length(perm))
+        for s in eachindex(perm)
+            x[s] = perm[s] > 0 ? old[perm[s]] : zero(eltype(x))
+        end
     end
     return c
+end
+
+# Equal delays are stored once. Not if the rule has one trace per synapse: the synapses of a neuron can have seen different spikes. A single synapse then has its
+# delay stored twice, since one value is read as the delay of all synapses and one trace per neuron.
+function _store_common_delay_once!(param)
+    delays = param.delaytime
+    if _has_pair_traces(param)
+        length(delays) == 1 && push!(delays, delays[1])
+    elseif length(delays) > 1 && allequal(delays)
+        param.delaytime = delays[1:1]
+    end
+    return nothing
 end
 
 

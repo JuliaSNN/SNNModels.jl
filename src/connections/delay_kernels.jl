@@ -5,7 +5,8 @@ Purpose   The spike list emitted `d` steps ago (`arriving_spikes`, arrival/spike
           efficacy `ρ` of the arrival step.
 
 Inputs    the ring of spike lists of the delay parameter, filled for this step by `_store_emitted_spikes!`.
-Outputs   `_forward_spike_ring!` (one step); `_delay_buffer!`, which prepares the ring buffer of increments used by `forward!` with one delay per synapse.
+Outputs   `_forward_spike_ring!` (one step); `_delay_buffer!`, which prepares the ring buffer of increments used by `forward!` with one delay per pair and
+          constant weights.
 
 A threaded chunk writes only to its own targets, and every target receives its additions in the serial order: the results do not depend on the threads.
 `ivdep` is valid because the targets `I[s]` of one CSC column are distinct. No `@fastmath`: it would contract `g + W * ρ` into an FMA.
@@ -53,15 +54,15 @@ end
 end
 
 # ---- increments left in the buffer --------------------------------------------------------------------------------------------------------
-# The buffer of a synapse whose delays were different, or that was read from a file of an earlier version, can hold increments in flight when the synapse
-# comes to the spike lists. They are delivered at their arrival step, the buffer is then released. `pos` counts buffer columns and ring slots alike.
+# The buffer of a synapse that had different delays and constant weights, or that was read from a file of an earlier version, can hold increments in flight when
+# the synapse comes to the spike lists. They are delivered at their arrival step, the buffer is then released. `pos` counts buffer columns and ring slots alike.
 
 # Whether a plastic synapse has increments in flight whose spikes are not in the ring, not yet begun to be delivered: only so in a file of SNNModels 2.6.3 or
 # earlier, where a synapse with a rule kept no spike lists.
 _holds_unseen_spikes(component) = false
 _holds_unseen_spikes(c::SpikingSynapse) = _holds_unseen_spikes(c, c.param)
 _holds_unseen_spikes(c, ::AbstractSpikingSynapseParameter) = false
-_holds_unseen_spikes(c, param::SpikingSynapseDelayParameter) = _is_plastic(c) && _use_spike_ring(c) && param.drain[1] == 0 && any(!iszero, param.buffer)
+_holds_unseen_spikes(c, param::SpikingSynapseDelayParameter) = _is_plastic(c) && param.drain[1] == 0 && any(!iszero, param.buffer)
 
 @inline function _start_drain!(param)
     buffer = param.buffer
@@ -86,31 +87,28 @@ function _drain_buffer!(g, param)
     return nothing
 end
 
-# ---- one delay per synapse ----------------------------------------------------------------------------------------------------------------
+# ---- one delay per pair, constant weights --------------------------------------------------------------------------------------------------
 
-# Allocate the `Npost` rows of the buffer. If the synapse had one common delay until now, the spikes in flight in its ring go to the buffer column of their
-# arrival, with the current weights and efficacies, and the lists are dropped.
+# Allocate the `Npost` rows of the buffer. If the synapse kept spike lists until now, the spikes in flight go to the buffer column of their arrival, with the
+# current weights and efficacies, and the lists are dropped.
 @inline function _delay_buffer!(c::SpikingSynapse, param::SpikingSynapseDelayParameter, Npost::Int)
     size(param.buffer, 1) == Npost || (param.buffer = zeros(eltype(param.buffer), Npost, size(param.buffer, 2)))
     param.drain[1] = 0
-    ring = param.spike_ring
-    if !isempty(ring)
-        ns = size(param.buffer, 2)
-        if length(ring) == ns && Npost > 0
-            @unpack colptr, I, W = c
-            ρ = _efficacy_or_nothing(c)
-            buffer, pos = param.buffer, param.pos[1]
-            for a ∈ 1:(ns-1)
-                list = ring[mod(pos - a, ns)+1]
-                off = mod(pos + ns - 1 - a, ns) * Npost       # column pos + d - a, d = ns - 1
-                @inbounds for j ∈ list
-                    for s ∈ colptr[j]:(colptr[j+1]-1)
-                        buffer[off+I[s]] += _wρ(W, ρ, s)
-                    end
-                end
-            end
-        end
-        empty!(ring)
+    isempty(param.spike_ring) && return nothing
+    length(param.spike_ring) == size(param.buffer, 2) && Npost > 0 && _lists_to_buffer!(c, param, Npost)
+    empty!(param.spike_ring)
+    empty!(param.efficacy_ring)
+    return nothing
+end
+
+# the oldest spikes first, the order in which the increments are added at the emission
+function _lists_to_buffer!(c, param, Npost::Int)
+    @unpack colptr, I, W = c
+    ρ, buffer, delaysteps = _efficacy_or_nothing(c), param.buffer, param.delaysteps
+    now, nslots = param.pos[1], size(buffer, 2)
+    for age in (nslots-1):-1:1, j in param.spike_ring[mod(now - age, nslots)+1], s in colptr[j]:(colptr[j+1]-1)
+        ahead = _dstep(delaysteps, s) - age
+        ahead < 0 || (buffer[I[s], mod(now + ahead, nslots)+1] += _wρ(W, ρ, s))
     end
     return nothing
 end

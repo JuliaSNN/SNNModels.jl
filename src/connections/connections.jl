@@ -151,11 +151,13 @@ _convert_value(v::AbstractArray{<:AbstractFloat}, ::Type{T}) where {T} = convert
 _convert_value(v::AbstractVector{<:AbstractVector{<:AbstractFloat}}, ::Type{T}) where {T} = Vector{T}[convert(Vector{T}, x) for x in v]
 _convert_value(v, ::Type{T}) where {T} = v
 
-include("arrival/presynaptic_traces.jl")
+include("arrival/arrival_queues.jl")
 include("sparse_plasticity.jl")
 include("spiking_synapse.jl")
+include("arrival/presynaptic_traces.jl")
 include("arrival/arrival_rules.jl")
 include("arrival/spike_ring.jl")
+include("arrival/arrival_events.jl")
 include("rate_spike_synapse.jl")
 include("delay_kernels.jl")
 include("multi_receptor_synapse.jl")

@@ -99,7 +99,7 @@ end
     EE, EI, IE, II, norm, scale = A.C
     plastic && test_records_are_alive(EE, [EE => (:W, :ρ, :LTPVars_tpre, :LTPVars_tpost, :STPVars_u, :v_post)])
     test_records_are_alive(A.S[1], [A.S[1] => (:g,), A.S[2] => (:I,), A.S[3] => (:ge, :gi), A.S[4] => (:g,), A.S[6] => (:g, :next_spike)])
-    @test size(dense_samples(EE, :W), 1) == length(EE.W) && size(dense_samples(EE, :param_delaytime), 1) == length(EE.param.delaytime)
+    @test size(dense_samples(EE, :W), 1) == length(EE.W) && size(dense_samples(EE, :param_delaytime), 1) == length(EE.W)
     @test size(dense_samples(EI, :W), 1) == 3 && size(dense_samples(A.S[2], :I), 1) == 3
 end
 
@@ -225,7 +225,7 @@ function receptor_net(delay)
     steps = delay === :none ? nothing : delay === :het ? rand(0:17, n) : fill(delay, n)
     EE = SpikingSynapse(E, E; i = rand(1:300, n), j = rand(1:300, n), w = 60.0 .+ 120.0 .* randn(n), receptor = rand(1:4, n),
                         delaytime = steps === nothing ? nothing : steps .* PDT, name = "EE")
-    EI = SpikingSynapse(E, I, :ge; conn = (p = 0.2, μ = 3.0), name = "EI", LTPParam = STDPGerstner(), delay_keywords(delay === :none ? 8 : delay, STDPGerstner())...)
+    EI = SpikingSynapse(E, I, :ge; conn = (p = 0.2, μ = 3.0), name = "EI", LTPParam = STDPGerstner(), delay_keywords(delay === :none ? 8 : delay)...)
     input = [Stimulus(PoissonLayer(20Hz, N = 500), E, r; conn = (p = 0.1, μ = 200.0)) for r in (:r1, :r3)]
     monitor!(E, :fire; RATE_SIZE...)
     return network([E, I], [EE, EI], input)

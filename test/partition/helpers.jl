@@ -31,11 +31,8 @@ delay_keywords(delay) =
     delay === :none ? (;) :
     delay === :het ? (; delay_dist = PSM.Uniform(0.5f0, 1.5f0)) : (; delay_dist = PSM.Distributions.Dirac(Float32(delay) * PDT))
 
-# WAITS FOR PHASE 3 (one delay per pair with a plasticity rule): until such a synapse is supported, `delay = :het` gives a synapse with a rule one common
-# delay of 8 steps; the synapses without rule of the same network keep one delay per synapse. Set to `true` when the package accepts it.
-const PAIR_DELAYS_WITH_RULES = false
-delay_keywords(delay, ltp, stp = NoSTP()) =
-    delay === :het && !(ltp isa NoLTP && stp isa NoSTP) && !PAIR_DELAYS_WITH_RULES ? delay_keywords(8) : delay_keywords(delay)
+# WAITS FOR PHASE 5 (`vSTDPParameter` with one delay per pair): such a synapse gets one common delay of 8 steps for `:het`; the others of the network keep `:het`.
+delay_keywords(delay, ltp) = delay_keywords(delay === :het && ltp isa vSTDPParameter ? 8 : delay)
 
 poisson_layers(E, I, target; μ = 2.4) = [
     Stimulus(PoissonLayer(10Hz, N = 500), E, target; conn = (p = 0.1, μ = μ)),
@@ -49,9 +46,9 @@ function ei_network(; seed = 1, N = 300, delay = 8, excitatory = N -> IF(; N, na
     Random.seed!(seed)
     E, I = excitatory(N), IF(; N = N ÷ 4, name = "I")
     dk = delay_keywords(delay)
-    EE = SpikingSynapse(E, E, exc; conn = (p = 0.1, μ = 0.5), LTPParam = ltp, STPParam = stp, name = "EE", delay_keywords(delay, ltp, stp)...)
+    EE = SpikingSynapse(E, E, exc; conn = (p = 0.1, μ = 0.5), LTPParam = ltp, STPParam = stp, name = "EE", delay_keywords(delay, ltp)...)
     EI = SpikingSynapse(E, I, :ge; conn = (p = 0.2, μ = 1.0), name = "EI", dk...)
-    IE = SpikingSynapse(I, E, inh; conn = (p = 0.2, μ = 8.0), LTPParam = ltpI, name = "IE", delay_keywords(delay, ltpI)...)
+    IE = SpikingSynapse(I, E, inh; conn = (p = 0.2, μ = 8.0), LTPParam = ltpI, name = "IE", dk...)
     II = SpikingSynapse(I, I, :gi; conn = (p = 0.2, μ = 2.0), name = "II", dk...)
     S = stimuli === nothing ? poisson_layers(E, I, exc; μ = μ_layer) : stimuli(E, I)
 
@@ -123,8 +120,7 @@ function source_network(sources...; seed = 1, N = 300, delay = 8, stimuli = (E, 
     E, I = IF(; N, name = "E"), IF(; N = N ÷ 4, name = "I")
     X = [source(N ÷ 2 + 10k) for (k, source) in enumerate(sources)]
     dk = delay_keywords(delay)
-    XE = [SpikingSynapse(x, E, :ge; conn = (p = 0.1, μ = μ), LTPParam = STDPGerstner(), name = "$(x.name) E",
-                         delay_keywords(delay, STDPGerstner())...) for x in X]
+    XE = [SpikingSynapse(x, E, :ge; conn = (p = 0.1, μ = μ), LTPParam = STDPGerstner(), name = "$(x.name) E", dk...) for x in X]
     EE = SpikingSynapse(E, E, :ge; conn = (p = 0.1, μ = 0.5), name = "EE", dk...)
     EI = SpikingSynapse(E, I, :ge; conn = (p = 0.2, μ = 3.0), name = "EI", dk...)
     IE = SpikingSynapse(I, E, :gi; conn = (p = 0.2, μ = 2.0), name = "IE", dk...)

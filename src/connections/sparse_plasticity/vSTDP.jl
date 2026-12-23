@@ -495,7 +495,7 @@ needs_transpose(::vSTDPDenseParameter) = false
                           vslot = [1, 0], active = [true], initialized = [false])
 
 State of `vSTDPDenseParameter`: `u`, `v` (low-pass filters of the postsynaptic potential with
-time constants `τu`, `τv`, length `Npost`, mV), `x` (presynaptic spike trace, length `Npre`,
+time constants `τu`, `τv`, length `Npost`, mV), `x` (presynaptic spike trace, length `Npre`; with one transmission delay per pair one entry per synapse;
 1/ms), the delay buffer of `delay_uv` (`vbuf`: `D` slots of `Npost` values, `vslot`: next slot and `D`),
 the `active` flag and `initialized`: while `initialized[1]` is false, the first
 `plasticity!` call sets `u` and `v` to the postsynaptic potential.
@@ -516,6 +516,7 @@ vSTDPDenseVariables
 end
 
 _rule_threads(::vSTDPDenseParameter) = false     # the per-step kernel is serial
+_presynaptic_traces(::vSTDPDenseVariables) = (:x,)
 
 function plasticityvariables(param::T, Npre, Npost) where {T<:vSTDPDenseParameter}
     return vSTDPDenseVariables(Npre = Npre, Npost = Npost, VFT = _vft(param))
@@ -532,6 +533,19 @@ function _uv_filter!(u, v, V, dt, τu, τv)
     return nothing
 end
 
+# one step of the filters `u`, `v`, driven by the potential or, with `delay_uv`, by that of D steps ago, which the current one then replaces
+function _filter_potential!(vars::vSTDPDenseVariables, param::vSTDPDenseParameter, v_post, dt)
+    @unpack u, v = vars
+    @unpack τu, τv = param
+    D = _uv_delay_steps(param, dt)
+    D == 0 && return _uv_filter!(u, v, v_post, dt, τu, τv)
+    off = _uv_delay_slot!(vars, v_post, D)
+    vbuf = vars.vbuf
+    _uv_filter!(u, v, view(vbuf, (off+1):(off+length(u))), dt, τu, τv)
+    copyto!(vbuf, off + 1, v_post, 1, length(u))
+    return nothing
+end
+
 """
     plasticity!(c::AbstractSparseSynapse, param::vSTDPDenseParameter, variables::vSTDPDenseVariables, dt::AbstractFloat, T::Time)
 
@@ -543,6 +557,7 @@ function plasticity!(
     c::PT,
     param::vSTDPDenseParameter,
     plasticity::vSTDPDenseVariables,
+    arrivals,
     dt::AbstractFloat,
     T::Time,
 ) where {PT<:AbstractSparseSynapse}
@@ -564,16 +579,7 @@ function plasticity!(
             x[j] += -dt * x[j] / τx + arrives[j] / τx
         end
 
-        D = _uv_delay_steps(param, dt)
-        if D == 0
-            _uv_filter!(u, v, v_post, dt, τu, τv)
-        else
-            # u and v driven by the potential of D steps ago (`delay_uv`), which the current one then replaces
-            off = _uv_delay_slot!(plasticity, v_post, D)
-            vbuf = plasticity.vbuf
-            _uv_filter!(u, v, view(vbuf, (off+1):(off+length(u))), dt, τu, τv)
-            copyto!(vbuf, off + 1, v_post, 1, length(u))
-        end
+        _filter_potential!(plasticity, param, v_post, dt)
         for j in eachindex(arrives) # Iterate over presynaptic neurons
             if arrives[j]
                 @turbo for s = colptr[j]:(colptr[j+1]-1)
@@ -591,6 +597,55 @@ function plasticity!(
         end
 
     end
+end
+
+# One delay per pair: the same step with the trace `x` of every synapse. Without `@turbo`, so that the bits of a synapse do not depend on its position.
+function plasticity!(
+    c::AbstractSparseSynapse,
+    param::vSTDPDenseParameter,
+    plasticity::vSTDPDenseVariables,
+    arrivals::ArrivalEvents,
+    dt::AbstractFloat,
+    T::Time,
+)
+    @unpack W, I, v_post = c
+    @unpack u, v, x, initialized = plasticity
+    @unpack A_LTD, A_LTP, θ_LTD, θ_LTP, τx, Wmax, Wmin = param
+    if !initialized[1]
+        u .= v_post
+        v .= v_post
+        initialized[1] = true
+    end
+
+    # 1. traces, with the arrivals of this step; 2. filters of the potential
+    @inbounds @simd for s in eachindex(x)
+        x[s] -= dt * x[s] / τx
+    end
+    _increment_traces!(x, arrivals, 1 / τx)
+    _filter_potential!(plasticity, param, v_post, dt)
+
+    # 3. depression at the arrivals; 4. potentiation of all synapses
+    foreach_arrival_chunk((ch, targets) -> _depress_arrivals!(W, I, u, _due(arrivals, ch), A_LTD, θ_LTD, Wmin), arrivals)
+    _potentiate_all!(W, I, x, v, v_post, dt * A_LTP, θ_LTD, θ_LTP, Wmax)
+    return nothing
+end
+
+@inline function _depress_arrivals!(W, I, u, queue::ArrivalQueue, A_LTD, θ_LTD, Wmin)
+    @inbounds for k in 1:queue.n
+        s = queue.synapse[k]
+        W[s] = max(W[s] - A_LTD * max(u[I[s]] - θ_LTD, zero(θ_LTD)), Wmin)
+    end
+    return nothing
+end
+
+# `ivdep`: a synapse writes its own weight only, the other arrays are read
+function _potentiate_all!(W, I, x, v, v_post, dtA_LTP, θ_LTD, θ_LTP, Wmax)
+    z = zero(eltype(W))
+    @inbounds @simd ivdep for s in eachindex(W)
+        i = I[s]
+        W[s] = min(W[s] + dtA_LTP * x[s] * max(v[i] - θ_LTD, z) * max(v_post[i] - θ_LTP, z), Wmax)
+    end
+    return nothing
 end
 
 export vSTDPDenseParameter, vSTDPDenseVariables

@@ -166,8 +166,9 @@ Per-neuron state of the pair-based STDP rules.
     (`tpost[k] * scale[2]`). Read values with [`trace_values`](@ref), or call [`sync_traces!`](@ref)
     first; `monitor!`, `getvariable` and `plasticity_value` already return values.
 
-- `tpre`, `tpost`: stored presynaptic / postsynaptic traces.
-- `last_pre`, `last_post`: time of the last spike (`Vector{Float64}`, as the clock; informational, not used in updates).
+- `tpre`, `tpost`: stored presynaptic / postsynaptic traces. In a synapse with one transmission delay per pair `tpre` has one entry per synapse, in the order of `W`.
+- `last_pre`, `last_post`: time of the last spike (`Vector{Float64}`, as the clock; informational, not used in updates). `last_pre` is the arrival, and is not kept
+  with one transmission delay per pair.
   Shifted when the clock goes back (see [`reset_time!`](@ref)).
 - `initialized`: set after the one-off clamp of all weights on the first step.
 - `active`: the rule runs only if `any(active)` (see `set_LTP!`).
@@ -251,14 +252,15 @@ function trace_values(v::STDPVariables, key::Symbol)
 end
 
 lazy_variables(::STDPVariables) = (:tpre, :tpost)
+_presynaptic_traces(::STDPVariables) = (:tpre,)
 
 current_value(v::STDPVariables, param, key::Symbol, t::Real) = trace_values(v, key)
 
 ##
 
-# Event-driven pair STDP step shared by the trace rules (ordering in STDP_kernels.jl): pre pass with `f_pre(w, x_post)`,
+# Event-driven pair STDP step shared by the trace rules (ordering in STDP_kernels.jl), for the presynaptic spikes `arrivals`: pre pass with `f_pre(w, x_post)`,
 # post pass with `f_post(w, x_pre)`, then trace increment and decay.
-@inline function _pair_stdp!(c, variables::STDPVariables, f_pre::F1, f_post::F2,
+@inline function _pair_stdp!(c, variables::STDPVariables, arrivals, f_pre::F1, f_post::F2,
                              τpre, τpost, Wmin, Wmax, dt::AbstractFloat, T::Time) where {F1,F2}
     @unpack rowptr, colptr, I, J, index, W = c
     @unpack tpre, tpost, last_pre, last_post, initialized, scale, decay = variables
@@ -266,14 +268,17 @@ current_value(v::STDPVariables, param, key::Symbol, t::Real) = trace_values(v, k
     # a new dt or τ: bring the stored traces to their values before the factors change
     _decay_stale(decay, dt, τpre, τpost) && sync_traces!(variables)
     fpre, fpost = _decay_factors!(decay, dt, τpre, τpost)
-    spikes_pre, spikes_post = arriving_spikes(c), postsynaptic_spikes(c)
+    spikes_post = postsynaptic_spikes(c)
     _initial_clamp!(W, initialized, Wmin, Wmax)
     # value = stored * scale; the value at the start of this step is the one read below
     spre, spost = _read_scale(scale, 1, tpre), _read_scale(scale, 2, tpost)
     # 1-2. weight updates, traces read before this step's spikes are added
-    _stdp_passes!(c, (w, i, j, s) -> f_pre(w, tpost[i] * spost), (w, i, j, s) -> f_post(w, seen_trace(tpre, spre, j, s)), spikes_pre, spikes_post, Wmin, Wmax)
+    storage = trace_storage(arrivals)
+    at_arrival = (w, i, j, s) -> f_pre(w, tpost[i] * spost)
+    at_firing = (w, i, j, s) -> f_post(w, seen_trace(storage, tpre, spre, j, s))
+    _stdp_passes!(c, at_arrival, at_firing, arrivals, spikes_post, Wmin, Wmax)
     # 3. trace increment for the spikes of this step
-    isempty(spikes_pre) || _spike_increment!(tpre, last_pre, spikes_pre, t, _write_inc(scale, 1, tpre))
+    isempty(arrivals) || _spike_increment!(tpre, last_pre, arrivals, t, _write_inc(scale, 1, tpre))
     isempty(spikes_post) || _spike_increment!(tpost, last_post, spikes_post, t, _write_inc(scale, 2, tpost))
     # 4. exact decay over one step
     _advance_scale!(scale, 1, tpre, fpre)
@@ -286,6 +291,7 @@ function plasticity!(
     c::PT,
     param::STDPGerstner,
     variables::STDPVariables,
+    arrivals,
     dt::AbstractFloat,
     T::Time,
 ) where {PT<:AbstractSparseSynapse}
@@ -294,7 +300,7 @@ function plasticity!(
     f_pre = (w, xpost) -> A_post * xpost
     # post spike of i from pre j: pre-before-post term, A_pre * x_pre[j]
     f_post = (w, xpre) -> A_pre * xpre
-    _pair_stdp!(c, variables, f_pre, f_post, τpre, τpost, Wmin, Wmax, dt, T)
+    _pair_stdp!(c, variables, arrivals, f_pre, f_post, τpre, τpost, Wmin, Wmax, dt, T)
 end
 
 # Event-driven pair STDP with rate terms (Confavreux et al. 2025)
@@ -302,13 +308,14 @@ function plasticity!(
     c::PT,
     param::STDPConfavreux2025,
     variables::STDPVariables,
+    arrivals,
     dt::AbstractFloat,
     T::Time,
 ) where {PT<:AbstractSparseSynapse}
     @unpack η, α, β, κ, γ, τpre, τpost, Wmin, Wmax = param
     f_pre = (w, xpost) -> η * (κ * xpost + α)   # pre spike: pre-post term
     f_post = (w, xpre) -> η * (γ * xpre + β)    # post spike: post-pre term
-    _pair_stdp!(c, variables, f_pre, f_post, τpre, τpost, Wmin, Wmax, dt, T)
+    _pair_stdp!(c, variables, arrivals, f_pre, f_post, τpre, τpost, Wmin, Wmax, dt, T)
 end
 
 function MexicanHat(x::AbstractFloat)
@@ -321,6 +328,7 @@ function plasticity!(
     c::PT,
     param::STDPMexicanHat,
     variables::STDPVariables,
+    arrivals,
     dt::AbstractFloat,
     T::Time,
 ) where {PT<:AbstractSparseSynapse}
@@ -330,19 +338,20 @@ function plasticity!(
     t = get_time(T)
     _decay_stale(decay, dt, τ, τ) && sync_traces!(variables)
     fpre, fpost = _euler_factors!(decay, dt, τ, τ)
-    spikes_pre, spikes_post = arriving_spikes(c), postsynaptic_spikes(c)
+    spikes_post = postsynaptic_spikes(c)
     _initial_clamp!(W, initialized, Wmin, Wmax)
     # traces: Euler decay, then +1 for this step's spikes
     _advance_scale!(scale, 1, tpre, fpre)
     _advance_scale!(scale, 2, tpost, fpost)
-    isempty(spikes_pre) || _spike_increment!(tpre, last_pre, spikes_pre, t, _write_inc(scale, 1, tpre))
+    isempty(arrivals) || _spike_increment!(tpre, last_pre, arrivals, t, _write_inc(scale, 1, tpre))
     isempty(spikes_post) || _spike_increment!(tpost, last_post, spikes_post, t, _write_inc(scale, 2, tpost))
     spre, spost = _read_scale(scale, 1, tpre), _read_scale(scale, 2, tpost)
+    storage = trace_storage(arrivals)
     f = (w, i, j, s) -> begin
-        xpre, xpost = seen_trace(tpre, spre, j, s), tpost[i] * spost
+        xpre, xpost = seen_trace(storage, tpre, spre, j, s), tpost[i] * spost
         abs(xpost * xpre) > 0 ? A * MexicanHat(log(xpre / xpost)^2) : zero(xpre)
     end
-    _add_passes!(c, f, f, spikes_pre, spikes_post, Wmin, Wmax)
+    _add_passes!(c, f, f, arrivals, spikes_post, Wmin, Wmax)
     return nothing
 end
 

@@ -78,13 +78,16 @@ end
 
 # ---- private copy of the synapse ------------------------------------------------------------------------------------------------
 
-# Synapse with the structure, weights, efficacies and delays of `c` and no rule: what a turnover event reads and writes. `fireI`, `fireJ`: the spikes of the
+# Synapse with the structure, weights, efficacies, delays and, if they are stored per synapse, presynaptic traces of `c`, and no rule: what a turnover event reads
+# and writes. `fireI`, `fireJ`: the spikes of the
 # whole populations, read by the traces.
 function _bare_copy(c::SpikingSynapse; fireI = c.fireI, fireJ = c.fireJ)
-    param = c.param isa SpikingSynapseDelayParameter ? _delay_parameter(copy(c.param.delaytime)) : c.param
+    pair_traces = _has_pair_traces(c.param)
+    param = c.param isa SpikingSynapseDelayParameter ? _delay_parameter(copy(c.param.delaytime); pair_traces) : c.param
+    LTPVars = pair_traces ? deepcopy(c.LTPVars) : NoVariables()
     return SpikingSynapse(; name = c.name, param, VFT = typeof(c.W), VIT = typeof(c.I), GT = typeof(c.g),
                           rowptr = copy(c.rowptr), colptr = copy(c.colptr), I = copy(c.I), J = similar(c.J, 0), index = similar(c.index, 0),
-                          W = copy(c.W), ρ = copy(c.ρ), fireI, fireJ, v_post = c.v_post, g = c.g)
+                          W = copy(c.W), ρ = copy(c.ρ), fireI, fireJ, v_post = c.v_post, g = c.g, LTPVars)
 end
 
 # The turnover rules of the model, in order. `slices[i]`: slices of population `i`; `index`: population id => position; `sources`: the populations whose spikes
@@ -165,11 +168,15 @@ function _assemble!(whole::SpikingSynapse, synapses, neurons)
         common === nothing ? _merge_columns!(delays, synapses, [c.param.delaytime for c in synapses], order) :
                              _assign!(delays, synapses[common].param.delaytime)
     end
+    for (x, parts) in zip(_traces_per_synapse(whole), zip((_traces_per_synapse(c) for c in synapses)...))
+        isempty(x) || _merge_columns!(x, synapses, collect(parts), order)
+    end
     return whole
 end
 
 # Replace the synapses of the slice `c` by those of `whole` that end on the neurons `r`, in the arrays of `c`. The objects that refer to `c`
-# stay valid, and the increments in flight stay in its ring buffer, which belongs to the postsynaptic neurons and does not change size.
+# stay valid. The spikes in flight are in its spike lists, common to all partitions, or in its ring buffer, which belongs to the postsynaptic neurons; neither changes
+# size.
 function _cut_again!(c::SpikingSynapse, whole::SpikingSynapse, r::NeuronList)
     transposed = has_transpose(c) || needs_transpose(c)
     n = count(i -> i in r, whole.I)
@@ -179,6 +186,10 @@ function _cut_again!(c::SpikingSynapse, whole::SpikingSynapse, r::NeuronList)
     if c.param isa SpikingSynapseDelayParameter
         _cut_delays!(c.param.delaytime, c.colptr, whole, r, whole.param.delaytime, n)
         _cut_delays!(c.param.delaysteps, c.colptr, whole, r, whole.param.delaysteps, n)
+        invalidate_arrivals!(c)
+    end
+    for (x, all_traces) in zip(_traces_per_synapse(c), _traces_per_synapse(whole))
+        isempty(all_traces) || _cut_columns!(resize!(x, n), c.colptr, whole, r, all_traces)
     end
 
     _count_rows!(c.rowptr, c.I)

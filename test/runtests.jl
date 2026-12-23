@@ -170,6 +170,8 @@ end
     _ts("hand_computed",      "arrival/hand_computed.jl")
     _ts("common_delay",       "arrival/common_delay.jl")
     _ts("short_term",         "arrival/short_term.jl")
+    _ts("pair_delays",        "arrival/pair_delays.jl")
+    _ts("pair_services",      "arrival/pair_services.jl")
     _ts("arrival_refusals",   "arrival/refusals.jl")
     _ts("arrival_allocations", "arrival/allocations.jl")
     _ts("arrival_old_files",  "arrival/old_files.jl")

@@ -15,7 +15,7 @@ Whether the kernels of the rule read the presynaptic spikes when they arrive at 
 [`arriving_flags`](@ref), and not when they are emitted (`c.fireJ`, `presynaptic_spikes(c)`). `true` for the rules of the library, `false` by default.
 
 A synapse with transmission delays refuses a rule for which it is `false`. For a rule of your own, read the spikes with these functions, then define
-`SNNModels.sees_arrivals(::MyRule) = true`.
+`SNNModels.sees_arrivals(::MyRule) = true`. Such a rule needs one delay common to all synapses.
 """
 sees_arrivals(::PlasticityParameter) = false
 
@@ -23,6 +23,10 @@ sees_arrivals(::PlasticityParameter) = false
 sees_arrivals(::Union{NoLTP,NoSTP,STDPGerstner,STDPConfavreux2025,STDPWeightDependent,STDPAntiSymmetric,STDPSymmetric,STDPTriplet,STDPMexicanHat,
                       iSTDPRate,iSTDPPotential,vSTDPParameter,vSTDPDenseParameter,MarkramSTPParameterEvent,MarkramSTPParameterTimestep,
                       MarkramSTPParameterHet}) = true
+
+# Rules whose kernels work with one delay per pair: the arrivals of a step are then synapses, not neurons (`arrivals_of_step`). Not for rules of a user.
+_sees_pair_delays(::PlasticityParameter) = false
+_sees_pair_delays(::Union{NoLTP,NoSTP,_ArrivalRule,MarkramSTPParameterEvent,MarkramSTPParameterTimestep,MarkramSTPParameterHet}) = true
 
 # ---- checks -------------------------------------------------------------------------------------------------------------------------------
 
@@ -33,7 +37,7 @@ _check_rules_with_delays(::AbstractSpikingSynapseParameter, LTP, STP) = nothing
     LTP isa NoLTP && STP isa NoSTP && return nothing
     sees_arrivals(LTP) || _refuse_emission_rule(LTP)
     sees_arrivals(STP) || _refuse_emission_rule(STP)
-    length(param.delaytime) > 1 && _refuse_pair_delays()
+    length(param.delaytime) > 1 && !(_sees_pair_delays(LTP) && _sees_pair_delays(STP)) && _refuse_pair_delays(_sees_pair_delays(LTP) ? STP : LTP)
     return nothing
 end
 
@@ -46,6 +50,6 @@ _check_delays(c::AbstractSparseSynapse) = nothing
     "presynaptic spikes when they are emitted and not when they arrive. Read them with SNNModels.arriving_spikes(c) or SNNModels.arriving_flags(c), then " *
     "define SNNModels.sees_arrivals(::$(nameof(typeof(rule)))) = true"))
 
-@noinline _refuse_pair_delays() = throw(ArgumentError(
-    "a SpikingSynapse with a plasticity rule needs one transmission delay common to all its synapses (e.g. delay_dist = Dirac(1ms)): " *
-    "a different delay per synapse is not supported together with LTPParam or STPParam"))
+@noinline _refuse_pair_delays(rule) = throw(ArgumentError(
+    "the rule $(nameof(typeof(rule))) needs one transmission delay common to all synapses (e.g. delay_dist = Dirac(1ms)): a different delay per synapse is not " *
+    "supported" * (rule isa vSTDPParameter ? "; its clock-driven form vSTDPDenseParameter accepts it" : "")))
