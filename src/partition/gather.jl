@@ -147,9 +147,9 @@ of the partitions: the noise of a continuation is independent of the past noise 
 partitions. To continue on the same streams, run `pm` again instead.
 
 With `exchange = :block` the partitions hold the spikes of the last period in their exchange buffers, and their synapses hold delays that are
-shorter by the period. The gathered synapses have the state of the serial run: delay buffer or ring of spike lists, with the spikes of the last
-period in it (`gather_block.jl`). With plasticity the weights of those spikes are the current ones, not those of their emission, as the partitions
-hold them. A multi-receptor synapse is not supported (`ArgumentError`). A model with spikes in flight can be partitioned again only with
+shorter by the period. The gathered synapses have the state of the serial run: delay buffer, ring of spike lists or, in a multi-receptor synapse with
+several delays, queues of synapses, with the spikes of the last period in it (`gather_block.jl`). With plasticity the weights of those spikes are the
+current ones, not those of their emission, as the partitions hold them. A model with spikes in flight can be partitioned again only with
 `exchange = :in_step`.
 
 With one partition the model already has this state: only the random stream is set.
@@ -159,7 +159,6 @@ function gather!(pm::PartitionedModel)
         copy!(Random.default_rng(), only(pm.parts).rng)
         return pm
     end
-    pm.exchange === :block && _check_block_gather(pm)
 
     _check_common_values(pm)
     pm.interrupted && throw(ArgumentError(

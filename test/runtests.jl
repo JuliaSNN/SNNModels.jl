@@ -231,6 +231,7 @@ end
     _ts("partition_shuffle_targets", "partition/shuffle_targets.jl")
     _ts("partition_continuation", "partition/continuation.jl")
     _ts("partition_gather_block", "partition/gather_block.jl")
+    _ts("partition_gather_block_receptors", "partition/gather_block_receptors.jl")
     _ts("partition_perturbation", "partition/perturbation.jl")
     _ts("partition_save_load",    "partition/save_load.jl")
     _ts("partition_clock",        "partition/clock.jl")
