@@ -24,6 +24,7 @@ its entries. The roles are:
 | `PerPre()` | an array with one entry per presynaptic neuron | all of it | taken from one partition |
 | `PerSynapse()` | a vector with one entry per stored synapse | the entries of its synapses | put back |
 | `PerSynapseOrCommon()` | the same, or a single value for all the synapses | the same, or the value | put back |
+| `PerSynapseQueues()` | lists of synapses in flight, by position in the storage | the entries of its synapses | put back |
 | `Shared()` | a value common to all neurons, equal in all partitions at every step | its own copy | taken from one partition |
 | `NeuronCount()` | the number of neurons | the number of its neurons | left as it is |
 | `Scratch()` | a work array without a meaning between two steps | a new one | left as it is |
@@ -42,6 +43,7 @@ struct PerNeuronSlots <: FieldRole end
 struct PerPre <: FieldRole end
 struct PerSynapse <: FieldRole end
 struct PerSynapseOrCommon <: FieldRole end
+struct PerSynapseQueues <: FieldRole end
 struct Shared <: FieldRole end
 struct NeuronCount <: FieldRole end
 struct Scratch <: FieldRole end

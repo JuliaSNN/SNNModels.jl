@@ -32,7 +32,11 @@ end
 function _check_connection_wiring(c::SpikingSynapse, q, pops, index, post, conns)
     what = "synapse $(c.name)"
     pre = pops[index[c.targets[:pre]]]
-    _check_target(what, :g, c.g, q.g, pops, post)
+    if c.param isa SpikingSynapseReceptorParameter
+        c.g === receptor_matrix(first(post)) || _refuse_target(what, :g, "the receptor matrix of the $(_describe(first(post)))")
+    else
+        _check_target(what, :g, c.g, q.g, pops, post)
+    end
     _reads_potential(c) && _check_target(what, :v_post, c.v_post, q.v_post, pops, post)
 
     c.fireJ === pre.fire || _refuse_target(what, :fireJ, "`fire` of the $(_describe(pre))")
@@ -51,10 +55,6 @@ function _check_connection_wiring(c::SpikeRateSynapse, q, pops, index, post, con
     return nothing
 end
 
-# Whether a rule of `c` reads the postsynaptic potential; a rule of a user may.
-_reads_potential(c::SpikingSynapse) = _reads_potential(c.LTPParam) || _reads_potential(c.STPParam)
-_reads_potential(rule) = true
-_reads_potential(::Union{NoLTP,NoSTP,STDPGerstner,STDPConfavreux2025,STDPMexicanHat,STDPTriplet,STDPWeightDependent,STDPSymmetric,STDPAntiSymmetric,
 # The values that a partition receives are those of the field that the population sends (`SendsValues`).
 function _check_connection_wiring(c::RateReader, q, pops, index, post, conns)
     what, rows = "connection $(c.name)", _stored_rows(q)
@@ -67,6 +67,10 @@ function _check_connection_wiring(c::RateReader, q, pops, index, post, conns)
     return nothing
 end
 
+# Whether a rule of `c` reads the postsynaptic potential; a rule of a user may.
+_reads_potential(c::SpikingSynapse) = _reads_potential(c.LTPParam) || _reads_potential(c.STPParam)
+_reads_potential(rule) = true
+_reads_potential(::Union{NoLTP,NoSTP,STDPGerstner,STDPConfavreux2025,STDPMexicanHat,STDPTriplet,STDPWeightDependent,STDPSymmetric,STDPAntiSymmetric,
                          iSTDPRate,MarkramSTPParameterTimestep,MarkramSTPParameterEvent,MarkramSTPParameterHet}) = false
 
 # A rule that acts on synapses holds them, and its slice is given the synapses with their identifiers.

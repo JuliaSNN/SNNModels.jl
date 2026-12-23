@@ -16,9 +16,8 @@ _is_transmitting(c) = c isa Union{SpikeReader,RateReader}
 
 # Throw an `ArgumentError` naming the connection if the partition runner cannot run it.
 function _check_connection(c::SpikingSynapse)
-    c.param isa Union{SpikingSynapseParameter,SpikingSynapseDelayParameter} || throw(ArgumentError(
-        "partition: synapse $(c.name) has the parameter type $(nameof(typeof(c.param))) (multi-receptor synapse): not supported by the " *
-        "partition runner"))
+    c.param isa Union{SpikingSynapseParameter,SpikingSynapseDelayParameter,SpikingSynapseReceptorParameter} || throw(ArgumentError(
+        "partition: synapse $(c.name) has the parameter type $(nameof(typeof(c.param))): not supported by the partition runner"))
     return _check_unmonitored(c)
 end
 _check_connection(c::Union{SynapseNormalization,AggregateScaling,SpikeRateSynapse,RateReader}) = _check_unmonitored(c)
@@ -45,9 +44,13 @@ _check_unmonitored(c) = isempty(get(c.records, :data, ())) ? nothing : throw(Arg
 
 # ---- delays ---------------------------------------------------------------------------------------------------------------------
 
-# Delay in steps of every stored delay (the rounding of `_delay_steps!`); empty for a synapse without delay parameter.
+# Whether the synapses of `c` have delays; a multi-receptor synapse without delays holds none.
+_has_delays(c::SpikingSynapse) = c.param isa SpikingSynapseDelayParameter ||
+    c.param isa SpikingSynapseReceptorParameter && (isempty(c.W) || !isempty(c.param.delaytime))
+
+# Delay in steps of every stored delay (the rounding of `_delay_steps!`); empty for a synapse without delays.
 function _delay_steps_of(c::SpikingSynapse, dt::AbstractFloat)
-    c.param isa SpikingSynapseDelayParameter || return Int[]
+    _has_delays(c) || return Int[]
     return [max(0, ceil(Int, d / dt - oftype(dt, 1e-4))) for d in c.param.delaytime]
 end
 
@@ -63,7 +66,7 @@ function min_delay_steps(C, dt)
         _is_transmitting(c) || continue
         c isa SpikingSynapse || return 0                 # the connections of rate units have no delay
         delays = _delay_steps_of(c, dt)
-        smallest = c.param isa SpikingSynapseDelayParameter ? min(smallest, minimum(delays; init = typemax(Int))) : 0
+        smallest = _has_delays(c) ? min(smallest, minimum(delays; init = typemax(Int))) : 0
         smallest == 0 && return 0
     end
     return smallest
@@ -112,6 +115,7 @@ the delay parameter of `c` prepared for the partitions, or `nothing` (see `_dela
 The structure of the slice and its references to the two populations come from the constructor, the other fields from the layout.
 """
 function _slice_synapse(c::SpikingSynapse, layout::PartitionLayout, proxy::Identity, post, r::NeuronList, delay)
+    c.param isa SpikingSynapseReceptorParameter && return _slice_receptor_synapse(c, layout, proxy, post, r, delay)
     weights, keep = _restrict_csc(c.colptr, c.I, c.W, r)
     cut = Cut(length(c.fireI), r; synapses = keep, nsynapses = length(c.W))
     slice(f, x = getfield(c, f)) = _slice_field(layout.roles[f], x, cut, "synapse $(c.name).$f")
@@ -138,7 +142,8 @@ _assign!(dest::Vector, src::AbstractVector) = copyto!(resize!(dest, length(src))
 """
     _delay_for_slices(c, dt, shift) -> parameter or nothing
 
-Delay parameter of `c` from which the partitions are cut, or `nothing` if their synapses have no delay. `shift`: steps by which the
+Delay parameter of `c` from which the partitions are cut, or `nothing` if their synapses have no delay; that of a multi-receptor
+synapse holds the receptors too (`slicing_receptors.jl`). `shift`: steps by which the
 proxies are late (0 in `:in_step` mode). `c` is not modified.
 
 In `:in_step` mode it has the delays in steps, the ring buffer and the spikes in flight. The partitions take the number of ring slots from
@@ -146,6 +151,7 @@ it, not from their own largest delay: the rings of all partitions turn together,
 partition to another.
 """
 function _delay_for_slices(c::SpikingSynapse, dt::AbstractFloat, shift::Int)
+    c.param isa SpikingSynapseReceptorParameter && return _receptors_for_slices(c, dt, shift)
     c.param isa SpikingSynapseDelayParameter || return nothing
     p = c.param
     if shift == 0
@@ -156,14 +162,16 @@ function _delay_for_slices(c::SpikingSynapse, dt::AbstractFloat, shift::Int)
         return q
     end
 
-    (any(!iszero, p.buffer) || any(!isempty, p.spike_ring)) && throw(ArgumentError(
-        "partition: synapse $(c.name) has spikes in flight: a model that has run can be partitioned only with exchange = :in_step"))
+    (any(!iszero, p.buffer) || any(!isempty, p.spike_ring)) && _refuse_spikes_in_flight(c)
     delays = _delay_steps_of(c, dt)
     all(==(shift), delays) && return nothing                  # nothing left to wait for
     return _delay_parameter(eltype(p.delaytime)[(d - shift) * dt for d in delays])
 end
 
 _delay_for_slices(c, dt::AbstractFloat, shift::Int) = nothing
+
+_refuse_spikes_in_flight(c) = throw(ArgumentError(
+    "partition: synapse $(c.name) has spikes in flight: a model that has run can be partitioned only with exchange = :in_step"))
 
 _delay_parameter(delaytime::VFT; kwargs...) where {VFT} =
     SpikingSynapseDelayParameter(; VFT, MFT = Matrix{eltype(VFT)}, delaytime, kwargs...)

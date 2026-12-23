@@ -19,23 +19,28 @@ partition_layout(::SpikingSynapseParameter) = PartitionLayout()
 partition_layout(::SpikingSynapseDelayParameter) = PartitionLayout(; roles = _roles(
     PerSynapseOrCommon() => (:delaytime, :delaysteps), PerNeuron() => (:buffer,), Shared() => (:dt, :pos, :spike_ring, :drain)))
 
+# Multi-receptor synapse. The sums `acc` are zero between two steps; one common delay keeps lists of presynaptic neurons, several ones lists of synapses.
+partition_layout(::SpikingSynapseReceptorParameter) = PartitionLayout(; roles = _roles(
+    PerSynapse() => (:receptor, :delaytime, :dsteps), PerSynapseQueues() => (:pending,), PerNeuronColumn() => (:acc,),
+    Shared() => (:nrec, :dt, :dconst, :nslots, :spike_ring, :pos), Rebuilt() => (:groups,)))
+
 # ---- connections of rate units -------------------------------------------------------------------------------------------------
 # As for the synapses, the structure and the references to the populations are made for the slice (`slicing_rates.jl`).
 
 partition_layout(::SpikeRateSynapse) = PartitionLayout(; roles = _roles(
     Rebuilt() => (:id, :colptr, :I, :rI, :fireJ, :g, :targets, :records), Shared() => (:name,), PerSynapse() => (:W,), Constant() => (:param,)))
 
-partition_layout(x::RateSynapseParameter) = PartitionLayout(; roles = _all_fields(x, Shared()))
-
-partition_layout(x::EmptySynapse) = PartitionLayout(; roles = _all_fields(x, Rebuilt()))
-
-# ---- parameters of the rules ---------------------------------------------------------------------------------------------------
 partition_layout(::RateSynapse) = PartitionLayout(; roles = _roles(
     Rebuilt() => (:id, :colptr, :I, :rI, :rJ, :g, :targets, :records), Shared() => (:name,), PerSynapse() => (:W,), Constant() => (:param,)))
 partition_layout(::RateSpikeSynapse) = PartitionLayout(; roles = _roles(
     Rebuilt() => (:id, :colptr, :I, :rJ, :g, :targets, :records), Shared() => (:name,), PerSynapse() => (:W,), Constant() => (:param,)))
 
 partition_layout(::RateSpikeSynapseParameter) = PartitionLayout()
+partition_layout(x::RateSynapseParameter) = PartitionLayout(; roles = _all_fields(x, Shared()))
+
+partition_layout(x::EmptySynapse) = PartitionLayout(; roles = _all_fields(x, Rebuilt()))
+
+# ---- parameters of the rules ---------------------------------------------------------------------------------------------------
 
 partition_layout(x::Union{NoLTP,NoSTP,LTP,STP,STDPGerstner,STDPConfavreux2025,STDPMexicanHat,STDPTriplet,STDPWeightDependent,STDPSymmetric,
                           STDPAntiSymmetric,iSTDPRate,iSTDPPotential,vSTDPParameter,vSTDPDenseParameter,MarkramSTPParameterTimestep,

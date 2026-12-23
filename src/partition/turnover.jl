@@ -53,6 +53,8 @@ function _check_turnover_rules(conns, conn_layouts)
         k = findfirst(x -> x === c.synapse, conns)
         k === nothing && continue                             # refused by `_check_wiring`
 
+        c.synapse.param isa SpikingSynapseReceptorParameter && throw(ArgumentError(
+            "partition: the rule $(c.name) (Turnover) acts on the multi-receptor synapse $(c.synapse.name), which cannot be rewired"))
         for group in (:LTPParam, :STPParam, :LTPVars, :STPVars)
             _is_library_type(getfield(c.synapse, group)) && continue
             roles = conn_layouts[k].roles[group].roles

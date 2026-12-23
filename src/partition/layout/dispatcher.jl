@@ -249,7 +249,7 @@ function _gather_field!(::FedSpikes, owner, f, parts, pieces::Pieces)
     return nothing
 end
 
-_gather_field!(role::Union{PerNeuronRole,PerNeuronSlots,PerSynapse,PerSynapseOrCommon}, owner, f, parts, pieces::Pieces) =
+_gather_field!(role::Union{PerNeuronRole,PerNeuronSlots,PerSynapse,PerSynapseOrCommon,PerSynapseQueues}, owner, f, parts, pieces::Pieces) =
     _gather_array!(role, owner, f, getfield(owner, f), parts, pieces)
 
 _gather_array!(role, owner, f, x, parts, pieces) = nothing                  # one value for all neurons
