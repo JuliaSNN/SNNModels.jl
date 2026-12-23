@@ -29,7 +29,8 @@ modified only when `add_records` is given (its `records[:perturbation]` entries 
   `model.<component>.records[:perturbation][variable][condition]` (see "Storage schema")
   and returns `nothing`.
 - `train` (`true`): if `true` runs `train!` (plasticity active); if `false` runs `sim!`.
-- Remaining `kwargs` forwarded to `train!`/`sim!`.
+- Remaining `kwargs` forwarded to `train!`/`sim!`. With `parallel = n` the copy is split after `trigger!` and run on `n` threads; `perturbation!` must then be
+  a [`LocalPerturbation`](@ref), else the run is serial, with a warning.
 
 # Storage schema (when `add_records` is set)
 

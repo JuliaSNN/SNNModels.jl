@@ -183,11 +183,11 @@ function _check_original(calls::PerturbationCalls)
 end
 
 # A parameter of a replica is recorded in the slice, which does not follow it.
-function _check_replica_monitors(pm::PartitionedModel)
-    for (i, pop) in enumerate(pm.pops)
-        _replica_of(first(pm.parts), i) === nothing && continue
+function _check_replica_monitors(pops, layouts, streams::Symbol)
+    for (pop, layout) in zip(pops, layouts)
+        _needs_replica(layout, streams) || continue
         for (key, (field, _)) in get(get(pop.records, :meta, Dict()), :var_map, Dict())
-            pm.layouts[i].roles[field] isa Constant && throw(ArgumentError(
+            layout.roles[field] isa Constant && throw(ArgumentError(
                 "run_partitioned!: the monitor of $key of the $(_describe(pop)) is not supported together with `perturbation!`: the population draws random " *
                 "numbers, and its partitions record the parameter that it had at the start of the run"))
         end

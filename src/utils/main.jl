@@ -2,7 +2,7 @@
 """
     train!(P::Vector{<:AbstractPopulation}, C::Vector{<:AbstractConnection} = [EmptySynapse()],
            S::Vector{<:AbstractStimulus} = [EmptyStimulus()];
-           dt = 0.125ms, duration = 10ms, time = Time(), perturbation! = nothing, pbar = false)
+           dt = 0.125ms, duration = 10ms, time = Time(), perturbation! = nothing, pbar = false, parallel = :off)
     train!(; model, duration = 10ms, dt = 0.125ms, pbar = false, perturbation! = nothing)
     train!(model::NamedTuple, duration = 1s; kwargs...)
     train!(args...; model, kwargs...)
@@ -43,6 +43,14 @@ plasticity, metaplasticity components).
   setting; `0` or `Inf` turns threading off). See [`neurons_per_thread`](@ref).
 - `flush_subnormals = true`: run with subnormal results flushed to zero (on all threads, restored afterwards), which
   avoids slow subnormal arithmetic in decaying variables; `false` keeps IEEE gradual underflow. See `SNNModels.with_flush_subnormals`.
+- `parallel = :off`: run on one thread. With a number `n` the model is split into `n` partitions, run on as many threads (`julia -t n`), and put together
+  again: `partition`, `sim!` or `train!` of the partitions, `gather!`. The state of the model, its clock and records, the random stream and the value returned
+  are those of the serial run, up to the rounding of the last bit in small slices (see [`partition`](@ref)). Each call splits the model again: use long runs.
+  If the partitions do not support a component, a monitor or the `perturbation!` (which must be a [`LocalPerturbation`](@ref)), one warning names all of
+  them and the run is serial. More partitions than threads or neurons, `neurons_per_thread > 0`, or a wrong option are an `ArgumentError`; so is `:auto`,
+  which is not available.
+- `exchange = :in_step`, `streams = :replay`, `D = :auto`: options of [`partition`](@ref) for `parallel = n`; not used by a serial run. With another value the
+  results may differ from the serial run, as described there.
 
 Recording buffers are sized before the loop from `duration` (see `monitor!`). If the model
 time is 0, a first sample of every record is taken before the first step.
@@ -73,8 +81,14 @@ function train!(
     pbar = false,
     neurons_per_thread = nothing,
     flush_subnormals::Bool = true,
+    parallel = :off,
+    exchange::Symbol = :in_step,
+    streams::Symbol = :replay,
+    D = :auto,
 ) where {TP<:AbstractPopulation,TC<:AbstractConnection,TS<:AbstractStimulus}
     dt = float_type(time)(dt)
+    parallel === :off ||
+        return _run_parallel!(true, P, C, S, dt, duration, time, perturbation!, pbar, neurons_per_thread, flush_subnormals, parallel; exchange, streams, D)
     return _run!(_train_step!, P, C, S, dt, duration, time, perturbation!, pbar, neurons_per_thread, flush_subnormals)
 end
 
@@ -275,7 +289,7 @@ end
 """
     sim!(P::Vector{<:AbstractPopulation}, C::Vector{<:AbstractConnection} = [EmptySynapse()],
          S::Vector{<:AbstractStimulus} = [EmptyStimulus()];
-         dt = 0.125f0, duration = 10.0f0, pbar = false, time = Time(), perturbation! = nothing)
+         dt = 0.125f0, duration = 10.0f0, pbar = false, time = Time(), perturbation! = nothing, parallel = :off)
     sim!(; model, duration = 10ms, dt = 0.125ms, pbar = false, perturbation! = nothing)
     sim!(model::NamedTuple, duration = 1s; kwargs...)
     sim!(args...; model, kwargs...)
@@ -316,6 +330,14 @@ or `STPParam`. Use [`train!`](@ref) for plastic networks.
   setting; `0` or `Inf` turns threading off). See [`neurons_per_thread`](@ref).
 - `flush_subnormals = true`: run with subnormal results flushed to zero (on all threads, restored afterwards), which
   avoids slow subnormal arithmetic in decaying variables; `false` keeps IEEE gradual underflow. See `SNNModels.with_flush_subnormals`.
+- `parallel = :off`: run on one thread. With a number `n` the model is split into `n` partitions, run on as many threads (`julia -t n`), and put together
+  again: `partition`, `sim!` or `train!` of the partitions, `gather!`. The state of the model, its clock and records, the random stream and the value returned
+  are those of the serial run, up to the rounding of the last bit in small slices (see [`partition`](@ref)). Each call splits the model again: use long runs.
+  If the partitions do not support a component, a monitor or the `perturbation!` (which must be a [`LocalPerturbation`](@ref)), one warning names all of
+  them and the run is serial. More partitions than threads or neurons, `neurons_per_thread > 0`, or a wrong option are an `ArgumentError`; so is `:auto`,
+  which is not available.
+- `exchange = :in_step`, `streams = :replay`, `D = :auto`: options of [`partition`](@ref) for `parallel = n`; not used by a serial run. With another value the
+  results may differ from the serial run, as described there.
 
 Recording buffers are sized before the loop (see `monitor!`). If the model time is 0, a first
 sample of every record is taken before the first step. Simulations can be continued by
@@ -349,8 +371,14 @@ function sim!(
     perturbation! = nothing,
     neurons_per_thread = nothing,
     flush_subnormals::Bool = true,
+    parallel = :off,
+    exchange::Symbol = :in_step,
+    streams::Symbol = :replay,
+    D = :auto,
 ) where {TP<:AbstractPopulation,TC<:AbstractConnection,TS<:AbstractStimulus}
     dt = float_type(time)(dt)
+    parallel === :off ||
+        return _run_parallel!(false, P, C, S, dt, duration, time, perturbation!, pbar, neurons_per_thread, flush_subnormals, parallel; exchange, streams, D)
     return _run!(_sim_step!, P, C, S, dt, duration, time, perturbation!, pbar, neurons_per_thread, flush_subnormals)
 end
 

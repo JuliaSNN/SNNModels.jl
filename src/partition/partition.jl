@@ -44,6 +44,7 @@ include("layout/synapse_models.jl") # ... of the synaptic models
 include("layout/connections.jl")    # ... of the connections and of the plasticity rules
 include("layout/stimuli.jl")        # ... of the stimuli
 include("layout/guards.jl")         # checks during a run of what was inferred
+include("checks/refusals.jl")       # the refusals of the checks, thrown or collected
 include("checks/identifiers.jl")    # two components with one identifier
 include("checks/slices.jl")         # a slice that is not a part of the original
 include("slicing.jl")               # slices of the populations
@@ -75,5 +76,6 @@ include("runner.jl")                # `run_partitioned!`, `sim!`, `train!`
 include("gather_parameters.jl")     # ... of what only a `perturbation!` changes
 include("gather.jl")                # state of the partitions written back: `merged_weights`, `gather!`
 include("gather_block.jl")          # spikes in flight of an exchange period, put in the delay buffers of the synapses
+include("parallel.jl")              # keyword `parallel` of `sim!` and `train!`
 
 export gather!, merged_weights, partition, partition_layout, PartitionedModel, PartitionLayout, run_partitioned!, merge_records!, min_delay_steps

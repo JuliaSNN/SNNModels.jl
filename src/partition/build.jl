@@ -7,15 +7,6 @@ Outputs   `partition`, which returns a `PartitionedModel`; `ArgumentError` for a
 
 # ---- checks ---------------------------------------------------------------------------------------------------------------------
 
-function _check_partition_request(P, C, S)
-    _check_serial_threading()
-    _check_identifiers(P, C)
-    foreach(_check_connection, C)
-    foreach(_check_stimulus, S)
-    _check_targets(P, C, S)
-    return nothing
-end
-
 function _check_serial_threading()
     neurons_per_thread() > 0 && throw(ArgumentError(
         "partition: neurons_per_thread = $(neurons_per_thread()) > 0; the partitions replace the threaded loops, call " *
@@ -35,17 +26,26 @@ function _check_spikes(p, layout::PartitionLayout)
                         "fields `fire` and `spikes` (`owned_spike_index(N)`)"))
 end
 
-# Every synapse and stimulus must act on populations of the model.
-function _check_targets(P, C, S)
-    ids = Set(p.id for p in P)
-    check(kind, c, end_) = c.targets[end_] in ids || throw(ArgumentError(
-        "partition: the $(end_)synaptic population of the $kind $(_owner_name(c)) is not in the model"))
-    for c in C
-        _is_transmitting(c) && (check("connection", c, :pre); check("connection", c, :post))
+# A synapse or stimulus must act on populations of the model, whose identifiers are `ids`.
+function _check_ends(kind::String, x, ends, ids)
+    for end_ in ends
+        x.targets[end_] in ids || throw(ArgumentError(
+            "partition: the $(end_)synaptic population of the $kind $(_owner_name(x)) is not in the model"))
     end
-    for s in S
-        s isa EmptyStimulus || check("stimulus", s, :post)
-    end
+    return nothing
+end
+
+function _check_connection_in_model(c, ids)
+    _check_connection(c)
+    _is_transmitting(c) && _check_ends("connection", c, (:pre, :post), ids)
+    return nothing
+end
+
+function _check_stimulus_in_model(s, P, ids)
+    s isa EmptyStimulus && return nothing
+    _check_stimulus(s)
+    _check_ends("stimulus", s, (:post,), ids)
+    _check_driven_neurons(s, P[findfirst(p -> p.id == s.targets[:post], P)])
     return nothing
 end
 
@@ -207,42 +207,76 @@ end
 _aligned_slices(P, nparts, align) = Vector{NeuronList}[_slices(Int(p.N), nparts, align) for p in P]
 
 """
-    _plan_partition(P, C, S, slices; dt, exchange, D, streams, time) -> NamedTuple
+    _plan_partition(P, C, S, slices; dt, exchange, D, streams, time, refusals = nothing) -> NamedTuple
 
 Check that the model can be split into the slices `slices[i][p]` (neurons of population `i` in partition `p`), and collect what the construction needs: the
 components, their layouts, the monitors and the wiring. Nothing is built or changed, and no random number is drawn.
-"""
-function _plan_partition(P, C, S, slices; dt, exchange::Symbol, D, streams::Symbol, time)
-    _check_partition_request(P, C, S)
-    D = _exchange_period(C, exchange, D, dt)
 
+What the partitions do not support in the model is an `ArgumentError`; with a `Refusals` its messages are collected there, and the result is `nothing` if there
+are any. A wrong option is an `ArgumentError` in both cases.
+"""
+function _plan_partition(P, C, S, slices; dt, exchange::Symbol, D, streams::Symbol, time, refusals::Union{Nothing,Refusals} = nothing)
+    _check_serial_threading()
     pops = AbstractPopulation[p for p in P]
     conns = AbstractConnection[c for c in C]
     stims = AbstractStimulus[s for s in S if !(s isa EmptyStimulus)]
-    stim_slots = _positions_of_stimuli(S)
 
-    layouts = PartitionLayout[_population_layout_of(p) for p in pops]
-    conn_layouts = PartitionLayout[_complete_layout(c) for c in conns]
-    _check_shared_objects(pops, layouts, conns, conn_layouts, stims, time)
-    _check_turnover_rules(conns, conn_layouts)
+    # the components one by one
+    ids = Set(p.id for p in P)
+    _examine(() -> _check_identifiers(P, C), refusals, :identifiers)
+    foreach(c -> _examine(() -> _check_connection_in_model(c, ids), refusals, c), conns)
+    foreach(s -> _examine(() -> _check_stimulus_in_model(s, P, ids), refusals, s), stims)
+    # the smallest delay is known only for connections that can be split; the other options are checked in any case
+    period = exchange === :in_step || _all_accepted(refusals) ? _exchange_period(conns, exchange, D, dt) : 1
 
+    layouts = [_examine(() -> _population_layout_of(p), refusals, p) for p in pops]
+    conn_layouts = [_examine(() -> _complete_layout(c), refusals, c) for c in conns]
+    refusals === nothing || foreach((p, layout) -> _examine(() -> _check_construction(p, layout), refusals, p), pops, layouts)
+    accepted, accepted_stims = filter(c -> _is_accepted(refusals, c), conns), filter(s -> _is_accepted(refusals, s), stims)
     for (p, layout) in zip(pops, layouts)
-        _check_random_population(p, layout, _inputs_of(p, conns, stims), streams)
+        _examine(() -> _check_random_population(p, layout, _inputs_of(p, accepted, accepted_stims), streams), refusals, p)
     end
-    monitors = [_monitored_variables(p, layout, lists) for (p, layout, lists) in zip(pops, layouts, slices)]
 
-    # source populations: those with an outgoing synapse, or whose spikes are read by a rule that acts on the whole synapse
+    # their monitors, and the populations that send spikes: those with an outgoing synapse, or whose spikes are read by a rule that acts on the whole synapse
     index = Dict(p.id => i for (i, p) in enumerate(pops))
-    conn_monitors = [_is_monitored(c) ? _connection_monitors(c, layout, _connection_owners(c, index, pops, slices, conns)) : MonitoredVariable[]
-                     for (c, layout) in zip(conns, conn_layouts)]
-    stim_monitors = [_is_monitored(s) ? _stimulus_monitors(s, _stimulus_owners(s, index, pops, slices)) : MonitoredVariable[] for s in stims]
-    sources = sort!(unique!([[index[c.targets[:pre]] for c in conns if c isa SpikeReader]; [index[c.targets[:post]] for c in conns if _has_traces(c)]]))
-    foreach(i -> _check_spikes(pops[i], layouts[i]), sources)
-    boards = _value_boards(pops, layouts, conns, index)
+    monitors = [_examine(() -> _monitored_variables(p, layout, lists), refusals, p) for (p, layout, lists) in zip(pops, layouts, slices)]
+    conn_monitors = [_examine(() -> _monitors_of_connection(c, layout, index, pops, slices, conns), refusals, c) for (c, layout) in zip(conns, conn_layouts)]
+    stim_monitors = [_examine(() -> _monitors_of_stimulus(s, index, pops, slices), refusals, s) for s in stims]
+    accepted = filter(c -> _is_accepted(refusals, c), accepted)
+    sources = sort!(unique!(Int[[index[c.targets[:pre]] for c in accepted if c isa SpikeReader];
+                                [index[c.targets[:post]] for c in accepted if _has_traces(c)]]))
+    foreach(i -> _examine(() -> _check_spikes(pops[i], layouts[i]), refusals, pops[i]), sources)
+
+    # what the components have in common, if each of them is accepted
+    if _all_accepted(refusals)
+        _examine(() -> _check_shared_objects(pops, layouts, conns, conn_layouts, stims, time), refusals, :shared_objects)
+        _examine(() -> _check_turnover_rules(conns, conn_layouts), refusals, :turnover_rules)
+    end
+    boards = _all_accepted(refusals) ? _examine(() -> _value_boards(pops, layouts, conns, index), refusals, :rates) : nothing
+    _all_accepted(refusals) || return nothing
+
     in_order = Bool[_in_order(slices[i]) for i in sources]
-    return (; pops, conns, stims, stim_slots, slices, layouts, conn_layouts, monitors, conn_monitors, stim_monitors, index, sources, in_order, boards,
-            dt, exchange, D, streams, time)
+    return (; pops, conns, stims, stim_slots = _positions_of_stimuli(S), slices, layouts = Vector{PartitionLayout}(layouts),
+            conn_layouts = Vector{PartitionLayout}(conn_layouts), monitors = Vector{Vector{MonitoredVariable}}(monitors),
+            conn_monitors = Vector{Vector{MonitoredVariable}}(conn_monitors), stim_monitors = Vector{Vector{MonitoredVariable}}(stim_monitors), index, sources,
+            in_order, boards, dt, exchange, D = period, streams, time)
 end
+
+# A population type of a user may have no constructor that builds a part of it, which `partition` finds when it builds the partitions.
+function _check_construction(p, layout)
+    _is_library_type(p) && return nothing
+    stream = copy(Random.default_rng())
+    try
+        _slice_population(p, 1:1, layout)
+    finally
+        copy!(Random.default_rng(), stream)
+    end
+    return nothing
+end
+
+_monitors_of_connection(c, layout, index, pops, slices, conns) =
+    _is_monitored(c) ? _connection_monitors(c, layout, _connection_owners(c, index, pops, slices, conns)) : MonitoredVariable[]
+_monitors_of_stimulus(s, index, pops, slices) = _is_monitored(s) ? _stimulus_monitors(s, _stimulus_owners(s, index, pops, slices)) : MonitoredVariable[]
 
 # Position, among the stimuli that are not empty, of every stimulus of the model; 0 for an empty one.
 _positions_of_stimuli(S) = (n = 0; Int[s isa EmptyStimulus ? 0 : (n += 1) for s in S])
