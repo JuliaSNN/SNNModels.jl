@@ -25,6 +25,23 @@ function kept_values(c)
     return sort(collect(zip(presynaptic_neurons(c), PSM.plasticity_value(c, :W), delays, receptors)))
 end
 
+# Synapses that spikes on the way have reached or will reach, as (presynaptic neuron, weight, receptor, steps until the arrival): what the shuffle must keep.
+# The increments of a delay buffer have left the synapses and are not listed.
+in_flight(c) = c.param isa PSM.SpikingSynapseReceptorParameter ? sort(in_flight(c, c.param)) : NTuple{4,Float64}[]
+function in_flight(c, param)
+    (; pos, nslots, dconst, spike_ring, pending, receptor) = param
+    J = presynaptic_neurons(c)
+    entry(s, steps) = (Float64(J[s]), Float64(c.W[s]), Float64(receptor[s]), Float64(steps))
+
+    # queues: the slot `k` is delivered when the position of the ring reaches it
+    queued = [entry(s, mod(k - 1 - pos, nslots)) for queues in pending for (k, queue) in enumerate(queues) for s in queue]
+
+    # lists of spikes, delivered `dconst` steps after they were written; the slot that is written next has been delivered
+    listed = [entry(s, mod(k - 1 + dconst - pos, nslots)) for (k, spikes) in enumerate(spike_ring) if k - 1 != pos for j in spikes
+              for s in c.colptr[j]:(c.colptr[j+1]-1)]
+    return [queued; listed]
+end
+
 # After a run every delay in steps is that of the delay in ms beside it.
 broken_delay_tables(::SpikingSynapseParameter) = String[]
 broken_delay_tables(param::PSM.SpikingSynapseDelayParameter) = broken_delay_tables(param.delaytime, param.delaysteps, param.dt[1])
@@ -135,6 +152,16 @@ end
     @test PSM.has_transpose(c) && broken_invariants(c) == String[]
 end
 
+@testset "a synapse that does not name its populations is taken as joining two" begin
+    E = IF(N = 40)
+    for missing_name in (:pre, :post)
+        c = SpikingSynapse(E, E, :ge; conn = (p = 0.5, μ = 1.0))
+        delete!(c.targets, missing_name)
+        shuffle_targets!(c; rng = Xoshiro(1))
+        @test broken_invariants(c) == String[] && any(((i, j),) -> i == j, pairs_of(c))
+    end
+end
+
 @testset "synapses without entries, or with one" begin
     E, F = IF(N = 5), IF(N = 7)
     for entries in (0, 1)
@@ -150,6 +177,8 @@ end
 const SHUFFLED_RULES = [
     [(; ltp = rule()) for rule in (STDPGerstner, STDPConfavreux2025, STDPMexicanHat, STDPTriplet, STDPWeightDependent, STDPSymmetric, STDPAntiSymmetric,
                                    vSTDPParameter, vSTDPDenseParameter)];
+    # a threshold that the potentials cross: the potentiation is deferred to the next presynaptic spike, and is pending at the shuffle
+    (; ltp = vSTDPParameter(θ_LTP = -56mV));
     [(; ltpI = rule()) for rule in (iSTDPRate, iSTDPPotential)];
     [(; stp = rule) for rule in (MarkramSTPParameterEvent(), MarkramSTPParameterTimestep(),
                                  MarkramSTPParameterHet(τD = fill(200.0f0, 300), τF = fill(1500.0f0, 300), U = Float32.(range(0.1, 0.7; length = 300))))];
@@ -159,7 +188,15 @@ const SHUFFLED_RULES = [
 function test_equals_fresh(build; plastic, first_run = 0.0f0, kwargs...)
     A, clock = build(), Time()
     first_run > 0 && run_serial!(A; chunks = [first_run], plastic, time = clock)
+
+    # what is known before the shuffle: the current weights, with the updates that a rule has deferred, and the synapses in flight
+    weights, flying = map(kept_values, A.C), map(in_flight, A.C)
+    rule = A.C[1].LTPParam
+    deferring = first_run > 0 && rule isa vSTDPParameter && rule.θ_LTP == -56
+    deferring && @test count(PSM.plasticity_value(A.C[1], :W) .!= A.C[1].W) > 100
     shuffle_all!(A)
+    @test map(kept_values, A.C) == weights && map(in_flight, A.C) == flying
+    @test all(c -> c.W == PSM.plasticity_value(c, :W), A.C)                    # nothing is left deferred on the old targets
     @test all(c -> broken_invariants(c) == String[], A.C)
 
     # the other network has the same past, without a shuffle, and then the synapses made by the constructor
@@ -186,7 +223,8 @@ end
 
 @testset "a run of a multi-receptor synapse, delay $delay" for delay in SHUFFLE_DELAYS
     test_equals_fresh(() -> receptor_net(delay); plastic = false)
-    test_equals_fresh(() -> receptor_net(delay); plastic = false, first_run = 20.0f0)
+    A, _ = test_equals_fresh(() -> receptor_net(delay); plastic = false, first_run = 20.0f0)
+    @test delay === :none || !isempty(in_flight(A.C[1]))                       # there is something to lose
 end
 
 @testset "threaded kernels after the shuffle: $name" for (name, build) in (
@@ -315,19 +353,25 @@ end
 every_field(c) = (c.I, c.J, c.index, c.rowptr, c.colptr, c.W, c.ρ, deepcopy(c.param))
 unchanged(c, before) = all(PSM._same_value(x, y) for (x, y) in zip(every_field(c), before))
 
+# The presynaptic neuron `j` ends on the neurons 1 to `j`. The degrees leave one arrangement without repeated pairs, the one there is: a random draw does not
+# find it. (A full matrix has as many arrangements as its columns have orders, and some draws end on one.)
+triangular(N) = PSM.sparse([Float32(i <= j) * (i + 100j) for i in 1:N, j in 1:N])
+
 @testset "failures leave the synapse as it was" begin
-    E = IF(N = 40)
-    dense = SpikingSynapse(E, E, :ge; conn = ones(Float32, 40, 40), LTPParam = STDPGerstner(), delay_dist = PSM.Uniform(0.5f0, 1.5f0))
-    @test length(dense.W) == 40 * 39
-    before = deepcopy(every_field(dense))
-    @test_throws "no other targets" shuffle_targets!(dense)
-    @test unchanged(dense, before)
+    E, F = IF(N = 40), IF(N = 40)
+    rigid = SpikingSynapse(E, F, :ge; conn = triangular(40), LTPParam = STDPGerstner(), delay_dist = PSM.Uniform(0.5f0, 1.5f0))
+    @test length(rigid.W) == 40 * 41 ÷ 2
+    before = deepcopy(every_field(rigid))
+    for seed in 1:10
+        @test_throws "no other targets" shuffle_targets!(rigid; rng = Xoshiro(seed))
+        @test unchanged(rigid, before)
+    end
 
     # a single-receptor synapse with a repeated pair: the rules cannot tell the two synapses apart
     c = SpikingSynapse(E, E, :ge; conn = (p = 0.2, μ = 1.0))
     c.I[2] = c.I[1]
     before = deepcopy(every_field(c))
-    @test_throws "more than once" shuffle_targets!(c)
+    @test_throws "more than once" shuffle_targets!(c; rng = Xoshiro(1))
     @test unchanged(c, before)
 end
 

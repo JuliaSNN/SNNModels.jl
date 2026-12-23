@@ -27,7 +27,8 @@ plasticity rule would change the weights of other synapses.
 
 The targets are permuted uniformly, then every synapse that breaks these conditions exchanges its target with that of synapses drawn at random until
 both are allowed. The result is therefore not exactly uniform over the permutations that satisfy the conditions; the difference grows with the density
-of the connection. If no exchange is found (a matrix that is full, or nearly), an `ArgumentError` is thrown and the synapse is unchanged.
+of the connection. If no exchange is found, an `ArgumentError` is thrown and the synapse is unchanged. This can happen in a full or nearly full matrix, or
+when the degrees leave few other arrangements; it depends on the draws, so that another `rng` may succeed.
 
 # Spikes in flight
 None is lost. Where they arrive depends on how the synapse stores them:
@@ -157,7 +158,7 @@ const _EXCHANGE_ATTEMPTS = 10_000
 function _draw_shuffled_targets(c::SpikingSynapse, rng)
     (; colptr, I) = c
     Npost = length(c.fireI)
-    recurrent = get(c.targets, :pre, nothing) == get(c.targets, :post, missing)
+    recurrent = haskey(c.targets, :pre) && isequal(c.targets[:pre], get(c.targets, :post, nothing))
 
     has_repeats = !isempty(_forbidden_pairs(I, colptr, Npost, PairRules(true, false)))
     has_autapses = recurrent && !isempty(_forbidden_pairs(I, colptr, Npost, PairRules(false, true)))
