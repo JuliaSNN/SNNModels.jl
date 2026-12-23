@@ -31,7 +31,7 @@ draws of the serial step in the serial order, so the copies stay equal and the r
 for the populations that draw random numbers (`random_populations.jl`).
 =#
 
-include("barrier.jl")               # spin barrier between the workers, thread pinning
+include("barrier.jl")               # threads of the workers, spin barrier between them, pinning
 include("neurons.jl")               # neurons of the partitions: contiguous slices and scattered lists
 include("merging.jl")               # spikes and per-synapse arrays of the partitions in the order of the whole
 include("exchange.jl")              # outboxes of the partitions and proxies of the source populations
@@ -77,5 +77,6 @@ include("gather_parameters.jl")     # ... of what only a `perturbation!` changes
 include("gather.jl")                # state of the partitions written back: `merged_weights`, `gather!`
 include("gather_block.jl")          # spikes in flight of an exchange period, put in the delay buffers of the synapses
 include("parallel.jl")              # keyword `parallel` of `sim!` and `train!`
+include("perturbation/conditions.jl")          # `perturbation_tests`: several perturbations, one after the other or at the same time
 
 export gather!, merged_weights, partition, partition_layout, PartitionedModel, PartitionLayout, run_partitioned!, merge_records!, min_delay_steps

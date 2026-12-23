@@ -1,10 +1,30 @@
 #=
-Spin barrier between the workers of a partitioned run, and pinning of the workers to cores.
+Threads of the workers of a partitioned run, the spin barrier between them, and their pinning to cores.
 
 Inputs    the number of workers; for the pinning, the cores that the process may use.
-Outputs   `PartitionBarrier`, `barrier_wait!`, `abort_barrier!`; `_pin_worker!` and `_set_thread_affinity!`.
+Outputs   `_on_threads`; `PartitionBarrier`, `barrier_wait!`, `abort_barrier!`; `_pin_worker!` and `_set_thread_affinity!`.
 =#
 using Base.Threads: @atomic
+
+# ---- threads --------------------------------------------------------------------------------------------------------------------
+
+"""
+    _on_threads(f, n)
+
+Call `f(k)` for `k` in `1:n` at the same time, each on a thread that it does not leave. An idle thread keeps its last task, and a task what its function holds: `f`
+is let go at the end, so that the model of a finished run can be freed.
+"""
+function _on_threads(f, n::Int)
+    held = Ref{Any}(f)
+    try
+        Threads.@threads :static for k in 1:n
+            held[](k)
+        end
+    finally
+        held[] = nothing
+    end
+    return nothing
+end
 
 # ---- barrier (sense-reversing) --------------------------------------------------------------------------------------------------
 

@@ -8,6 +8,7 @@ Run a perturbed copy of `model` for `simtime` ms and return it, or archive its r
 The copy is created with `modelcopy` (deep copy with empty record buffers), `trigger!` is
 applied to it once, then the copy is simulated with `train!` or `sim!`. The original `model` is
 modified only when `add_records` is given (its `records[:perturbation]` entries are filled).
+For several perturbations of one model, also on several threads, see [`perturbation_tests`](@ref).
 
 # Arguments
 - `model`: source model.

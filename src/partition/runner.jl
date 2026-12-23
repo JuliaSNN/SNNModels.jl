@@ -392,9 +392,7 @@ function _run_workers!(pm::PartitionedModel, nsteps::Int, workers::Int, plastic:
         _run_worker!(pm, 1, assignment[1], nsteps, barrier, plastic, cores, progress, calls, subnormals)
     else
         _throw_first_failure() do
-            Threads.@threads :static for w in 1:workers
-                _run_worker!(pm, w, assignment[w], nsteps, barrier, plastic, cores, progress, calls, subnormals)
-            end
+            _on_threads(w -> _run_worker!(pm, w, assignment[w], nsteps, barrier, plastic, cores, progress, calls, subnormals), workers)
         end
     end
     return (time_ns() - start) * 1e-9

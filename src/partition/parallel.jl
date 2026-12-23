@@ -24,7 +24,7 @@ function _run_parallel!(plastic::Bool, P, C, S, dt::AbstractFloat, duration::Rea
         plan = _plan_partition(P, C, S, _aligned_slices(P, nparts, 16); dt, exchange, D, streams, time, refusals)
         _examine_perturbation!(refusals, perturbation!, plan)
         if !_all_accepted(refusals)
-            _warn_serial(refusals, nparts)
+            _warn_serial(refusals.messages, nparts)
             return serial()
         end
 
@@ -76,8 +76,9 @@ function _examine_perturbation!(refusals::Refusals, perturbation!, plan)
     return nothing
 end
 
-function _warn_serial(refusals::Refusals, nparts::Int)
-    reasons = [replace(message, r"^(partition|run_partitioned!): " => "") for message in refusals.messages]
-    @warn "parallel = $nparts: the run uses a single thread, because the partitions do not support:" * join("\n- " .* reasons)
+# `what` runs on one thread for the `reasons`, which are messages of the checks.
+function _warn_serial(reasons::Vector{String}, nparts::Int, what = "the run uses")
+    texts = [replace(reason, r"^(condition \".*?\": |)(partition|run_partitioned!): " => s"\1") for reason in reasons]
+    @warn "parallel = $nparts: $what a single thread, because the partitions do not support:" * join("\n- " .* texts)
     return nothing
 end
