@@ -59,6 +59,7 @@ include("random_populations.jl")    # populations that draw random numbers: repl
 include("checks/shared_objects.jl") # objects that two components have in common
 include("checks/targets.jl")        # vectors of the populations that the connections and stimuli read and write
 include("model.jl")                 # `Partition`, `PartitionedModel`
+include("progress.jl")              # bar of a run, shown by one worker
 include("clock.jl")                 # clock of the partitions, and a reset of the clock of the model
 include("records.jl")               # records of a run: rows of the original buffers, logs of the spikes, `merge_records!`
 include("build.jl")                 # `partition`: checks and construction

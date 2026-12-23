@@ -113,21 +113,30 @@ function _run_loop!(step!::F, P, C, S, dt, dtr, nsteps, grid, time, perturbation
     return nothing
 end
 
+# Running firing rate shown by the progress bar: an exponential average, with a time constant of `PBAR_RATE_STEPS` steps, of the fraction of neurons that
+# fire in a step, for the populations that record `:fire`. `_run_pbar!` and the partitioned runs (`src/partition/progress.jl`) use the same three functions.
+const PBAR_RATE_STEPS = 100.0f0
+
+_pbar_rates(P) = Dict{String,Float32}(p.name => 0.0f0 for p in P if haskey(p.records, :fire))
+
+# `fraction`: mean of `p.fire`, i.e. the fraction of neurons that fired in the last step
+_pbar_update!(rates, name::String, N, fraction) = (rates[name] += fraction / N - rates[name] / PBAR_RATE_STEPS; nothing)
+
+function _pbar_postfix!(iter, rates, dt, time)
+    set_multiline_postfix(iter, join(vcat(
+                ["$(name) rate =  $(round(mean(rates[name])*s*dt *PBAR_RATE_STEPS, digits=2))Hz\n" for name in keys(rates)],
+                "Time = $(round(get_time(time)/s, digits=3))s")))
+    return nothing
+end
+
 function _run_pbar!(step!::F, P, C, S, dt, dtr, nsteps, grid, time, perturbation!, start_time) where {F}
     iter = ProgressBar(0:(nsteps-1), printing_delay = 0.1)
-    firing_rates = Dict{String,Float32}(p.name => 0.0f0 for p in P if haskey(p.records, :fire))
-    τ_rate = 100.0f0
+    rates = _pbar_rates(P)
     for n in iter
-        map(P) do p
-            if haskey(p.records, :fire)
-                rate = mean(p.fire)
-                firing_rates[p.name] += rate / p.N - firing_rates[p.name] / τ_rate
-            end
+        for p in P
+            haskey(p.records, :fire) && _pbar_update!(rates, p.name, p.N, mean(p.fire))
         end
-        set_multiline_postfix(iter, join(vcat(
-                    ["$(name) rate =  $(round(mean(firing_rates[name])*s*dt *τ_rate, digits=2))Hz\n"
-                     for name in keys(firing_rates)],
-                    "Time = $(round(get_time(time)/s, digits=3))s")))
+        _pbar_postfix!(iter, rates, dt, time)
         isnothing(perturbation!) || perturbation!(; P, C, S, t = _elapsed(n, grid...), dt = dt, start_time = start_time)
         step!(P, C, S, dtr, time)
     end

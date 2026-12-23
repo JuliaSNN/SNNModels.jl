@@ -133,14 +133,17 @@ end
 # ---- loops of a worker ----------------------------------------------------------------------------------------------------------
 # `mine`: indices of the partitions of the worker. The outbox buffers alternate, so a buffer is never written while it is read.
 
-function _loop_in_step!(pm::PartitionedModel, mine, nsteps::Int, barrier::PartitionBarrier, plastic::Bool)
+function _loop_in_step!(pm::PartitionedModel, mine, nsteps::Int, barrier::PartitionBarrier, plastic::Bool, progress = nothing)
     dtr = Ref(pm.dt)
+    reporting = progress !== nothing && 1 in mine           # the worker of the first partition shows the bar
     for step in pm.nblocks .+ (1:nsteps)
         b = (step & 1) + 1
         for p in mine
             _phase_a!(pm.parts[p], pm, b, 1, dtr, plastic)
+            progress === nothing || _count_fires!(progress, pm.parts[p], b)
         end
         barrier_wait!(barrier)
+        reporting && _report_step!(progress, pm, b)
         for p in mine
             _feed_proxies!(pm.parts[p], pm, b, 1)
             _receive_values!(pm.parts[p], b, plastic)
@@ -175,14 +178,17 @@ function _loop_block!(pm::PartitionedModel, mine, nsteps::Int, barrier::Partitio
 end
 
 # Body of worker `w`: thread settings around the loop. `cores` is empty when the threads are not pinned.
-function _run_worker!(pm::PartitionedModel, w::Int, mine, nsteps::Int, barrier::PartitionBarrier, plastic::Bool, cores)
+function _run_worker!(pm::PartitionedModel, w::Int, mine, nsteps::Int, barrier::PartitionBarrier, plastic::Bool, cores, progress = nothing)
     affinity, subnormals = _CpuMask(), get_zero_subnormals()
     try
         # every failure, also of the settings, must release the workers that wait at the barrier
         affinity = _pin_worker!(w, cores)
         set_zero_subnormals(true)            # as in `sim!` and `train!`
-        loop! = pm.exchange === :in_step ? _loop_in_step! : _loop_block!
-        loop!(pm, mine, nsteps, barrier, plastic)
+        if pm.exchange === :in_step
+            _loop_in_step!(pm, mine, nsteps, barrier, plastic, progress)
+        else
+            _loop_block!(pm, mine, nsteps, barrier, plastic)
+        end
     catch
         abort_barrier!(barrier)
         rethrow()
@@ -202,7 +208,9 @@ function _check_request(pm::PartitionedModel, nsteps, workers, perturbation!, pb
     perturbation! === nothing || throw(ArgumentError(
         "run_partitioned!: `perturbation!` is not supported (it needs the whole model at every step); run in chunks and change the " *
         "model between chunks"))
-    pbar && throw(ArgumentError("run_partitioned!: `pbar` is not supported"))
+    pbar && pm.nparts > 1 && pm.exchange === :block && throw(ArgumentError(
+        "run_partitioned!: `pbar` is not supported with exchange = :block: the partitions meet every D = $(pm.D) steps, so the spikes of a single step are " *
+        "not at one place to be counted (the bar shows the rate of the last step before every step). Use exchange = :in_step, or run without the bar"))
     (npt === nothing || npt == 0) && neurons_per_thread() == 0 || throw(ArgumentError(
         "run_partitioned!: neurons_per_thread must be 0 (the partitions replace the threaded loops)"))
     nsteps % pm.D == 0 || throw(ArgumentError("run_partitioned!: nsteps = $nsteps must be a multiple of the exchange period D = $(pm.D)"))
@@ -239,6 +247,8 @@ the original model too, since the run modifies it.
 - `merge = true`: append the recorded spikes to the records of the original populations at the end. With `false` they stay in the
   partitions until [`merge_records!`](@ref) or the end of a later run; the other recorded variables are written in place in both cases.
   `clear_records!` on the original populations also discards the spikes that are not merged yet.
+- `pbar = false`: show the progress bar of the serial simulation, with the running firing rates of the populations that record `:fire` and the time of the model. The
+  first worker shows it; the others only count the spikes of their slices. Not supported with `exchange = :block`.
 - `seed`: re-seed the random stream of the model, and the private streams of `streams = :independent` with it, as `Random.seed!(seed)`
   before `partition` does.
 """
@@ -251,15 +261,15 @@ function run_partitioned!(pm::PartitionedModel, nsteps::Integer; plastic::Bool =
     # the stimuli run on the streams of the partitions: the stream of the caller is put back at the end
     caller_rng = copy(Random.default_rng())
     try
-        pm.nparts == 1 && return _run_unsplit!(pm, Int(nsteps), duration, plastic)
-        return _run_split!(pm, Int(nsteps), duration, Int(workers), plastic, pin, merge)
+        pm.nparts == 1 && return _run_unsplit!(pm, Int(nsteps), duration, plastic, pbar)
+        return _run_split!(pm, Int(nsteps), duration, Int(workers), plastic, pin, merge, pbar)
     finally
         copy!(Random.default_rng(), caller_rng)
     end
 end
 
 # Serial loop on the original model, with the stream of the partitioned model. Returns the wall time of the loop.
-function _run_unsplit!(pm::PartitionedModel, nsteps::Int, duration, plastic::Bool)
+function _run_unsplit!(pm::PartitionedModel, nsteps::Int, duration, plastic::Bool, pbar::Bool)
     whole = only(pm.parts)
     (; P, C, S, time, rng) = whole
     grid = _time_grid(pm.dt)
@@ -269,8 +279,9 @@ function _run_unsplit!(pm::PartitionedModel, nsteps::Int, duration, plastic::Boo
 
     copy!(Random.default_rng(), rng)
     start = time_ns()
+    loop! = pbar ? _run_pbar! : _run_loop!
     with_flush_subnormals(true) do
-        _run_loop!(plastic ? _train_step! : _sim_step!, P, C, S, pm.dt, Ref(pm.dt), nsteps, grid, time, nothing, get_time(time))
+        loop!(plastic ? _train_step! : _sim_step!, P, C, S, pm.dt, Ref(pm.dt), nsteps, grid, time, nothing, get_time(time))
     end
     elapsed = (time_ns() - start) * 1e-9
     foreach(_check_sums, P)
@@ -278,7 +289,7 @@ function _run_unsplit!(pm::PartitionedModel, nsteps::Int, duration, plastic::Boo
     return elapsed
 end
 
-function _run_split!(pm::PartitionedModel, nsteps::Int, duration, workers::Int, plastic::Bool, pin::Bool, merge::Bool)
+function _run_split!(pm::PartitionedModel, nsteps::Int, duration, workers::Int, plastic::Bool, pin::Bool, merge::Bool, pbar::Bool)
     # the limits of the clock and of the times given in Float32, as in the serial simulation
     grid = _time_grid(pm.dt)
     _check_run(pm.time, nsteps, grid...)
@@ -287,7 +298,8 @@ function _run_split!(pm::PartitionedModel, nsteps::Int, duration, workers::Int, 
     _start_clock!(pm)
     _open_records!(pm, nsteps, duration)
     pm.interrupted = true
-    elapsed = _run_workers!(pm, nsteps, workers, plastic, pin)
+    progress = pbar ? _start_progress(pm, nsteps) : nothing
+    elapsed = _run_workers!(pm, nsteps, workers, plastic, pin, progress)
     foreach(_check_sent_vectors, pm.parts)               # before the run is closed: the model stays marked as interrupted
     _close_records!(pm)
     plastic && foreach(part -> foreach(_take_weights!, part.learning), pm.parts)
@@ -331,17 +343,17 @@ function _seed_streams!(part::Partition, seed::Int)
 end
 
 # Run the loop on `workers` threads; returns its wall time in seconds.
-function _run_workers!(pm::PartitionedModel, nsteps::Int, workers::Int, plastic::Bool, pin::Bool)
+function _run_workers!(pm::PartitionedModel, nsteps::Int, workers::Int, plastic::Bool, pin::Bool, progress = nothing)
     barrier = PartitionBarrier(workers)
     assignment = _assign_partitions(pm.nparts, workers)
     cores = pin && workers > 1 ? _cores(_thread_affinity()) : Int[]
     foreach(_read_parameters!, pm.parts)
     start = time_ns()
     if workers == 1
-        _run_worker!(pm, 1, assignment[1], nsteps, barrier, plastic, cores)
+        _run_worker!(pm, 1, assignment[1], nsteps, barrier, plastic, cores, progress)
     else
         Threads.@threads :static for w in 1:workers
-            _run_worker!(pm, w, assignment[w], nsteps, barrier, plastic, cores)
+            _run_worker!(pm, w, assignment[w], nsteps, barrier, plastic, cores, progress)
         end
     end
     return (time_ns() - start) * 1e-9

@@ -220,6 +220,7 @@ end
     _ts("partition_receptors",    "partition/multi_receptor.jl")
     _ts("partition_precision",    "partition/mixed_precision.jl")
     _ts("partition_monitors",     "partition/monitors.jl")
+    _ts("partition_progress",     "partition/progress.jl")
     _ts("replayed_stimuli",       "partition/replayed_stimuli.jl")
     _ts("balanced_stimulus",      "partition/balanced_stimulus.jl")
     _ts("independent_streams",    "partition/independent_streams.jl")

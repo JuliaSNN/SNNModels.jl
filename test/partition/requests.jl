@@ -117,7 +117,6 @@ end
     pm = split_network(ei_network(; delay = 8))
     run(; kwargs...) = refusal(() -> sim!(pm, 1.0f0; workers = 1, pin = false, kwargs...))
     @test occursin("perturbation!", run(; perturbation! = (; kwargs...) -> nothing))
-    @test occursin("pbar", run(; pbar = true))
     @test occursin("neurons_per_thread", run(; neurons_per_thread = 64))
     @test occursin("workers", run(; workers = 3))
     many = split_network(ei_network(), Threads.nthreads() + 1)
