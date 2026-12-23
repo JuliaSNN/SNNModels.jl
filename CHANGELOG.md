@@ -13,6 +13,11 @@
   - *How to recognise it*: `Base.mightalias(stim.ge, population.receptors.r1)` is `false`; the potential of the population does not change under the stimulus.
   - *Files*: models saved by earlier versions with these two types still load (`io_upgrade.jl`); the loaded target is the vector of the saved population.
 
+### Fixed
+
+- **`ActivityDependentTurnover(; ...)` with keywords gave the parameter type `{Any}`** when the arguments had mixed types (the `Int` default of `rate`, `Float64` and `Float32` values): about 700 bytes allocated per step in `plasticity!` and a slower step. The keyword constructor now converts every field to `Float32`, as the neighbouring rule types do (`ActivityDependentTurnover{Float32}`);
+  `ActivityDependentTurnover{Float64}(...)` and the positional form with an explicit type keep working. Results are bit-identical for arguments that were `Float32`; a `Float64` argument (e.g. `fraction = 0.2`, `μ = 2`) is rounded to `Float32`, which can change which synapse is rewired at the last digit.
+
 ## 2.6.3 - 2026-12-22
 
 Correctness release: the simulation time and the step counter are exact for any run length. Results at `dt = 0.125` ms below 2097 s (35 min) are bit-identical

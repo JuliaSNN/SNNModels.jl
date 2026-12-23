@@ -120,6 +120,57 @@ using Random
         @test at.fraction ≈ 0.05f0
     end
 
+    @testset "ActivityDependentTurnover — keyword constructor is concrete (Float32)" begin
+        # mixed literal types (Int default of `rate`, Float64 and Float32 values) must not give the parameter `{Any}`
+        forms = (ActivityDependentTurnover(), ActivityDependentTurnover(rate = 0.01), ActivityDependentTurnover(τ = 50ms),
+                 ActivityDependentTurnover(τ = 50.0, fraction = 0.2, μ = 2), ActivityDependentTurnover(rate = 1 // 100))
+        for at in forms
+            @test at isa ActivityDependentTurnover{Float32}
+            @test isconcretetype(typeof(at))
+            @test all(f -> getfield(at, f) isa Float32, fieldnames(typeof(at)))
+        end
+        @test ActivityDependentTurnover(τ = 50.0, μ = 2).μ === 2.0f0
+
+        # the explicit form keeps working
+        explicit = ActivityDependentTurnover{Float32}(-1.0f0, 50.0f0, 0.1f0, 250.0f0, 250.0f0, 3.0f0)
+        @test explicit == ActivityDependentTurnover(τ = 50.0f0)
+        @test ActivityDependentTurnover{Float64}(-1.0, 50.0, 0.1, 250.0, 250.0, 3.0) isa ActivityDependentTurnover{Float64}
+    end
+
+    @testset "ActivityDependentTurnover — steps without rewiring do not allocate; rewiring equals the explicit form" begin
+        function build_turnover(param)
+            Random.seed!(3)
+            E = IF(N = 30)
+            syn = SpikingSynapse(E, E, :ge; conn = (p = 0.3f0, μ = 1.0f0))
+            return syn, MetaPlasticity(param, syn)
+        end
+        kw_param = ActivityDependentTurnover(rate = 0.02, fraction = 0.2, μ = 2)      # Float64 literals, mixed with the Int default
+        ex_param = ActivityDependentTurnover{Float32}(0.02f0, 1 / 0.02f0, 0.2f0, 250.0f0, 250.0f0, 2.0f0)
+        @test kw_param == ex_param
+
+        # no allocation in a step that does not rewire (step 1 of a period of 50 ms = 400 steps)
+        syn, to = build_turnover(kw_param)
+        T = SNNModels.Time()
+        update_time!(T, 0.125f0)      # step 1: the rewiring is due at multiples of τ / dt = 400 steps
+        SNNModels.plasticity!(to, to.param, 0.125f0, T)
+        @test (@allocated SNNModels.plasticity!(to, to.param, 0.125f0, T)) == 0
+
+        # the same weights and targets after steps that rewire
+        results = map((kw_param, ex_param)) do param
+            syn, to = build_turnover(param)
+            T = SNNModels.Time()
+            Random.seed!(11)
+            for step in 1:900
+                syn.fireJ .= rand(Float32, length(syn.fireJ)) .< 0.05
+                syn.fireI .= rand(Float32, length(syn.fireI)) .< 0.05
+                SNNModels.plasticity!(to, to.param, 0.125f0, T)
+                update_time!(T, 0.125f0)
+            end
+            (copy(syn.I), copy(syn.W))
+        end
+        @test results[1] == results[2]
+    end
+
     @testset "constructors read synced weights (event-driven vSTDPParameter)" begin
         # `W` of an event-driven vSTDP synapse is stale between syncs: the constructors must sync first
         function build_vs()
