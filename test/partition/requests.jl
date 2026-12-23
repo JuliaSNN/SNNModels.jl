@@ -81,6 +81,17 @@ end
     @test occursin("monitors on the connection turnover (Turnover)", message) && occursin("whole synapse", message)
 end
 
+@testset "a stimulus with N smaller than its population is refused" begin
+    E = IF(N = 100, name = "E")
+    proto = Stimulus(BalancedParameter(; r0 = 2kHz, β = 3.0, τ = 5ms, w = 0.7, wIE = 1.3), E, :ge)
+    few = PSM.BalancedStimulus(; GT = typeof(proto.ge), GIT = typeof(proto.gi), param = proto.param, name = "few", N = Int32(60), ge = proto.ge, gi = proto.gi,
+                               r = proto.r, noise = proto.noise, randcache_β = rand(Float32, 60), targets = proto.targets)
+    for streams in (:replay, :independent)
+        message = refusal(() -> split_network(network([E], AbstractConnection[], AbstractStimulus[few]); streams))
+        @test occursin("few", message) && occursin("N = 60", message) && occursin("100", message)
+    end
+end
+
 @testset "a component on a population outside the model is named" begin
     inside, outside = IF(N = 64, name = "inside"), IF(N = 64, name = "outside")
     synapse(pre, post) = SpikingSynapse(pre, post, :ge; conn = (p = 0.1, μ = 1.0), name = "EF")
