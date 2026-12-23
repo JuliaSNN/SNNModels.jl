@@ -172,6 +172,8 @@ end
     _ts("short_term",         "arrival/short_term.jl")
     _ts("arrival_refusals",   "arrival/refusals.jl")
     _ts("arrival_allocations", "arrival/allocations.jl")
+    _ts("arrival_old_files",  "arrival/old_files.jl")
+    _ts("arrival_failed_step", "arrival/failed_step.jl")
     _ts("no_delay_unchanged", "arrival/no_delay_unchanged.jl")
 end
 

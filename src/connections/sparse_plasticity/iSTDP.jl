@@ -213,8 +213,7 @@ function plasticity!(
     end
     # 3. postsynaptic spikes read the presynaptic trace of this step (decayed, with this step's spikes added)
     spre = _read_scale(scale, 1, tpre)
-    xpre = trace_reader(tpre, spre)
-    _post_pass!(c, (w, i, j, s) -> η * xpre(j, s), spikes_post, Wmin, Wmax)
+    _post_pass!(c, (w, i, j, s) -> η * seen_trace(tpre, spre, j, s), spikes_post, Wmin, Wmax)
     return nothing
 end
 

@@ -150,12 +150,10 @@ function plasticity!(
     # value = stored * scale; these are the values at the start of this step
     s_r1, s_r2, s_o1, s_o2 = _read_scale(scale, 1, r1), _read_scale(scale, 2, r2), _read_scale(scale, 3, o1), _read_scale(scale, 4, o2)
 
-    pre1, pre2 = trace_reader(r1, s_r1), trace_reader(r2, s_r2)
-
     # 1. pre spike of j onto i: LTD, o1[i] * (A2- + A3- * r2[j]) (r2 before increment)
-    f_pre = (w, i, j, s) -> -(o1[i] * s_o1) * (A2_minus + A3_minus * pre2(j, s))
+    f_pre = (w, i, j, s) -> -(o1[i] * s_o1) * (A2_minus + A3_minus * seen_trace(r2, s_r2, j, s))
     # 2. post spike of i from j: LTP, r1[j] * (A2+ + A3+ * o2[i]) (o2 before increment)
-    f_post = (w, i, j, s) -> pre1(j, s) * (A2_plus + A3_plus * (o2[i] * s_o2))
+    f_post = (w, i, j, s) -> seen_trace(r1, s_r1, j, s) * (A2_plus + A3_plus * (o2[i] * s_o2))
     _stdp_passes!(c, f_pre, f_post, spikes_pre, spikes_post, Wmin, Wmax)
 
     # 3. trace increments (last spike time stored once per neuron): all-to-all adds 1 to the value,

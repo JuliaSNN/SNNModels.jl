@@ -475,6 +475,7 @@ function _checked(data, what)
     check_format_version(data; what)
     check_loaded_model(data; what)
     haskey(data, "model") && _adopt_clock!(data["model"])
+    haskey(data, "model") && _warn_unseen_spikes(data["model"], what)
     return delete!(data, FORMAT_KEY)
 end
 
@@ -484,6 +485,16 @@ function _adopt_clock!(model)
     model isa NamedTuple && haskey(model, :time) && model.time isa Time || return model
     _follow_all!(_model_components(model), ClockReading(model.time))
     return model
+end
+
+# One warning for a file whose plastic synapses hold spikes in flight that their rules will not see (see `_holds_unseen_spikes`).
+function _warn_unseen_spikes(model, what)
+    model isa NamedTuple || return nothing
+    names = [c.name for c in _model_components(model) if _holds_unseen_spikes(c)]
+    isempty(names) || @warn "The $what holds spikes in flight, stored by SNNModels 2.6.3 or earlier, of plastic synapses with a transmission delay " *
+        "($(join(names, ", "))). These spikes are delivered at their arrival, but the plasticity rules do not see them arrive: the file holds what they " *
+        "add to the target, not the neurons that emitted them."
+    return nothing
 end
 
 # materialise the deferred weights of every sparse synapse of a model (see `sync_traces!`)

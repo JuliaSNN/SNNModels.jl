@@ -8,6 +8,7 @@ Inputs    the spikes of the presynaptic population in this step, the delay param
 Outputs   `arriving_spikes(c)`, `arriving_flags(c)`: what the rules and the delivery read; `_store_emitted_spikes!`, `_turn_spike_ring!`: the ring.
 
 Order in one step (`param.pos` is the slot of the step, 0-based)
+  0. `prepare_spikes!` resets `param.stored`.
   1. `update_traces!` (in `train!`) or `forward!`, whichever comes first, stores the spikes of the step in the slot `pos` and sets `param.stored`.
      The slot after `pos` then holds the oldest list, emitted `d` steps ago (the same slot if `d = 0`): it arrives in this step.
   2. `forward!` delivers this list and turns the ring: `pos` moves to the slot of the arrived list, which the next step overwrites. `stored` is reset.
@@ -61,6 +62,11 @@ end
 
 # whether the synapse keeps spike lists: one delay common to all pairs
 @inline _use_spike_ring(c::SpikingSynapse) = _dconst(c.param) >= 0
+
+# Start of a step (`prepare_spikes!`): nothing is stored yet. The flag is still set only if the last step was stopped by an error before the delivery; its
+# spikes are then overwritten, as if that step had not taken place.
+_open_step!(::AbstractSpikingSynapseParameter) = nothing
+_open_step!(param::SpikingSynapseDelayParameter) = (param.stored = false; nothing)
 
 # Store the spikes of this step, once per step (see "Order in one step"). Called at the start of the plastic step, for any connection.
 _store_emitted_spikes!(c::AbstractSparseSynapse, dt) = nothing

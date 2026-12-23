@@ -55,23 +55,15 @@ synapse_state(c) = (c.W, c.ρ, rule_state(c.LTPVars), rule_state(c.STPVars))
     @test isequal(synapse_state(delayed), synapse_state(undelayed))
 end
 
-@testset "threads: $name" for (name, ltp, stp) in RULE_PAIRS
-    dt, W0 = 0.1, initial_weights()
-    p = test_protocol(dt; delay = 50)
-    serial = make_synapse(Float32, W0, 50, dt; ltp, stp)
-    g = drive!(serial, p)
+@testset "threads: $name, delay $delay" for (name, ltp, stp) in RULE_PAIRS, delay in (nothing, 50)
+    dt, W0 = 0.1, initial_weights(npost = NPOST_THREADED)
+    p = test_protocol(dt; delay = 50, npost = NPOST_THREADED)
+    serial, threaded = (make_synapse(Float32, W0, delay, dt; ltp, stp) for _ in 1:2)
 
-    threaded = make_synapse(Float32, W0, 50, dt; ltp, stp)
-    minimum_operations = ASM.SYN_MIN_OPS[]
-    ASM.SYN_MIN_OPS[] = 0                                       # thread every step, however small
-    set_neurons_per_thread!(2)
-    try
-        @test drive!(threaded, p) == g
-    finally
-        set_neurons_per_thread!(0)
-        ASM.SYN_MIN_OPS[] = minimum_operations
-    end
+    g = drive!(serial, p)
+    @test with_threaded_kernels(() -> drive!(threaded, p)) == g
     @test isequal(synapse_state(threaded), synapse_state(serial))
+    Threads.nthreads() == 1 || @test threaded.chunkptr.builds > 0
 end
 
 # ---- one arrival per spike, in every mode ----------------------------------------------------------------------------------------------

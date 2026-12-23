@@ -229,8 +229,7 @@ function plasticity!(
     fx, fy = _structured_prepare!(plasticity, dt, τ_x, τ_y)
     s_toy, s_trx = _read_scale(scale, 2, to_y), _read_scale(scale, 3, tr_x)
     f_pre = (w, i, j, s) -> αpre - A_y / τ_y * (to_y[i] * s_toy)       # pre spike
-    pre_x = trace_reader(tr_x, s_trx)
-    f_post = (w, i, j, s) -> αpost + A_x / τ_x * pre_x(j, s)     # post spike
+    f_post = (w, i, j, s) -> αpost + A_x / τ_x * seen_trace(tr_x, s_trx, j, s)     # post spike
     sp, sq = arriving_spikes(c), postsynaptic_spikes(c)
     _structured_step!(c, plasticity, f_pre, f_post, ((tr_x, 3, sp, fx), (to_y, 2, sq, fy)), Wmin, Wmax)
 end
@@ -247,8 +246,7 @@ function plasticity!(
     fx, fy = _structured_prepare!(plasticity, dt, τ_x, τ_y)
     s_tox, s_toy, s_trx, s_try = _read_scale(scale, 1, to_x), _read_scale(scale, 2, to_y), _read_scale(scale, 3, tr_x), _read_scale(scale, 4, tr_y)
     f_pre = (w, i, j, s) -> αpre + (A_x / 2τ_x * (to_x[i] * s_tox) - A_y / 2τ_y * (to_y[i] * s_toy))      # pre spike
-    pre_x, pre_y = trace_reader(tr_x, s_trx), trace_reader(tr_y, s_try)
-    f_post = (w, i, j, s) -> αpost + (A_x / 2τ_x * pre_x(j, s) - A_y / 2τ_y * pre_y(j, s))    # post spike
+    f_post = (w, i, j, s) -> αpost + (A_x / 2τ_x * seen_trace(tr_x, s_trx, j, s) - A_y / 2τ_y * seen_trace(tr_y, s_try, j, s))    # post spike
     sp, sq = arriving_spikes(c), postsynaptic_spikes(c)
     _structured_step!(c, plasticity, f_pre, f_post,
                       ((tr_x, 3, sp, fx), (tr_y, 4, sp, fy), (to_x, 1, sq, fx), (to_y, 2, sq, fy)), Wmin, Wmax)

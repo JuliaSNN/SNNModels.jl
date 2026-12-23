@@ -580,6 +580,7 @@ end
 function prepare_spikes!(c::SpikingSynapse)
     _arm!(c.pre_spikes)
     _arm!(c.post_spikes)
+    _open_step!(c.param)
     _is_plastic(c) && _step_gate!(c)
     return nothing
 end

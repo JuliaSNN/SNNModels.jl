@@ -32,15 +32,15 @@ nsteps(p::Protocol) = size(p.pre, 2)
 const NPRE, NPOST = 6, 5
 
 """
-    test_protocol(dt; steps, delay, seed)
+    test_protocol(dt; steps, delay, seed, npost)
 
 Trains that contain the difficult cases for a longest delay of `delay` steps: presynaptic bursts with one step between the spikes, a neuron that fires in
 every step for longer than twice the delay, a neuron silent for a long time, and a postsynaptic neuron that fires one step before, at, and one step after
 the arrival of spikes of the first presynaptic neuron.
 """
-function test_protocol(dt; steps = 700, delay = 40, seed = 1)
+function test_protocol(dt; steps = 700, delay = 40, seed = 1, npost = NPOST)
     rng = MersenneTwister(seed)
-    pre, post = rand(rng, NPRE, steps) .< 0.03, rand(rng, NPOST, steps) .< 0.04
+    pre, post = rand(rng, NPRE, steps) .< 0.03, rand(rng, npost, steps) .< 0.04
 
     pre[2, 50:(50+2delay+15)] .= true                        # every step, for longer than any spike is in flight
     for first in (120, 300, 420), k in 0:4                   # bursts of five spikes, one step apart
@@ -55,7 +55,7 @@ function test_protocol(dt; steps = 700, delay = 40, seed = 1)
     end
 
     # potential that crosses the thresholds of the voltage rules, slowly enough to pass their filters
-    V = [-62 + 14 * sin(2π * (n * dt / 30 + i / NPOST)) + 3 * randn(rng) for i in 1:NPOST, n in 1:steps]
+    V = [-62 + 14 * sin(2π * (n * dt / 30 + i / npost)) + 3 * randn(rng) for i in 1:npost, n in 1:steps]
     return Protocol(pre, post, V, dt)
 end
 
@@ -294,7 +294,7 @@ end
 
 # ---- the package on the same protocol ------------------------------------------------------------------------------------------------
 
-initial_weights(; seed = 3) = 2 .+ 6 .* rand(MersenneTwister(seed), NPOST, NPRE)
+initial_weights(; seed = 3, npost = NPOST) = 2 .+ 6 .* rand(MersenneTwister(seed), npost, NPRE)
 
 """
     make_synapse(FT, W0, delays, dt; ltp, stp)
@@ -302,7 +302,8 @@ initial_weights(; seed = 3) = 2 .+ 6 .* rand(MersenneTwister(seed), NPOST, NPRE)
 All-to-all synapse in the precision `FT`. `delays`: `nothing` (no delay parameter), steps common to all pairs, or a matrix of steps, one per pair.
 """
 function make_synapse(FT, W0, delays, dt; ltp = no_rule, stp = no_short_term_rule)
-    pre, post = Identity(N = NPRE), Identity(N = NPOST, VFT = Vector{FT})
+    npost = size(W0, 1)
+    pre, post = Identity(N = NPRE), Identity(N = npost, VFT = Vector{FT})
     kw = (; conn = Matrix{FT}(W0), LTPParam = ltp(FT), STPParam = stp(FT))
     if delays isa AbstractMatrix
         c = SpikingSynapse(pre, post, :g; kw..., delay_dist = ASM.Dirac(0.0))
@@ -311,7 +312,7 @@ function make_synapse(FT, W0, delays, dt; ltp = no_rule, stp = no_short_term_rul
         delay_dist = delays === nothing ? nothing : ASM.Dirac(delays * dt)
         c = SpikingSynapse(pre, post, :g; kw..., delay_dist)
     end
-    c.v_post = zeros(FT, NPOST)                                 # written by `drive!`
+    c.v_post = zeros(FT, npost)                                 # written by `drive!`
     return c
 end
 
@@ -339,8 +340,29 @@ function drive!(c, p::Protocol; steps = 1:nsteps(p), plastic = n -> true, clock 
     return g
 end
 
+# Targets of the threaded runs: a chunk has at least 128 neurons, so a smaller population is always serial.
+const NPOST_THREADED = 300
+
+"""
+    with_threaded_kernels(f)
+
+Call `f()` with the kernels of every step split in chunks of 128 targets, however few the spikes. Check `c.chunkptr.builds > 0` afterwards: only then have
+the threaded kernels been used.
+"""
+function with_threaded_kernels(f)
+    minimum_operations = ASM.SYN_MIN_OPS[]
+    ASM.SYN_MIN_OPS[] = 0
+    set_neurons_per_thread!(128)
+    try
+        return f()
+    finally
+        set_neurons_per_thread!(0)
+        ASM.SYN_MIN_OPS[] = minimum_operations
+    end
+end
+
 # values at the end of a run, as matrices (post, pre)
-as_matrix(x) = reshape(copy(x), NPOST, NPRE)
+as_matrix(x) = reshape(copy(x), :, NPRE)
 final_weights(c) = as_matrix(plasticity_value(c, :W))
 final_efficacies(c) = as_matrix(ASM.efficacy(c))
 

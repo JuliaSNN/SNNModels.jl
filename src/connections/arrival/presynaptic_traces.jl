@@ -5,20 +5,15 @@ Purpose   One accessor for all rules: a rule asks for the trace of the presynapt
           it is stored.
 
 Inputs    the stored trace of every presynaptic neuron and the factor common to them (see "Lazy traces" in `sparse_plasticity/STDP_kernels.jl`).
-Outputs   `trace_reader(x, scale)`: a function `(j, s) -> value`.
+Outputs   `seen_trace(x, scale, j, s)`: the value.
 =#
 
+# `x` and `scale` are separate arguments, not one object: the closures of the rules capture them side by side, without the padding of a nested struct, and
+# so does the block of arguments that every threaded pass allocates.
 """
-    CommonTrace(x, scale)
+    seen_trace(x, scale, j, s)
 
-Reader of a trace that is the same for all synapses of a presynaptic neuron: `x[j] * scale`, whatever the synapse. This is the case without transmission
+Value of the presynaptic trace of neuron `j` seen by the synapse `s` in this step: `x[j] * scale`, whatever the synapse. This is the case without transmission
 delay and with one delay common to all synapses, where the rules advance the trace with the arriving spikes.
 """
-struct CommonTrace{VT<:AbstractVector,T}
-    x::VT
-    scale::T
-end
-
-@inline (trace::CommonTrace)(j, s) = trace.x[j] * trace.scale
-
-trace_reader(x::AbstractVector, scale) = CommonTrace(x, scale)
+@inline seen_trace(x::AbstractVector, scale, j, s) = x[j] * scale

@@ -56,6 +56,13 @@ end
 # The buffer of a synapse whose delays were different, or that was read from a file of an earlier version, can hold increments in flight when the synapse
 # comes to the spike lists. They are delivered at their arrival step, the buffer is then released. `pos` counts buffer columns and ring slots alike.
 
+# Whether a plastic synapse has increments in flight whose spikes are not in the ring, not yet begun to be delivered: only so in a file of SNNModels 2.6.3 or
+# earlier, where a synapse with a rule kept no spike lists.
+_holds_unseen_spikes(component) = false
+_holds_unseen_spikes(c::SpikingSynapse) = _holds_unseen_spikes(c, c.param)
+_holds_unseen_spikes(c, ::AbstractSpikingSynapseParameter) = false
+_holds_unseen_spikes(c, param::SpikingSynapseDelayParameter) = _is_plastic(c) && _use_spike_ring(c) && param.drain[1] == 0 && any(!iszero, param.buffer)
+
 @inline function _start_drain!(param)
     buffer = param.buffer
     size(buffer, 1) > 0 && param.drain[1] == 0 || return nothing
