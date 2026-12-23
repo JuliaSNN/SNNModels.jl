@@ -230,6 +230,7 @@ end
     _ts("partition_continuation", "partition/continuation.jl")
     _ts("partition_gather_block", "partition/gather_block.jl")
     _ts("partition_perturbation", "partition/perturbation.jl")
+    _ts("partition_save_load",    "partition/save_load.jl")
     _ts("partition_clock",        "partition/clock.jl")
     _ts("partition_single",       "partition/single_partition.jl")
     _ts("partition_records",      "partition/records.jl")

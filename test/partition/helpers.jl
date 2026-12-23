@@ -382,10 +382,11 @@ function with_threads(check, n::Int, what::String)
     return nothing
 end
 
-# differences between two serial networks: every array of the populations, synapses and stimuli
-function serial_differences(A, B)
+# differences between two serial networks: every array of the populations, synapses and stimuli, and the records unless `records` is false (a loaded model
+# has none)
+function serial_differences(A, B; records = true)
     whole(net) = (; pops = net.P, conns = net.C, slices = [[1:Int(p.N)] for p in net.P], parts = [(; id = 1, P = net.P, C = net.C, S = net.S)])
-    out = vcat(record_differences(A, B), population_differences(A, whole(B)))
+    out = vcat(records ? record_differences(A, B) : String[], population_differences(A, whole(B)))
     # the regime of a random population and its spike list decide what the next step draws and clears
     for (p, q) in zip(A.P, B.P)
         p isa Union{PoissonPopulation,VariablePoisson,InhomogeneousPoisson} || continue

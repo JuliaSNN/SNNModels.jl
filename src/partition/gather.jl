@@ -137,7 +137,9 @@ _is_updated_in_place(x::AbstractArray, y::AbstractArray) = typeof(x) === typeof(
 
 Write the state of the partitions into the original model: neuron state, structure and weights of the synapses, spikes in flight,
 plasticity variables, state of the stimuli and of the random populations, and clock. The model can then be
-continued with `sim!` / `train!`, saved, or partitioned again.
+continued with `sim!` / `train!`, saved, or partitioned again. Until `gather!` the original model holds the state at the start of the partitioned run, and
+`save_model` of it is an `ArgumentError`; after it the model is saved as a serial one, and a loaded model can be partitioned and continued
+(the file holds no random stream, in a serial run neither).
 
 The random stream of the caller is set to that of the model. With `streams = :replay` it is the stream of the serial run, and so are the
 results of a continuation. With `streams = :independent`, if the model has private noise, it is a new stream derived from all the streams
@@ -179,5 +181,6 @@ function gather!(pm::PartitionedModel)
 
     update_time!(pm.time, pm.parts[1].time)
     copy!(Random.default_rng(), _stream_after(pm.parts))
+    _unmark_older_than_partitions!(pm.pops)
     return pm
 end

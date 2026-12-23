@@ -314,6 +314,7 @@ function _run_split!(pm::PartitionedModel, nsteps::Int, duration, workers::Int, 
 
     _start_clock!(pm)
     _open_records!(pm, nsteps, duration)
+    _mark_older_than_partitions!(pm.pops)                  # the original model is not changed by the run: `save_model` refuses it until `gather!`
     pm.interrupted = true
     progress = pbar ? _start_progress(pm, nsteps) : nothing
     elapsed = _run_workers!(pm, nsteps, workers, plastic, pin, progress)
