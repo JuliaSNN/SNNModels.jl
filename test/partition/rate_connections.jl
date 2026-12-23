@@ -53,6 +53,27 @@ end
     end
 end
 
+# The receptors `:r1`, `:r2` of a population with alpha receptors are row views of one matrix: the connection must write into the receptor, not a copy.
+@testset "rates onto receptors that are views: $name" for (name, kind, target, μ) in (
+    ("GLIF :r1", :glif, (:r1,), 100.0), ("GLIF :r2", :glif, (:r2,), 50.0), ("soma", :tripod_soma, (:r1, :s), 300.0), ("dendrite", :tripod, (:r2, :d1), 100.0))
+    function inputs(E)
+        S = SigmoidRate(; N = 100, name = "S", param = SigmoidRateParameter(θ = 0.5))
+        S.x .= randn(100)
+        return [S, RateSpikeSynapse(S, E, target...; conn = (p = 0.3, μ), name = "S $target")]
+    end
+    build() = alpha_network(kind, inputs)
+    @test build().C[end].g isa SubArray
+
+    silent = run_serial!(alpha_network(kind, E -> []))
+    for owners in (nothing, random_owners, interleaved_owners)
+        A = test_exact(build; owners)
+        # the input has an effect
+        @test length(fire_events(A.P[1])[1]) > 10 + length(fire_events(silent.P[1])[1])
+        @test A.P[1].records[first(A.P[1].records[:data])] != silent.P[1].records[first(A.P[1].records[:data])]
+    end
+    @test partitioned_bytes(build(), false; owners = random_owners) == 0
+end
+
 @testset "columns updated by the partitions" begin
     for (colptr, nparts) in ((Int32[1, 3, 3, 10, 11], 2), (Int32[1, 1, 1], 3), (Int32[1, 100, 101], 4), (Int32.(1:7:701), 8))
         columns = PSM._balanced_columns(colptr, nparts)

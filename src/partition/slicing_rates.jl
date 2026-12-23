@@ -15,7 +15,17 @@ function _slice_rate_connection(c, layout::PartitionLayout, post, r::NeuronList;
     targets = Dict{Symbol,Any}(c.targets..., :post => post.id)
     slice = _slice_component(layout, c, cut, "connection $(c.name)"; colptr = Vector{Int32}(matrix.colptr), I = Vector{Int32}(matrix.rowval),
                              targets, references...)
+    _check_target_type(c, slice, references[:g])
     return slice, keep
+end
+
+# The slice must hold the target itself: a field of another type (a `Vector` where the target is a row view of the receptor matrix) makes the constructor
+# copy it, and the input would not reach the population. This happens only when `c.g` was replaced after the construction.
+function _check_target_type(c, slice, target)
+    slice.g === target && return nothing
+    throw(ArgumentError(
+        "partition: connection $(c.name): the field `g` has the type $(typeof(c.g)), the target of the population is a $(typeof(target)): it was replaced " *
+        "after the construction, so that the input would not reach the population. Build the connection again onto the target"))
 end
 
 # Target variable of `c` in the slice `post`; an `Identity` counts the connections that write to it.

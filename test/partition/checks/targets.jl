@@ -85,3 +85,25 @@ end
         @test refusal(() -> split_network(net)) == "no error"
     end
 end
+
+# The receptors `:r1`, `:r2` of a population with alpha receptors are row views of one matrix: a copy of one is not the memory of the population.
+@testset "refused: a copy of a receptor that is a view" begin
+    function glif_with(make)
+        net = alpha_network(:glif, E -> make(E))
+        return net
+    end
+    balanced(E) = [Stimulus(BalancedParameter(r0 = 2kHz, w = 5.0), E, :r1, :r2)]
+    rates(E) = (S = SigmoidRate(; N = 100, name = "S"); [S, RateSpikeSynapse(S, E, :r1; conn = (p = 0.3, μ = 100.0), name = "SE")])
+
+    net = glif_with(balanced)
+    @test split_network(net) isa PartitionedModel
+    s = net.S[1]
+    net.S[1] = BalancedStimulus(; GT = Vector{Float32}, GIT = typeof(s.gi), s.param, s.N, ge = copy(s.ge), s.gi, s.r, s.noise, s.targets)
+    @test occursin("a target of the stimulus Balanced", refusal(() -> split_network(net)))
+
+    net = glif_with(rates)
+    @test split_network(net) isa PartitionedModel
+    c = net.C[end]
+    net.C[end] = RateSpikeSynapse(; GT = Vector{Float32}, c.name, c.param, c.colptr, c.I, c.W, c.rJ, g = copy(c.g), c.targets)
+    @test occursin("connection SE: the field `g` has the type Vector{Float32}", refusal(() -> split_network(net)))
+end

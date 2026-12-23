@@ -9,7 +9,8 @@ Outputs   the form of the stimulus in a partition, with its `stimulate!`, and `_
           - `CommonRateStimulus` (`:independent`, one rate): the rate is drawn on the common stream, the spikes on the private one.
 =#
 
-# Targets of `s` in the slice `post` of its population `pop`. The stimulus holds the vectors that it writes, and the name of the second one only.
+# Targets of `s` in the slice `post` of its population `pop`. The stimulus holds the arrays that it writes (vectors, or row views of the receptor matrix),
+# and the name of the second one only.
 function _balanced_targets(s::BalancedStimulus, pop, post)
     places = (_counterpart(pop, post, s.ge), _counterpart(pop, post, s.gi))
     any(isnothing, places) && throw(ArgumentError(
@@ -21,9 +22,13 @@ function _balanced_targets(s::BalancedStimulus, pop, post)
     return map(place -> place.value, places)
 end
 
-# Copy of `s` for `N` neurons with other targets and state.
+# Whether two targets are the very same memory. Two row views of one receptor matrix that were made apart are `===` when their types agree; the address
+# decides otherwise. A target must be a whole array of the population (`_counterpart`): a part of one is refused, so no two targets overlap in part.
+_same_memory(a, b) = a === b || (a isa StridedVector && b isa StridedVector && length(a) == length(b) && pointer(a) == pointer(b) && stride(a, 1) == stride(b, 1))
+
+# Copy of `s` for `N` neurons with other targets and state; the target fields have the type of the targets, which may be views.
 _balanced_copy(s::BalancedStimulus, N::Integer, ge, gi, r, noise) =
-    BalancedStimulus(; s.param, s.name, N, ge, gi, r, noise, randcache_β = zeros(Float32, N), targets = copy(s.targets))
+    BalancedStimulus(; GT = typeof(ge), GIT = typeof(gi), s.param, s.name, N, ge, gi, r, noise, randcache_β = zeros(Float32, N), targets = copy(s.targets))
 
 # ---- the draws of all the neurons -----------------------------------------------------------------------------------------------
 
@@ -31,16 +36,16 @@ _balanced_copy(s::BalancedStimulus, N::Integer, ge, gi, r, noise) =
     ReplayedBalancedStimulus
 
 Form of a [`BalancedStimulus`](@ref) in a partition that makes all the draws of the serial run. `whole` is a copy of the stimulus for the whole population,
-which writes in vectors of its own; `ge`, `gi` are the targets in the slice, whose neurons are `neurons`.
+which writes in vectors of its own; `ge`, `gi` are the targets in the slice (vectors or views of its receptors), whose neurons are `neurons`.
 """
-struct ReplayedBalancedStimulus{ST<:BalancedStimulus,VFT<:AbstractVector,NT<:NeuronList} <: AbstractStimulus
+struct ReplayedBalancedStimulus{ST<:BalancedStimulus,GT<:AbstractVector,GIT<:AbstractVector,NT<:NeuronList} <: AbstractStimulus
     id::String
     name::String
     param::BalancedParameter
     whole::ST
     neurons::NT
-    ge::VFT
-    gi::VFT
+    ge::GT
+    gi::GIT
     targets::Dict
     records::Dict
 end
@@ -49,7 +54,7 @@ function _slice_stimulus(s::BalancedStimulus, param, pop, post, r::NeuronList, :
     ge, gi = _balanced_targets(s, pop, post)
     N = Int(s.N)
     whole_e = zeros(Float32, N)
-    whole_i = gi === ge ? whole_e : zeros(Float32, N)    # both kinds of spikes may go to one vector
+    whole_i = _same_memory(ge, gi) ? whole_e : zeros(Float32, N)    # both kinds of spikes may go to one vector
     whole = _balanced_copy(s, N, whole_e, whole_i, copy(s.r), copy(s.noise))
     return ReplayedBalancedStimulus(randstring(12), s.name, param, whole, r, ge, gi, Dict(s.targets..., :post => post.id), Dict())
 end
@@ -102,14 +107,14 @@ end
 Form of a [`BalancedStimulus`](@ref) with `same_input = true` in a partition that draws the spikes of its own neurons from the private stream `rng`. The rate
 process (`r`, `noise`, one entry each) is common to all neurons: it is drawn from the common stream and is equal in all partitions.
 """
-struct CommonRateStimulus{VFT<:AbstractVector} <: AbstractStimulus
+struct CommonRateStimulus{GT<:AbstractVector,GIT<:AbstractVector} <: AbstractStimulus
     id::String
     name::String
     param::BalancedParameter
     r::Vector{Float32}
     noise::Vector{Float32}
-    ge::VFT
-    gi::VFT
+    ge::GT
+    gi::GIT
     rng::Random.Xoshiro
     targets::Dict
     records::Dict

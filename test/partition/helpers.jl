@@ -2,7 +2,7 @@
 Test networks, serial and partitioned runs, and the exact comparison of the two. Included by every file of `test/partition/`.
 
 Inputs    seeds, sizes and rules of the test networks.
-Outputs   `ei_network`, `tripod_network`, `source_network`, `relay_network`, `rate_network`,
+Outputs   `ei_network`, `tripod_network`, `source_network`, `relay_network`, `rate_network`, `alpha_network`,
           `mixed_network` (networks), `run_serial!`,
           `run_partitions!` (runs), `differences` (names of the quantities that differ between two runs), `test_exact` (the tests that a partitioned run equals the serial one), `OWNERS` (assignments of neurons).
 =#
@@ -76,6 +76,28 @@ function tripod_network(; kwargs...)
     net = dendritic_network(N -> Tripod(; N, name = "E"), (:d1, :d2), [:v_s, :v_d1, :v_d2]; kwargs...)
     monitor!(net.P[1], [:g], :synvars_d1; SAMPLE_SIZE...)      # a matrix (neurons x receptors) in a struct field
     return net
+end
+
+# Population with alpha receptors: its receptors `:r1`, `:r2` are row views of one matrix (`receptor_matrix`), not vectors.
+# `kind`: `:glif` (one compartment), `:tripod_soma` (alpha receptors on the soma, plain dendrites), `:tripod` (alpha receptors on all compartments).
+# `inputs(E)` gives the populations (after I), connections and stimuli that act on the population; the inhibitory population I projects onto the receptor `:r2`.
+alpha_synapse(n = 2) = AlphaCurrentSynapse(τ = collect(range(2.0, 8.0, length = n)))
+function alpha_network(kind::Symbol, inputs; seed = 1, N = 160)
+    Random.seed!(seed)
+    E = kind === :glif ? GLIF(; N, param = GLIFParameter(1), synapse = alpha_synapse(), name = "E") :
+        kind === :tripod ? Tripod(; N, soma_syn = alpha_synapse(), dend_syn = alpha_synapse(), name = "E") :
+        Tripod(; N, soma_syn = alpha_synapse(), name = "E")
+    I = IF(; N = N ÷ 4, name = "I")
+    comp = kind === :glif ? () : (:s,)
+    C = [SpikingSynapse(E, I, :ge; conn = (p = 0.2, μ = 1.0), name = "EI"),
+         SpikingSynapse(I, E, :r2, comp...; conn = (p = 0.2, μ = 1.0), name = "IE")]
+    monitor!(E, :fire; RATE_SIZE...)
+    monitor!(E, kind === :glif ? [:v] : [:v_s, :v_d1]; SAMPLE_SIZE...)
+    monitor!(I, :fire; RATE_SIZE...)
+    extra = inputs(E)
+    kinds = (PSM.AbstractPopulation, PSM.AbstractConnection, PSM.AbstractStimulus)
+    populations, connections, stimuli = (filter(x -> x isa kind, extra) for kind in kinds)
+    return network([E, I, populations...], [C..., connections...], stimuli)
 end
 
 # Random spike sources of both regimes: below 3 % per step the numbers are drawn per spike (sparse), above per neuron (dense).

@@ -75,6 +75,86 @@ end
     @test_throws "a target of the stimulus Balanced" partition(net..., 2; dt = PDT)
 end
 
+# ---- targets that are row views of the receptor matrix --------------------------------------------------------------------------
+# `:r1`, `:r2` of a population with alpha receptors are views of one matrix: the input of the stimulus must reach them, not a copy.
+# The weights are chosen so that the population fires without saturating.
+
+view_balanced(E, targets...; w, kwargs...) =
+    Stimulus(BalancedParameter(; r0 = 2kHz, β = 3.0, τ = 5ms, w, wIE = 1.3, kwargs...), E, targets...)
+
+# `ge` is a view of the receptors of the soma, `gi` a plain vector: the receptor `gaba` of the dendrite `:d1`.
+function view_and_vector(E)
+    s = view_balanced(E, :r1, :r2, :s; w = 100.0)
+    ge, _ = PSM.synaptic_target(Dict{Symbol,Any}(), E, :r1, :s)
+    gi = E.receptors_d1.gaba
+    return BalancedStimulus(; GT = typeof(ge), GIT = typeof(gi), s.param, s.N, ge, gi, s.r, s.noise, s.targets)
+end
+
+# name => (kind of the population, stimuli of the population)
+const VIEW_BALANCED = (
+    "GLIF, :r1 and :r2" => (:glif, E -> [view_balanced(E, :r1, :r2; w = 5.0)]),
+    "GLIF, both on :r1" => (:glif, E -> [view_balanced(E, :r1, :r1; w = 10.0)]),
+    "GLIF, one rate" => (:glif, E -> [view_balanced(E, :r1, :r2; w = 5.0, same_input = true)]),
+    "soma" => (:tripod_soma, E -> [view_balanced(E, :r1, :r2, :s; w = 25.0)]),
+    "dendrite" => (:tripod, E -> [view_balanced(E, :r1, :r2, :d1; w = 25.0)]),
+    "dendrite, both on :r2" => (:tripod, E -> [view_balanced(E, :r2, :r2, :d1; w = 25.0, same_input = true)]),
+    "ge a view, gi a vector" => (:tripod_soma, E -> [view_and_vector(E)]),
+)
+
+@testset "balanced input onto receptor views, :replay: $name" for (name, (kind, stimuli)) in VIEW_BALANCED
+    build() = alpha_network(kind, stimuli)
+    s = build().S[1]
+    @test s.ge isa SubArray && (s.gi isa SubArray) == (name != "ge a view, gi a vector")
+
+    silent = run_serial!(alpha_network(kind, E -> []))
+    for owners in (nothing, random_owners, interleaved_owners)
+        A = test_exact(build; owners)
+
+        # the input has an effect: the population fires and its potential moves, which it does not without the stimulus
+        @test length(fire_events(A.P[1])[1]) > 10 + length(fire_events(silent.P[1])[1])
+        @test A.P[1].records[first(A.P[1].records[:data])] != silent.P[1].records[first(A.P[1].records[:data])]
+    end
+end
+
+# A target must be a whole array of the population: a part of a receptor is refused, and so is a copy. The same receptor twice, and two rows of the matrix, are
+# supported.
+@testset "targets that are not an array of the population" begin
+    function with_second(second)
+        stimuli(E) = (s = view_balanced(E, :r1, :r2; w = 5.0); ge = E.receptors.r1; gi = second(E);
+                      [BalancedStimulus(; GT = typeof(ge), GIT = typeof(gi), s.param, s.N, ge, gi, s.r, s.noise, s.targets)])
+        return alpha_network(:glif, stimuli)
+    end
+    @test_throws "is not a vector of the population E" partition(with_second(E -> view(E.receptors.r1, 1:50))..., 2; dt = PDT)
+    @test_throws "is not a vector of the population E" partition(with_second(E -> copy(E.receptors.r1))..., 2; dt = PDT)
+    @test partition(with_second(E -> E.receptors.r1)..., 2; dt = PDT) isa PSM.PartitionedModel
+    @test partition(with_second(E -> E.receptors.r2)..., 2; dt = PDT) isa PSM.PartitionedModel
+end
+
+# Receptors of the soma and of the dendrite `:d1` of a population of `alpha_network`: where the input of the stimuli ends.
+input_memory(p) = [x for r in (hasproperty(p, :receptors) ? (p.receptors,) : (p.receptors_s, p.receptors_d1)) for x in r]
+
+# Mean over steps of the total input that the stimulus phase writes into the populations `pops` (without the neuron model).
+function mean_total_input(pops, phase!; steps = 400)
+    total = 0.0
+    for _ in 1:steps
+        foreach(p -> foreach(x -> fill!(x, 0), input_memory(p)), pops)
+        phase!()
+        total += sum(p -> sum(sum, input_memory(p)), pops)
+    end
+    return total / steps
+end
+
+# Partitions that draw their own numbers write into the receptors of the population: the input is that of the serial stimulus.
+@testset "balanced input onto receptor views, :independent: $name" for (name, (kind, stimuli)) in VIEW_BALANCED
+    net = alpha_network(kind, stimuli)
+    pm = partition(alpha_network(kind, stimuli)..., 4; dt = PDT, streams = :independent)
+
+    serial = mean_total_input(net.P[1:1], () -> foreach(s -> stimulate!(s, s.param, Time(), PDT), net.S))
+    parts = mean_total_input([part.P[1] for part in pm.parts], () -> foreach(part -> PSM._run_stimuli!(part, Ref(PDT)), pm.parts))
+    @test serial > 0 && parts > 0
+    @test 0.8 < parts / serial < 1.25
+end
+
 # ---- private streams ------------------------------------------------------------------------------------------------------------
 
 const BALANCED_SEEDS = 1:5
@@ -191,6 +271,12 @@ end
         @test s.r[1] != 2kHz && (same_input ? all(==(2.0f0), s.r[2:end]) : length(unique(s.r)) == 300)
         run_serial!(A; chunks = [10.0f0], time = clock)
         @test get_time(clock) ≈ 50
+    end
+end
+
+@testset "bytes per step, receptor views" begin
+    for (_, (kind, stimuli)) in VIEW_BALANCED, owners in (nothing, random_owners), streams in (:replay, :independent)
+        @test partitioned_bytes(alpha_network(kind, stimuli), false; owners, streams) == 0
     end
 end
 
