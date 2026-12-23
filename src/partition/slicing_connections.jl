@@ -23,9 +23,9 @@ end
 _check_connection(c::Union{SynapseNormalization,AggregateScaling,SpikeRateSynapse,RateReader}) = _check_unmonitored(c)
 _check_connection(::EmptySynapse) = nothing
 function _check_connection(c::Turnover)
-    c.param isa RandomTurnover || throw(ArgumentError(
-        "partition: $(nameof(typeof(c.param))) takes a quantile over the activity of all synapses (a global reduction): not " *
-        "supported by the partition runner"))
+    c.param isa Union{RandomTurnover,ActivityDependentTurnover} || throw(ArgumentError(
+        "partition: turnover rule $(nameof(typeof(c.param))): what it reads is not known, not supported by the partition runner (supported: RandomTurnover, " *
+        "ActivityDependentTurnover)"))
     return _check_unmonitored(c)
 end
 
@@ -37,7 +37,7 @@ _check_connection(c::Union{FLSynapse,FLSparseSynapse,PINningSynapse,PINningSpars
 
 _check_connection(c) = throw(ArgumentError(
     "partition: connection type $(nameof(typeof(c))) is not supported by the partition runner " *
-    "(supported: SpikingSynapse, SpikeRateSynapse, RateSynapse, RateSpikeSynapse, SynapseNormalization, AggregateScaling, RandomTurnover)"))
+    "(supported: SpikingSynapse, SpikeRateSynapse, RateSynapse, RateSpikeSynapse, SynapseNormalization, AggregateScaling, RandomTurnover, ActivityDependentTurnover)"))
 
 _check_unmonitored(c) = isempty(get(c.records, :data, ())) ? nothing : throw(ArgumentError(
     "partition: monitors on the connection $(_owner_name(c)) are not supported (read the weights with `merged_weights` or `gather!`)"))

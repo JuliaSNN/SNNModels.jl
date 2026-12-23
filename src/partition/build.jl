@@ -60,8 +60,9 @@ function _exchange_period(C, exchange::Symbol, D, dt)
     isempty(rates) || throw(ArgumentError(
         "partition: connection(s) $rates transmit rates, which have no delay: every partition needs the rates of the others in the step in which they are " *
         "computed, not supported with exchange = :block; use :in_step"))
-    any(c -> partition_layout(c).sends isa SendsReduction, C) && throw(ArgumentError(
-        "partition: RandomTurnover moves synapses between partitions and needs them at the same step: not supported with " *
+    turnovers = unique(nameof(typeof(c.param)) for c in C if partition_layout(c).sends isa SendsReduction)
+    isempty(turnovers) || throw(ArgumentError(
+        "partition: $(join(turnovers, ", ")) moves synapses between partitions and needs them at the same step: not supported with " *
         "exchange = :block, use :in_step"))
     undelayed = [c.name for c in C if _is_transmitting(c) && min_delay_steps((c,), dt) == 0]
     isempty(undelayed) || throw(ArgumentError(
@@ -138,7 +139,7 @@ models partitioned one after the other therefore receive the same random numbers
 Draws are of two kinds. Private noise belongs to one neuron: `PoissonStimulus`, `CurrentNoise`, `BalancedStimulus`, and the spikes of `PoissonPopulation` and
 `InhomogeneousPoisson`. All others are common to the neurons: the spikes of a `PoissonLayer`, a rate function of `PoissonVariable` that draws,
 the rate of a `BalancedStimulus` with `same_input = true`,
-`RandomTurnover`, and `VariablePoisson`, whose neurons follow one random rate.
+`RandomTurnover` and `ActivityDependentTurnover`, and `VariablePoisson`, whose neurons follow one random rate.
 
 - `streams = :replay`: every partition holds a copy of the stream and makes all the draws of the serial simulation, using those of its own
   neurons. The results do not depend on `nparts` and equal the serial run. Every partition pays for the noise of the whole network. Use it
@@ -152,7 +153,7 @@ the rate of a `BalancedStimulus` with `same_input = true`,
   common stream does not contain the private draws; if it has none, the results equal the serial run as with `:replay`.
 
 # Populations
-All exported populations are supported except `HetRec`, whose somas read the dendrites of other neurons. The rate units (`Rate`, `SigmoidRate`,
+All exported populations are supported except `HetRec`, whose somas read, inside the update, the dendrites of other neurons. The rate units (`Rate`, `SigmoidRate`,
 `WilsonCowan`) are split as any other, with the connections `SpikeRateSynapse`, `RateSynapse` (and its weight update) and `RateSpikeSynapse`. Their rates are
 exchanged in every step: a model in which they are read is not supported with `exchange = :block`, since rates have no delay. The FORCE connections (`FLSynapse`,
 `PINningSynapse` and their sparse forms) are not supported: every step sums over all their neurons.
@@ -212,9 +213,9 @@ function partition(P::AbstractVector, C::AbstractVector, S::AbstractVector, npar
     end
     monitors = [_monitored_variables(p, layout, lists) for (p, layout, lists) in zip(pops, layouts, slices)]
 
-    # source populations: those with an outgoing synapse
+    # source populations: those with an outgoing synapse, or whose spikes are read by a rule that acts on the whole synapse
     index = Dict(p.id => i for (i, p) in enumerate(pops))
-    sources = sort!(unique!(Int[index[c.targets[:pre]] for c in conns if c isa SpikeReader]))
+    sources = sort!(unique!([[index[c.targets[:pre]] for c in conns if c isa SpikeReader]; [index[c.targets[:post]] for c in conns if _has_traces(c)]]))
     foreach(i -> _check_spikes(pops[i], layouts[i]), sources)
     outboxes = [[Outbox(r, D) for r in slices[i]] for i in sources]
     in_order = Bool[_in_order(slices[i]) for i in sources]
@@ -233,7 +234,7 @@ function partition(P::AbstractVector, C::AbstractVector, S::AbstractVector, npar
             p == 1 && _check_wiring(network, part)           # the same for all partitions
             part
         end
-        (built, _whole_turnovers(conns, slices, index, dt))
+        (built, _whole_turnovers(conns, slices, index, sources, first(built), dt))
     finally
         copy!(Random.default_rng(), rng)
     end

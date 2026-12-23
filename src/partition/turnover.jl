@@ -1,10 +1,16 @@
 #=
-Structural turnover (`RandomTurnover`) in a partitioned model.
+Structural turnover (`RandomTurnover`, `ActivityDependentTurnover`) in a partitioned model.
 
 A turnover event moves synapses from one postsynaptic neuron to any other, hence between partitions, and its draws depend on the whole
 synapse. At an event the workers meet, one of them assembles the whole synapse in a private copy and runs the rule of the serial
 simulation on it, with the random stream of the model; then every partition cuts its part again. The events are known in advance from the
-clock, so all other steps run without this. `:in_step` mode only: in `:block` mode the partitions are at different steps.
+clock, so all other steps run without this.
+
+`ActivityDependentTurnover` compares the activity of all synapses (a quantile), from one trace per neuron that every step updates. The traces of the whole
+populations belong to the same rule on the whole synapse: the first partition updates them at every step, from the spikes in its proxies, with the function of
+the serial simulation. Nothing in a rule depends on the number of partitions.
+
+`:in_step` mode only: in `:block` mode the partitions are at different steps.
 
 Inputs    the turnover rules of a model, and at an event the slices of their synapses.
 Outputs   `WholeTurnover` (a rule with its private synapse), `_is_event`, `_run_turnover!` (one event).
@@ -15,7 +21,7 @@ Outputs   `WholeTurnover` (a rule with its private synapse), `_is_event`, `_run_
 
 A turnover rule of the model, acting on a private copy of its whole synapse. `connection`, `synapse`: positions of the rule and of its
 synapse in the connections of the model; `period`: steps between two events; `slices`: neurons of every partition in the postsynaptic
-population; `rng`: the random stream after the last event. The original synapse is not modified.
+population; `rng`: the random stream after the last event. The original rule and synapse are not modified.
 """
 struct WholeTurnover
     connection::Int
@@ -29,18 +35,21 @@ end
 """
     TurnoverSlot
 
-Place of a turnover rule in the connections of a partition; it does nothing. The events are run by `_run_turnover!`.
+Place of a turnover rule in the connections of a partition; it does nothing. The events are run by `_run_turnover!`. A rule with traces is itself in this
+place in the first partition: between two events, the step of the serial simulation updates its traces only.
 """
-struct TurnoverSlot{PT<:TurnoverParam} <: AbstractMetaPlasticity
+struct TurnoverSlot <: AbstractMetaPlasticity
     id::String
     name::String
-    param::PT
+    param::TurnoverParam                 # abstract, as in `Turnover`: the loop passes it on without a copy per step
     targets::Dict
     records::Dict
 end
 
 forward!(::TurnoverSlot, ::TurnoverParam) = nothing
 plasticity!(::TurnoverSlot, ::TurnoverParam, dt::AbstractFloat, T::Time) = nothing
+
+_has_traces(c) = c isa Turnover && c.param isa ActivityDependentTurnover
 
 _slice_metaplasticity(c::Turnover, layout::PartitionLayout, synapses, post, r::AbstractVector{Int}) =
     TurnoverSlot(randstring(12), c.name, c.param, _meta_targets(post, synapses), Dict())
@@ -69,25 +78,30 @@ end
 
 # ---- private copy of the synapse ------------------------------------------------------------------------------------------------
 
-# Synapse with the structure, weights, efficacies and delays of `c` and no rule: what a turnover event reads and writes.
-function _bare_copy(c::SpikingSynapse)
+# Synapse with the structure, weights, efficacies and delays of `c` and no rule: what a turnover event reads and writes. `fireI`, `fireJ`: the spikes of the
+# whole populations, read by the traces.
+function _bare_copy(c::SpikingSynapse; fireI = c.fireI, fireJ = c.fireJ)
     param = c.param isa SpikingSynapseDelayParameter ? _delay_parameter(copy(c.param.delaytime)) : c.param
     return SpikingSynapse(; name = c.name, param, VFT = typeof(c.W), VIT = typeof(c.I), GT = typeof(c.g),
                           rowptr = copy(c.rowptr), colptr = copy(c.colptr), I = copy(c.I), J = similar(c.J, 0), index = similar(c.index, 0),
-                          W = copy(c.W), ρ = copy(c.ρ), fireI = c.fireI, fireJ = c.fireJ, v_post = c.v_post, g = c.g)
+                          W = copy(c.W), ρ = copy(c.ρ), fireI, fireJ, v_post = c.v_post, g = c.g)
 end
 
-# The turnover rules of the model, in order. `slices[i]`: slices of population `i`; `index`: population id => position.
-function _whole_turnovers(conns, slices, index, dt)
+# The turnover rules of the model, in order. `slices[i]`: slices of population `i`; `index`: population id => position; `sources`: the populations whose spikes
+# are exchanged. A rule with traces takes its place in the first partition, `part`, and reads the spikes in the proxies of this one.
+function _whole_turnovers(conns, slices, index, sources, part, dt)
     turnovers = WholeTurnover[]
     for (k, c) in enumerate(conns)
         c isa Turnover || continue
-        synapse = _bare_copy(c.synapse)
+        pre, post = index[c.synapse.targets[:pre]], index[c.targets[:post]]
+        spikes(i) = part.proxies[findfirst(==(i), sources)].fire
+        synapse = _has_traces(c) ? _bare_copy(c.synapse; fireI = spikes(post), fireJ = spikes(pre)) : _bare_copy(c.synapse)
         rule = Turnover(; VFT = typeof(c.pre), MFT = typeof(c.p), ST = typeof(synapse), name = c.name, param = c.param, synapse,
-                        pre = c.pre, post = c.post, p = c.p, p_rewire = copy(c.p_rewire), p_values = copy(c.p_values))
+                        pre = copy(c.pre), post = copy(c.post), p = c.p, p_rewire = copy(c.p_rewire), p_values = copy(c.p_values))
         position = findfirst(x -> x === c.synapse, conns)
         period = _turnover_period(c.param, _step_dt(c, dt))
-        push!(turnovers, WholeTurnover(k, position, period, slices[index[c.targets[:post]]], rule, copy(Random.default_rng())))
+        push!(turnovers, WholeTurnover(k, position, period, slices[post], rule, copy(Random.default_rng())))
+        _has_traces(c) && (part.C[k] = rule)
     end
     return turnovers
 end

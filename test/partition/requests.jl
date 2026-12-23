@@ -10,6 +10,7 @@ struct UnknownStimulus <: PSM.AbstractStimulus
     name::String
     records::Dict{Symbol,Any}
 end
+struct UnknownTurnover <: TurnoverParam end
 struct UnknownPopulation <: PSM.AbstractPopulation
     name::String
     id::String
@@ -46,8 +47,7 @@ end
     @test occursin("UnknownPopulation", refusal(() -> split_network(network([UnknownPopulation("u", "u", 20)]))))
     E = IF(N = 20)
     EE = SpikingSynapse(E, E, :ge; conn = (p = 0.5, μ = 1.0))
-    activity = MetaPlasticity(ActivityDependentTurnover(τ = 50.0f0), EE)
-    @test occursin("ActivityDependentTurnover", refusal(() -> split_network(network([E], [EE, activity]))))
+    @test occursin("turnover rule UnknownTurnover", refusal(() -> split_network(network([E], [EE, MetaPlasticity(UnknownTurnover(), EE)]))))
     outside = SynapseNormalization([EE]; param = MultiplicativeNorm(τ = 20ms))
     @test occursin("not in the model", refusal(() -> split_network(network([E], [outside]))))
     monitor!(EE, [:W])

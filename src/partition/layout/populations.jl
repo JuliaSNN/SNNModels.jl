@@ -12,7 +12,8 @@ one declaration.
 
 # Reason, or `nothing` for a population that is described by its layout.
 _refusal(::AbstractPopulation) = nothing
-_refusal(::HetRec) = "is not supported: its somas read the dendrites of other neurons (an exchange of continuous values between the partitions)"
+_refusal(::HetRec) = "is not supported: its somas read the dendrites of other neurons, whose potentials the same " *
+                      "`integrate!` has just updated. The partitions exchange values before and after the update of a population, not inside it"
 
 # ---- groups of fields -----------------------------------------------------------------------------------------------------------
 

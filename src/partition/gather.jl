@@ -61,6 +61,8 @@ _gather_connection!(::EmptySynapse, pm::PartitionedModel, k::Integer) = nothing
 
 function _gather_connection!(c::Turnover, pm::PartitionedModel, k::Integer)
     rule = only(t.rule for t in pm.turnovers if t.connection == k)
+    copyto!(c.pre, rule.pre)
+    copyto!(c.post, rule.post)
     _assign!(c.p_values, rule.p_values)
     _assign!(c.p_rewire, rule.p_rewire)
     return nothing
