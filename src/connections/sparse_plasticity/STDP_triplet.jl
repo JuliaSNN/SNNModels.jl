@@ -145,15 +145,17 @@ function plasticity!(
     # a new dt or τ: bring the stored traces to their values before the factors change
     _decay_stale(decay, dt, τ_plus, τ_x, τ_minus, τ_y) && sync_traces!(variables)
     f_r1, f_r2, f_o1, f_o2 = _decay_factors!(decay, dt, τ_plus, τ_x, τ_minus, τ_y)
-    spikes_pre, spikes_post = presynaptic_spikes(c), postsynaptic_spikes(c)
+    spikes_pre, spikes_post = arriving_spikes(c), postsynaptic_spikes(c)
     _initial_clamp!(W, initialized, Wmin, Wmax)
     # value = stored * scale; these are the values at the start of this step
     s_r1, s_r2, s_o1, s_o2 = _read_scale(scale, 1, r1), _read_scale(scale, 2, r2), _read_scale(scale, 3, o1), _read_scale(scale, 4, o2)
 
+    pre1, pre2 = trace_reader(r1, s_r1), trace_reader(r2, s_r2)
+
     # 1. pre spike of j onto i: LTD, o1[i] * (A2- + A3- * r2[j]) (r2 before increment)
-    f_pre = (w, i, j) -> -(o1[i] * s_o1) * (A2_minus + A3_minus * (r2[j] * s_r2))
+    f_pre = (w, i, j, s) -> -(o1[i] * s_o1) * (A2_minus + A3_minus * pre2(j, s))
     # 2. post spike of i from j: LTP, r1[j] * (A2+ + A3+ * o2[i]) (o2 before increment)
-    f_post = (w, i, j) -> (r1[j] * s_r1) * (A2_plus + A3_plus * (o2[i] * s_o2))
+    f_post = (w, i, j, s) -> pre1(j, s) * (A2_plus + A3_plus * (o2[i] * s_o2))
     _stdp_passes!(c, f_pre, f_post, spikes_pre, spikes_post, Wmin, Wmax)
 
     # 3. trace increments (last spike time stored once per neuron): all-to-all adds 1 to the value,

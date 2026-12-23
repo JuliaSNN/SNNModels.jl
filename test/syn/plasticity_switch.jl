@@ -167,7 +167,10 @@ const _PS_CASES = (
         _ps_roundtrip(i, r1, r2; delay = Dirac(0.8f0))
     end
     @testset "EE Gerstner+Markram, heterogeneous delays" begin
-        _ps_roundtrip(i, r1, r2; delay = Uniform(0.5f0, 1.5f0), alt = true)
+        # WAITS FOR PHASE 3 (one delay per pair with a plasticity rule); then `_ps_roundtrip(i, r1, r2; delay = Uniform(0.5f0, 1.5f0), alt = true)`
+        net = _ps_net(; delay = Uniform(0.5f0, 1.5f0))
+        @test_throws ArgumentError with_plasticity(net.C[i]; r1...)
+        @test_skip "round trip with one delay per pair"
     end
 end
 

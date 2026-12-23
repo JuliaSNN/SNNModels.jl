@@ -13,22 +13,27 @@ struct SpikingSynapseParameter <: AbstractSpikingSynapseParameter end
 
 Parameter of a `SpikingSynapse` with per-synapse transmission delays (not exported; built by
 the `SpikingSynapse` constructor when `delay_dist` is given). Each delay is rounded up to whole
-steps, `ceil(delay / dt)`, at the first `forward!` and whenever `dt` changes; the increments
-``W_{ij}\,\rho_{ij}`` (evaluated at emission) wait in a ring buffer indexed by arrival step. A delay
-common to all synapses without LTP and STP delays the spike lists instead (`delay_kernels.jl`).
+steps, `ceil(delay / dt)`, at the first `forward!` and whenever `dt` changes.
+
+One delay common to all synapses: the spike lists of the last steps wait in a ring, and the list that arrives is delivered with the
+weight ``W_{ij}`` and the efficacy ``\rho_{ij}`` of the arrival step; the plasticity rules read the same list (`arrival/spike_ring.jl`).
+Different delays, only without plasticity rule: the increments ``W_{ij}\,\rho_{ij}``, evaluated at emission, wait in a ring buffer
+indexed by arrival step.
 
 # Fields
 - `delaytime::Vector{FT}`: delay of each synapse (ms) in the CSC order of `W`, or one value common to all synapses.
 - `delaysteps::Vector{Int32}`: the same in steps of the `dt` of the last `forward!`.
-- `buffer::Matrix{FT}`: `Npost x (max(delaysteps) + 1)` ring of pending increments, indexed from `pos`.
+- `buffer::Matrix{FT}`: `Npost x (max(delaysteps) + 1)` ring of pending increments, indexed from `pos` (different delays only).
 - `dt::Vector{FT}`: the step `delaysteps` was computed for (`NaN` before the first `forward!`).
 - `pos::Vector{Int}`: ring slot (0-based) of the current step.
-- `spike_ring::Vector{Vector{Int32}}`: spike lists of the last `d + 1` steps (spike-list path only).
-- `drain::Vector{Int}`: steps left to deliver the buffer after a switch to the spike-list path.
+- `spike_ring::Vector{Vector{Int32}}`: spike lists of the last `d + 1` steps (one common delay only).
+- `drain::Vector{Int}`: steps left to deliver the increments of `buffer` after a change from different delays to a common one.
+- `stored::Bool`: whether the spikes of the present step are in the ring, which has not turned yet; `false` between two steps.
+- `flags::Vector{Bool}`: scratch of `arriving_flags`.
 """
 SpikingSynapseDelayParameter
 
-const SpikeRing = Vector{Vector{Int32}}   # spike lists of the delayed constant-delay path (delay_kernels.jl)
+const SpikeRing = Vector{Vector{Int32}}   # spike lists of the last steps (arrival/spike_ring.jl)
 @snn_kw mutable struct SpikingSynapseDelayParameter{VFT = Vector{Float32}, VIT = Vector{Int32}, MFT = Matrix{Float32}, VPT = Vector{Int}} <: AbstractSpikingSynapseParameter
     delaytime::VFT
     delaysteps::VIT = Int32[]
@@ -37,6 +42,8 @@ const SpikeRing = Vector{Vector{Int32}}   # spike lists of the delayed constant-
     pos::VPT = [0]
     spike_ring::SpikeRing = Vector{Int32}[]
     drain::VPT = [0]
+    stored::Bool = false
+    flags::VBT = Bool[]
 end
 
 # Delay in steps of `dt`, rounded up; 1e-4 steps of tolerance for the rounding error of the quotient. Stored as Int32.
@@ -117,8 +124,16 @@ short-term efficacy (1 without STP). The units of ``W`` are the units of the tar
 (e.g. nS for conductances, pA for current synapses); ``W`` is added once per spike, the
 postsynaptic model then integrates the target.
 
-With `delay_dist`, every synapse has a fixed delay ``d_{ij}`` (ms), rounded up to whole steps; the
-increment computed at emission is added to ``g_i`` at the arrival step (see `SpikingSynapseDelayParameter`).
+With `delay_dist`, every synapse has a fixed delay ``d_{ij}`` (ms), rounded up to whole steps (see `SpikingSynapseDelayParameter`).
+The delay is axonal: the presynaptic spike reaches the synapse ``d_{ij}`` after its emission, and the increment is added to ``g_i`` at
+this arrival step.
+
+# Plasticity and delays
+The plasticity rules, long-term and short-term, see a presynaptic spike when it arrives at the synapse, and a postsynaptic spike at once.
+With a delay ``d`` the synapse behaves as without delay for a presynaptic spike train shifted by ``d``: the pairing interval of STDP is
+``t_{post} - (t_{pre} + d)``. The weight and the efficacy that are delivered are those of the arrival step, before the updates of this step.
+A synapse with a rule needs one delay common to all its synapses (e.g. `delay_dist = Dirac(1ms)`); different delays are an `ArgumentError`.
+A rule of your own must read the arriving spikes, see [`sees_arrivals`](@ref).
 
 # Arguments
 - `pre`, `post`: populations (`AbstractPopulation`).
@@ -127,7 +142,7 @@ increment computed at emission is added to ``g_i`` at the arrival step (see `Spi
 - `conn`: either a `NamedTuple` of `sparse_matrix` options (`p` or `ρ`, `μ`, `σ`, `dist`, `rule`,
   `γ`, `kmin`) or an explicit `Npost x Npre` matrix (dense or sparse, any element type).
 - `delay_dist`: optional `Distribution`; one delay (ms) per synapse is drawn from it (stored once if all
-  drawn delays are equal, e.g. `Dirac(d)`).
+  drawn delays are equal, e.g. `Dirac(d)`, which a synapse with a plasticity rule needs).
 - `dt`: unused (kept for backward compatibility).
 - `LTPParam`: long-term plasticity rule (`STDPGerstner`, `STDPTriplet`, `STDPWeightDependent`,
   `iSTDPRate`, `vSTDPParameter`, ...). Applied only when the network is run with `train!`;
@@ -271,6 +286,7 @@ function SpikingSynapse(
         # a delay common to all synapses is stored once (a new vector: `resize!` would keep the memory)
         length(delaytime) > 1 && allequal(delaytime) && (delaytime = delaytime[1:1])
         param = SpikingSynapseDelayParameter(; delaytime, VFT = Vector{FT}, MFT = Matrix{FT})
+        _check_rules_with_delays(param, LTPParam, STPParam)
     end
     c = SpikingSynapse(;
             VFT = Vector{FT},
@@ -531,8 +547,7 @@ end
 @inline _wρ(W, ::Nothing, s) = @inbounds W[s]
 @inline _wρ_fast(W, ρ::AbstractVector, s) = @inbounds @fastmath W[s] * ρ[s]
 @inline _wρ_fast(W, ::Nothing, s) = @inbounds W[s]
-# delay (steps) of synapse `s`: one value for all synapses, or one per synapse
-@inline _dstep(d::Integer, s) = d
+# delay (steps) of synapse `s`
 @inline _dstep(d::AbstractVector, s) = @inbounds d[s]
 _efficacy_or_nothing(c) = isempty(c.ρ) ? nothing : c.ρ
 
@@ -544,12 +559,11 @@ postsynaptic_spikes(c::SpikingSynapse) = spike_list!(c.post_spikes, c.fireI)
 @inline _is_plastic(c::SpikingSynapse) = !(c.LTPParam isa NoLTP && c.STPParam isa NoSTP)
 
 # Operations of one step of a plastic synapse, those of the kernels that can run threaded: the spikes times fan-out of the delivery
-# and, when the rule threads its weight passes, of those passes; plus the arrival pass of the delayed delivery (`Npost / 4`, as in
-# `forward!`). A rule with serial passes (`_rule_threads`) adds nothing for them: they do not gain from the fork.
+# and, when the rule threads its weight passes, of those passes. With a transmission delay the spikes of this step stand for those that arrive: the
+# count decides only between serial and threaded kernels, which give the same results. A rule with serial passes (`_rule_threads`) adds nothing for them: they do not gain from the fork.
 function _plastic_step_ops(c::SpikingSynapse)
     ops = _spike_ops(presynaptic_spikes(c), c.colptr)
     _rule_threads(c.LTPParam) && (ops += _spike_ops(postsynaptic_spikes(c), c.rowptr))
-    c.param isa SpikingSynapseDelayParameter && (ops += length(c.fireI) >> 2)
     return ops
 end
 
@@ -583,14 +597,18 @@ release_spikes!(c::SpikingSynapse) = (_disarm!(c.pre_spikes); _disarm!(c.post_sp
 @doc raw"""
     forward!(c::SpikingSynapse, param::SpikingSynapseDelayParameter, dt, T)
 
-Delayed transmission: add each increment ``W_{ij}\rho_{ij}`` to the ring buffer of target ``i`` at its arrival step,
-then add the arrivals of the current step to `c.g` (see `SpikingSynapseDelayParameter`).
+Delayed transmission. One delay common to all synapses: add ``W_{ij}\rho_{ij}`` to `c.g[i]` for the spikes that arrive in this step. Different delays:
+add each increment to the ring buffer of target ``i`` at its arrival step, then add the arrivals of the current step to `c.g`. See
+`SpikingSynapseDelayParameter`.
 """
 function forward!(c::SpikingSynapse, param::SpikingSynapseDelayParameter, dt::AbstractFloat, T::Time)
     @unpack colptr, I, W, g = c
     Npost = length(c.fireI)
     _delay_steps!(param, dt, Npost)
-    _use_spike_ring(c) && return _forward_spike_ring!(c, param, Npost)   # constant delay, no plasticity (delay_kernels.jl)
+    if _use_spike_ring(c)                          # one common delay (delay_kernels.jl)
+        _store_emitted_spikes!(c, param, dt)       # done by `update_traces!` in a plastic step
+        return _forward_spike_ring!(c, param, Npost)
+    end
     _delay_buffer!(c, param, Npost)
     @unpack delaysteps, buffer = param
     nslots = size(buffer, 2)
@@ -598,15 +616,8 @@ function forward!(c::SpikingSynapse, param::SpikingSynapseDelayParameter, dt::Ab
     spikes = presynaptic_spikes(c)
     # the arrival pass over the Npost targets counts as Npost / 4 operations
     ptr = _delivery_chunk_ptr(c, Npost, spikes, Npost >> 2)
-    # Function barrier on the efficacy (vector or `nothing`) and on `ptr` (matrix or `nothing`), with one call for each form of the delays
-    # (one for all: delay_kernels.jl, or one per synapse). A single call with a third argument of two types would have eight signatures,
-    # more than the compiler splits: it would be dispatched at run time and `spikes`, a view, allocated at every step.
-    ρ = _efficacy_or_nothing(c)
-    if length(delaysteps) == 1
-        _forward_delay!(g, W, ρ, I, colptr, ptr, spikes, Npost, delaysteps[1], buffer, pos, nslots)
-    else
-        _forward_delay!(g, W, ρ, I, colptr, ptr, spikes, Npost, delaysteps, buffer, pos, nslots)
-    end
+    # function barrier on the efficacy (vector or `nothing`) and on `ptr` (matrix or `nothing`)
+    _forward_delay!(g, W, _efficacy_or_nothing(c), I, colptr, ptr, spikes, Npost, delaysteps, buffer, pos, nslots)
     param.pos[1] = pos + 1 == nslots ? 0 : pos + 1
 end
 

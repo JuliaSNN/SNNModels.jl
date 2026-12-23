@@ -319,17 +319,19 @@ end
 end
 plasticityvariables(::CountingRule, Npre, Npost) = CountingState(; Npre, Npost)
 SNNModels.needs_transpose(::CountingRule) = false
+SNNModels.sees_arrivals(::CountingRule) = true             # it reads `arriving_flags`: allowed on a delayed synapse
 
 function plasticity!(c::SNNModels.SpikingSynapse, param::CountingRule, vars::CountingState, dt::Float32, T::Time)
     (; post, pre, counter) = vars
+    arrives = SNNModels.arriving_flags(c)
     counter[1] += param.pooled ? sum(c.fireI) : 1
-    pre .+= c.fireJ
+    pre .+= arrives
     for i in 1:vars.Npost
         post[i, 1] += c.fireI[i]
         post[i, 2] = 0.9f0 * post[i, 2] + c.fireI[i]
     end
     for j in 1:(length(c.colptr)-1), s in c.colptr[j]:(c.colptr[j+1]-1)
-        c.W[s] += param.increment * post[c.I[s], 2] * c.fireJ[j]
+        c.W[s] += param.increment * post[c.I[s], 2] * arrives[j]
     end
     return nothing
 end
@@ -347,6 +349,7 @@ end
 SNNModels.partition_layout(::BoundedRule) = PartitionLayout(; roles = (; bound = SNNModels.PerSynapse()))
 SNNModels.convert_precision(rule::AbstractBoundedRule, ::Type{<:AbstractFloat}) = rule
 SNNModels.needs_transpose(::AbstractBoundedRule) = false
+SNNModels.sees_arrivals(::AbstractBoundedRule) = true
 
 @snn_kw struct BoundedState{VBT = Vector{Bool}} <: LTPVariables
     active::VBT = [true]
@@ -354,8 +357,7 @@ end
 plasticityvariables(::AbstractBoundedRule, Npre, Npost) = BoundedState()
 
 function plasticity!(c::SNNModels.SpikingSynapse, param::AbstractBoundedRule, vars::BoundedState, dt::Float32, T::Time)
-    for j in 1:(length(c.colptr)-1), s in c.colptr[j]:(c.colptr[j+1]-1)
-        c.fireJ[j] || continue
+    for j in SNNModels.arriving_spikes(c), s in c.colptr[j]:(c.colptr[j+1]-1)
         c.W[s] = min(c.W[s] + 0.05f0, param.bound[s])
         param.bound[s] *= 0.999f0
     end

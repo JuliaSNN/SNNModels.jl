@@ -200,11 +200,13 @@ function _pl_ei(; seed = 7, NE = 320, NI = 80, delay = nothing, kind = :if, FT =
     end
     I.v .= FT(-70) .+ FT(20) .* rand(FT, NI); I.I .= FT(250) .+ FT(150) .* rand(FT, NI)
     d = isnothing(delay) ? (;) : (delay_dist = delay,)
+    # WAITS FOR PHASE 3 (one delay per pair with a plasticity rule): the synapses with a rule have one common delay until then
+    d_rule = delay isa Uniform ? (delay_dist = Dirac(1.5f0),) : d
     tE = kind === :tripod ? (:glu, :d1) : (:ge,)
     tEi = kind === :tripod ? (:gaba, :s) : (:gi,)
-    EE = SpikingSynapse(E, E, tE...; conn = (p = 0.05, μ = 0.5), name = "EE", LTPParam = STDPGerstner(), d...)
+    EE = SpikingSynapse(E, E, tE...; conn = (p = 0.05, μ = 0.5), name = "EE", LTPParam = STDPGerstner(), d_rule...)
     EI = SpikingSynapse(E, I, :ge; conn = (p = 0.05, μ = 0.5), name = "EI", d...)
-    IE = SpikingSynapse(I, E, tEi...; conn = (p = 0.05, μ = 2.0), name = "IE", LTPParam = iSTDPRate(), d...)
+    IE = SpikingSynapse(I, E, tEi...; conn = (p = 0.05, μ = 2.0), name = "IE", LTPParam = iSTDPRate(), d_rule...)
     II = SpikingSynapse(I, I, :gi; conn = (p = 0.05, μ = 2.0), name = "II", d...)
     C = _PL.AbstractConnection[EE, EI, IE, II]
     ref && _pl_fresh_lists!(C)

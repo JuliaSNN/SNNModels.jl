@@ -1,9 +1,6 @@
-# Constant delays (the delay is stored once for all synapses, `_dconst(param) >= 0`).
-# - With plasticity (LTP or STP): `forward!` delivers through one ring-buffer column per step. It must be bit-identical to the general
-#   per-synapse path (the same delay stored per synapse, `_dconst == -1`): same `g`, buffer, ring position, weights, STP state and post
-#   membrane potential after every step.
-# - Without plasticity (NoLTP, NoSTP): the spike list is delayed instead (ring of the last d + 1 lists, scattered into `g` on arrival,
-#   no buffer). Same arrival step; the increments of one step are added to `g` one by one (rounding only) and `W` is read at arrival.
+# One delay common to all synapses (stored once, `_dconst(param) >= 0`): the spike lists wait in a ring, the list that arrives is scattered into `g` with the
+# weights and efficacies of the arrival step. Checked against the buffer of increments of a synapse with one delay per pair (`_dconst == -1`), here with equal
+# delays: same arrival step; the increments of one step are added to `g` one by one (rounding only). The plasticity rules with a common delay: test/arrival/.
 using Test, Random, SNNModels
 using SNNModels: SparseArrays
 @load_units
@@ -12,52 +9,21 @@ const _DUD = SNNModels.Distributions
 
 # one model with two identical branches driven by the same Poisson population: branch A keeps the constant-delay path, branch B is
 # forced onto the general path (`_du_general!`: the common delay stored once per synapse)
-function _du_branch(pre, FT, delay, ltp, stp, name)
+function _du_branch(pre, FT, delay, name)
     post = FT === Float64 ? IF(N = 40, VFT = Vector{Float64}, name = name) :
            IF(N = 40, param = IFParameter(τm = 20ms, R = 0.06, El = -60mV, Vt = -50mV, Vr = -60mV), name = name)
-    kw = (; delay_dist = delay, LTPParam = ltp, STPParam = stp)
+    kw = (; delay_dist = delay)
     sin = SpikingSynapse(pre, post, :ge; conn = (p = 0.3, μ = FT === Float64 ? 4.0 : 8.0), kw...)
     srec = SpikingSynapse(post, post, :ge; conn = (p = 0.2, μ = FT === Float64 ? 0.5 : 2.0), kw...)
     return post, sin, srec
 end
 
-_du_same(a, b) = isequal(a, b) && typeof(a) === typeof(b)
 # general path: the delay stored once is expanded to one (equal) value per synapse; `_delay_steps!` recomputes the steps
 function _du_general!(c)
     p = c.param
     length(p.delaytime) == 1 && length(c.W) > 1 && (p.delaytime = fill(p.delaytime[1], length(c.W)))
     return c
 end
-function _du_state(post, s)
-    return (s.g, s.param.buffer, s.param.pos, s.W, s.ρ, post.v, post.fire)
-end
-
-function _du_compare(FT, delay, dt, ltp, stp; steps = 2000, dt2 = nothing)
-    Random.seed!(17)
-    pre = _DU.Poisson(N = 60, param = PoissonParameter(60Hz))
-    Random.seed!(23); postA, inA, recA = _du_branch(pre, FT, delay, ltp, stp, "A")
-    Random.seed!(23); postB, inB, recB = _du_branch(pre, FT, delay, ltp, stp, "B")
-    _du_general!(inB); _du_general!(recB)
-    @test inA.W == inB.W && recA.W == recB.W
-    P = [pre, postA, postB]; C = [inA, recA, inB, recB]; T = Time{FT}()
-    nsp = 0; ok = true
-    for n in 1:steps
-        h = (dt2 !== nothing && n > steps ÷ 2) ? FT(dt2) : FT(dt)
-        _DU.train!(P, C, _DU.AbstractStimulus[], h, T)
-        for (a, b) in ((inA, inB), (recA, recB))
-            for (x, y) in zip(_du_state(postA, a), _du_state(postB, b))
-                _du_same(x, y) || (ok = false)
-            end
-        end
-        nsp += count(postA.fire)
-        ok || (@info "first difference" FT delay dt n; break)
-    end
-    @test ok
-    @test _DU._dconst(inA.param) >= 0 && _DU._dconst(recA.param) >= 0          # A: constant-delay path
-    @test _DU._dconst(inB.param) == -1 && _DU._dconst(recB.param) == -1        # B: general path, also after a change of dt
-    return nsp, inA, recA
-end
-
 @testset "constant delay: _dconst" begin
     pre, post = Identity(N = 3), Identity(N = 4)
     mk(d) = SpikingSynapse(pre, post, :g; conn = fill(1.0f0, 4, 3), delay_dist = d)
@@ -113,31 +79,13 @@ end
     end
 end
 
-@testset "constant delay bit-identical to the general path: $FT, $dname, dt $dt, $pname" for FT in (Float32, Float64),
-        (dname, delay) in (("0", _DUD.Dirac(0.0)), ("dt", nothing), ("0.8", _DUD.Dirac(0.8))),
-        dt in (0.1, 0.125),
-        (pname, ltp, stp) in (("STDP", _DU.STDPGerstner(A_pre = 5e-3, A_post = -5e-3), _DU.NoSTP()),
-                              ("STP", _DU.NoLTP(), _DU.MarkramSTPParameterEvent()))
-    d = delay === nothing ? _DUD.Dirac(dt) : delay
-    nsp, sA, _ = _du_compare(FT, d, dt, ltp, stp)
-    @test nsp > 0                                     # the post neurons fire: the recurrent delayed path is exercised
-    @test eltype(sA.param.buffer) == FT
-    pname == "STDP" && @test any(!=(sA.W[1]), sA.W)   # plasticity acted
-end
-
-@testset "constant delay bit-identical across a change of dt, $FT" for FT in (Float32, Float64)
-    nsp, sA, _ = _du_compare(FT, _DUD.Dirac(0.8), 0.1, _DU.STDPGerstner(A_pre = 5e-3, A_post = -5e-3), _DU.NoSTP(); dt2 = 0.125)
-    @test nsp > 0
-    @test _DU._dconst(sA.param) == 7
-end
-
-# ---- constant delay without plasticity: delayed spike list ----
+# ---- delayed spike list ----
 @testset "spike-list delay: selection" begin
     pre, post = Identity(N = 3), Identity(N = 4)
     mk(d; kw...) = SpikingSynapse(pre, post, :g; conn = fill(1.0f0, 4, 3), delay_dist = d, kw...)
     for (c, used) in ((mk(_DUD.Dirac(0.8)), true), (mk(_DUD.Dirac(0.0)), true), (mk(_DUD.Uniform(0.2, 3.0)), false),
-                      (mk(_DUD.Dirac(0.8); LTPParam = _DU.STDPGerstner()), false),
-                      (mk(_DUD.Dirac(0.8); STPParam = _DU.MarkramSTPParameterEvent()), false))
+                      (mk(_DUD.Dirac(0.8); LTPParam = _DU.STDPGerstner()), true),
+                      (mk(_DUD.Dirac(0.8); STPParam = _DU.MarkramSTPParameterEvent()), true))
         _DU.forward!(c, c.param, 0.1f0, Time())
         @test _DU._use_spike_ring(c) == used
         @test length(c.param.spike_ring) == (used ? _DU._dconst(c.param) + 1 : 0)
@@ -212,7 +160,7 @@ _du_alloc(c, T) = @allocated _DU.forward!(c, c.param, 0.1f0, T)
     @test (@inferred _DU.forward!(c, c.param, 0.125f0, T)) isa Int
 end
 
-# ---- switching between the spike-list path and the buffer path; dt changes and rewiring with spikes in flight ----
+# ---- change of the rule, of the delays and of dt, and rewiring, with spikes in flight ----
 # one spike of both presynaptic neurons at `fire_at`; returns the steps at which `g` was nonzero. `events[n]` is called before step n.
 function _du_arrivals(c, dts, fire_at; events = Dict{Int,Function}(), steps = length(dts), vals = nothing)
     pre = c.fireJ; T = Time(); arr = Int[]
@@ -226,24 +174,18 @@ function _du_arrivals(c, dts, fire_at; events = Dict{Int,Function}(), steps = le
     return arr, c
 end
 _du_mk(d; kw...) = SpikingSynapse(Identity(N = 2), Identity(N = 3), :g; conn = Float32[1 0; 0 2; 3 0], delay_dist = _DUD.Dirac(d), kw...)
-const _DU_STDP = _DU.STDPGerstner(A_pre = 0.0, A_post = 0.0)   # a rule that leaves W unchanged: only the path changes
+const _DU_STDP = _DU.STDPGerstner(A_pre = 0.0, A_post = 0.0)   # a rule that leaves W unchanged
 
-@testset "spike-list delay: switching the rule carries the spikes in flight over, each arrives once with its weight" begin
+@testset "a change of the rule keeps the spikes in flight, each arrives once with its weight" begin
     sw(rule) = c -> _DU.with_plasticity(c; LTP = rule)
     dts = fill(0.1f0, 20)                                     # Dirac(0.5): 5 steps
     Wsum = Float32[1, 2, 3]                                   # both presynaptic neurons fire: one W per target
-    # NoLTP -> STDP -> NoLTP, spike in the ring at the first switch (step 2), in the buffer at the second (step 4)
-    vals = Vector{Float32}[]
-    arr, c = _du_arrivals(_du_mk(0.5), dts, (2, 4); events = Dict(3 => sw(_DU_STDP), 5 => sw(_DU.NoLTP())), vals)
-    @test arr == [7, 9] && all(==(Wsum), vals)
-    @test _DU._use_spike_ring(c)
-    # the buffer path was drained d steps after the second switch and released
-    @test size(c.param.buffer, 1) == 0
-    # STDP -> NoLTP -> STDP, spike in the buffer at the first switch (step 2), in the ring at the second (step 4)
-    vals = Vector{Float32}[]
-    arr, c = _du_arrivals(_du_mk(0.5; LTPParam = _DU_STDP), dts, (2, 4); events = Dict(3 => sw(_DU.NoLTP()), 5 => sw(_DU_STDP)), vals)
-    @test arr == [7, 9] && all(==(Wsum), vals)
-    @test !_DU._use_spike_ring(c) && isempty(c.param.spike_ring) && size(c.param.buffer) == (3, 6)
+    for (rule, first, second) in ((_DU.NoLTP(), _DU_STDP, _DU.NoLTP()), (_DU_STDP, _DU.NoLTP(), _DU_STDP))
+        vals = Vector{Float32}[]
+        arr, c = _du_arrivals(_du_mk(0.5; LTPParam = rule), dts, (2, 4); events = Dict(3 => sw(first), 5 => sw(second)), vals)
+        @test arr == [7, 9] && all(==(Wsum), vals)
+        @test _DU._use_spike_ring(c) && size(c.param.buffer, 1) == 0
+    end
     # a switch on the very step of the emission, on the arrival step, and with a train of spikes
     for (fire_at, sws) in (((2,), (2, 7)), ((2, 3, 5, 6), (4, 7, 9)), ((1, 2, 3, 4, 5, 6, 7, 8), (1, 2, 3, 4, 5, 6, 7, 8, 9, 10)))
         # alternate the rule at every step of `sws`, starting with `first`
@@ -253,6 +195,20 @@ const _DU_STDP = _DU.STDPGerstner(A_pre = 0.0, A_post = 0.0)   # a rule that lea
         r2, _ = _du_arrivals(_du_mk(0.5; LTPParam = _DU_STDP), dts, fire_at; events = ev(_DU.NoLTP(), _DU_STDP))
         @test r1 == ref && r2 == ref
         @test ref == sort(unique(fire_at .+ 5))
+    end
+end
+
+@testset "a change between a common delay and one per synapse keeps the spikes in flight" begin
+    # the delays are written into the parameter; the delay in steps stays 5, so that the arrival step of the spikes in flight stays the same
+    set_delays!(delays) = c -> (c.param.delaytime = delays; c.param.dt[1] = NaN32; c)
+    common, per_synapse = set_delays!([0.5f0]), set_delays!(fill(0.5f0, 3))
+    dts = fill(0.1f0, 20)
+    for (start, first, second) in ((_du_mk(0.5), per_synapse, common), (_du_general!(_du_mk(0.5)), common, per_synapse))
+        vals = Vector{Float32}[]
+        arr, c = _du_arrivals(start, dts, (2, 4); events = Dict(3 => first, 5 => second), vals)
+        @test arr == [7, 9] && all(==(Float32[1, 2, 3]), vals)
+        # the store that is not in use is empty at the end
+        @test _DU._use_spike_ring(c) ? size(c.param.buffer, 1) == 0 : isempty(c.param.spike_ring)
     end
 end
 
@@ -285,8 +241,8 @@ end
 @testset "spike-list delay against the general path, recurrent network, $FT" for FT in (Float32, Float64)
     Random.seed!(17)
     pre = _DU.Poisson(N = 60, param = PoissonParameter(60Hz))
-    Random.seed!(23); postA, inA, recA = _du_branch(pre, FT, _DUD.Dirac(0.8), _DU.NoLTP(), _DU.NoSTP(), "A")
-    Random.seed!(23); postB, inB, recB = _du_branch(pre, FT, _DUD.Dirac(0.8), _DU.NoLTP(), _DU.NoSTP(), "B")
+    Random.seed!(23); postA, inA, recA = _du_branch(pre, FT, _DUD.Dirac(0.8), "A")
+    Random.seed!(23); postB, inB, recB = _du_branch(pre, FT, _DUD.Dirac(0.8), "B")
     for c in (inB, recB)
         _du_general!(c)
     end

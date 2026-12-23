@@ -173,7 +173,7 @@ One step of the inhibitory STDP of Vogels et al. (2011) with target rate `param.
 `c.W` in place. Called by `train!` (never by `sim!`). See `iSTDPRate` for the update equations.
 
 # Arguments
-- `c`: the synapse; uses `rowptr`, `colptr`, `index`, `I`, `J`, `W`, `fireI` (post spikes), `fireJ` (pre spikes).
+- `c`: the synapse; uses `rowptr`, `colptr`, `index`, `I`, `J`, `W`, the arriving presynaptic spikes and the postsynaptic spikes of the step.
 - `param::iSTDPRate`: `η`, `r`, `τy`, `Wmin`, `Wmax`.
 - `variables::iSTDPVariables`: traces `tpre`, `tpost`, updated in place.
 - `dt::AbstractFloat`: time step (ms); `T::Time`: simulation clock (unused).
@@ -197,11 +197,11 @@ function plasticity!(
     # a new dt or τy: bring the stored traces to their values before the factor changes
     _decay_stale(decay, dt, τy) && sync_traces!(plasticity)
     (f,) = _euler_factors!(decay, dt, τy)
-    spikes_pre, spikes_post = presynaptic_spikes(c), postsynaptic_spikes(c)
+    spikes_pre, spikes_post = arriving_spikes(c), postsynaptic_spikes(c)
     α = 2 * r * τy
     # 1. presynaptic spikes read the postsynaptic trace of the previous step (value = stored * scale)
     spost = _read_scale(scale, 2, tpost)
-    _pre_pass!(c, (w, i, j) -> η * (tpost[i] * spost - α), spikes_pre, Wmin, Wmax)
+    _pre_pass!(c, (w, i, j, s) -> η * (tpost[i] * spost - α), spikes_pre, Wmin, Wmax)
     # 2. Euler decay (one scalar per trace type), then +1 for this step's spikes
     _advance_scale!(scale, 1, tpre, f)
     _advance_scale!(scale, 2, tpost, f)
@@ -213,7 +213,8 @@ function plasticity!(
     end
     # 3. postsynaptic spikes read the presynaptic trace of this step (decayed, with this step's spikes added)
     spre = _read_scale(scale, 1, tpre)
-    _post_pass!(c, (w, i, j) -> η * (tpre[j] * spre), spikes_post, Wmin, Wmax)
+    xpre = trace_reader(tpre, spre)
+    _post_pass!(c, (w, i, j, s) -> η * xpre(j, s), spikes_post, Wmin, Wmax)
     return nothing
 end
 
@@ -225,7 +226,7 @@ modifies `c.W` in place. Called by `train!` (never by `sim!`). See `iSTDPPotenti
 equations.
 
 # Algorithm
-- Presynaptic pass, for every `j`: Euler decay `tpre[j] += -dt * tpre[j] / τy`; if `j` fired,
+- Presynaptic pass, for every `j`: Euler decay `tpre[j] += -dt * tpre[j] / τy`; if a spike of `j` arrives,
   `tpre[j] += 1` and every outgoing synapse gets `η (tpost[i] - v0)` (depression if the
   filtered potential is below `v0`), clamped to `[Wmin, Wmax]`.
 - At the first call, `tpost .= v_post`.
@@ -240,7 +241,8 @@ function plasticity!(
     dt::AbstractFloat,
     T::Time,
 )
-    @unpack rowptr, colptr, index, I, J, W, v_post, fireI, fireJ, g = c
+    @unpack rowptr, colptr, index, I, J, W, v_post, fireI, g = c
+    arrives = arriving_flags(c)      # presynaptic spikes that reach the synapses in this step
     @unpack η, v0, τy, Wmax, Wmin = param
     @unpack tpre, tpost, initialized = plasticity
     if !initialized[1]
@@ -248,10 +250,10 @@ function plasticity!(
         initialized[1] = true
     end
 
-    # if pre-synaptic inhibitory neuron fires
-    @fastmath @inbounds for j in eachindex(fireJ) # presynaptic indices j
+    # if the spike of a pre-synaptic inhibitory neuron arrives
+    @fastmath @inbounds for j in eachindex(arrives) # presynaptic indices j
         tpre[j] += dt * (-tpre[j]) / τy
-        if fireJ[j] # presynaptic neuron
+        if arrives[j] # presynaptic neuron
             tpre[j] += 1
             @simd for s = colptr[j]:(colptr[j+1]-1)
                 W[s] = clamp(W[s] + η * (tpost[I[s]] - v0), Wmin, Wmax)

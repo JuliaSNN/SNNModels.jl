@@ -113,7 +113,7 @@ const _PRECISION_RULES = (
     end
 
     @testset "STP event, delays, Poisson layer, $FT" for FT in (Float32, Float64)
-        n = _precision_net(FT; stp = MarkramSTPParameter(FT = FT), delay = Uniform(0.5, 3.0))
+        n = _precision_net(FT; stp = MarkramSTPParameter(FT = FT), delay = Dirac(1.5))   # WAITS FOR PHASE 3 (one delay per pair with a rule): Uniform(0.5, 3.0)
         (; pre, post, syn) = n
         @test eltype(syn.ρ) == FT && eltype(syn.STPVars.u) == FT && eltype(syn.STPVars.x) == FT && eltype(syn.STPVars._ρ) == FT
         @test eltype(syn.STPVars.last_spike) == Float64      # a time: Float64 as the clock

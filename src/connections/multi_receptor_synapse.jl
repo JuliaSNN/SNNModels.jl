@@ -419,6 +419,7 @@ _check_rewirable(c::SpikingSynapse) = c.param isa SpikingSynapseReceptorParamete
 
 _check_plasticity_allowed(c) = nothing
 function _check_plasticity_allowed(c::SpikingSynapse, LTP, STP)
+    _check_rules_with_delays(c.param, isnothing(LTP) ? c.LTPParam : LTP, isnothing(STP) ? c.STPParam : STP)
     c.param isa SpikingSynapseReceptorParameter || return nothing
     ltp = !(isnothing(LTP) || LTP isa NoLTP)
     stp = !(isnothing(STP) || STP isa NoSTP)

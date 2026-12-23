@@ -11,6 +11,11 @@ variable (state) object:
 The state is created by `plasticityvariables(param, Npre, Npost)`. A rule is executed only
 if `any(vars.active)`. Both rules are called only from `train!` (never from `sim!`):
 per step and per connection, `update_traces!` before `forward!`, `plasticity!` after it.
+
+The transmission delay is axonal. A rule sees a presynaptic spike when it ARRIVES at the synapse (`arriving_spikes`,
+src/connections/arrival/), and the postsynaptic spike at once: with a delay of d steps it does what the undelayed rule
+does with the presynaptic spike train shifted by d steps. In the docstrings of the rules "presynaptic spike" is the
+arrival; without delay this is the step of the spike.
 =#
 
 abstract type LTPVariables <: PlasticityVariables end
@@ -139,6 +144,7 @@ function plasticity!(
     T::Time,
 ) where {PT<:AbstractSparseSynapse, ST<:AbstractSpikingSynapseParameter}
     _has_rules(c) || return nothing
+    _check_delays(c)
     _ensure_rule_arrays!(c)   # serial, before the rule kernels fork
     any(c.STPVars.active) && plasticity!(c, c.STPParam, c.STPVars, dt, T)
     any(c.LTPVars.active) && plasticity!(c, c.LTPParam, c.LTPVars, dt, T)
@@ -152,8 +158,8 @@ Pre-propagation part of the plasticity rules of `c`, called by `train!` at every
 *before* `forward!` (never by `sim!`): `update_traces!(c, c.STPParam, c.STPVars, dt, T)` if
 the STP rule is active, then the same for the LTP rule. The fallback method for a generic
 rule does nothing; `MarkramSTPParameter` (event-driven) and `MarkramSTPParameterHet` use it to
-compute the efficacy `ρ` of the synapses of the neurons that spike in this step, so that the
-spike is transmitted with the updated efficacy.
+compute the efficacy `ρ` of the synapses that a presynaptic spike reaches in this step, so that the
+spike is delivered with the updated efficacy.
 """
 function update_traces!(
     c::PT,
@@ -162,7 +168,9 @@ function update_traces!(
     T::Time,
 ) where {PT<:AbstractSparseSynapse, ST<:AbstractSpikingSynapseParameter}
     _has_rules(c) || return nothing
+    _check_delays(c)
     _ensure_rule_arrays!(c)
+    _store_emitted_spikes!(c, dt)   # the rules read the spikes that arrive in this step
     any(c.STPVars.active) && update_traces!(c, c.STPParam, c.STPVars, dt, T)
     any(c.LTPVars.active) && update_traces!(c, c.LTPParam, c.LTPVars, dt, T)
     return nothing

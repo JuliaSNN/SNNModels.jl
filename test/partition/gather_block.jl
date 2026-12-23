@@ -1,7 +1,7 @@
 #=
 `gather!` of a run with an exchange period: the spikes of the last period, which only the partitions hold, are put into the delay state of the synapses.
 
-Inputs    networks with one delay for all synapses (ring of spike lists), with one per synapse and with a stored efficacy (buffer of increments), run
+Inputs    networks with one delay for all synapses (ring of spike lists), with one per synapse (buffer of increments) and with a stored efficacy, run
           with `exchange = :block`, gathered, and continued serially or in other partitions.
 Outputs   tests: the continuation equals one serial run bit for bit; what is refused.
 =#
@@ -21,7 +21,7 @@ const BLOCK_NETWORKS = (
     "common delay, shorter period" => (() -> ei_network(; delay = 8), 4),
     "one delay per synapse" => (() -> ei_network(; delay = :het), 4),
     "one delay per synapse, increments of very different sizes" => (() -> wide_weights!(ei_network(; delay = :het, μ_layer = 20.0)), 4),
-    "short-term rule (buffer path, common delay)" => (() -> ei_network(; delay = 8, stp = MarkramSTPParameterEvent()), 4),
+    "short-term rule, common delay" => (() -> ei_network(; delay = 8, stp = MarkramSTPParameterEvent()), 4),
     "stored efficacy, common delay" => (() -> (net = ei_network(; delay = 8); PSM.materialize_efficacy!(net.C[1]) .= rand(Float32, length(net.C[1].W)); net), 4),
 )
 

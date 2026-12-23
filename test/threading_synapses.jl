@@ -91,15 +91,17 @@ end
     end
 end
 
+# WAITS FOR PHASE 3 (one delay per pair with a plasticity rule): until then the synapses with a rule get one common delay. `true` afterwards.
+const PAIR_DELAYS = :const
 function _syn_rules(name)
     name == "fixed"      && return (SM.NoLTP(), SM.NoSTP(), false)
     name == "delay"      && return (SM.NoLTP(), SM.NoSTP(), true)
     name == "pair"       && return (SM.STDPGerstner(A_pre = 5e-3, A_post = -5e-3), SM.NoSTP(), false)
-    name == "pair_delay" && return (SM.STDPGerstner(A_pre = 5e-3, A_post = -5e-3), SM.NoSTP(), true)
-    name == "delay_const" && return (SM.NoLTP(), SM.NoSTP(), :const)          # constant delays: one ring column per step
+    name == "pair_delay" && return (SM.STDPGerstner(A_pre = 5e-3, A_post = -5e-3), SM.NoSTP(), PAIR_DELAYS)
+    name == "delay_const" && return (SM.NoLTP(), SM.NoSTP(), :const)          # one common delay
     name == "delay_zero"  && return (SM.NoLTP(), SM.NoSTP(), :zero)
     name == "pair_delay_const" && return (SM.STDPGerstner(A_pre = 5e-3, A_post = -5e-3), SM.NoSTP(), :const)
-    name == "stp_delay_const" && return (SM.NoLTP(), SM.MarkramSTPParameterEvent(), :const)   # column path with STP
+    name == "stp_delay_const" && return (SM.NoLTP(), SM.MarkramSTPParameterEvent(), :const)
     name == "triplet"    && return (SM.STDPTriplet(), SM.NoSTP(), false)
     name == "wdep"       && return (SM.STDPWeightDependent(η = 1e-2), SM.NoSTP(), false)
     name == "mexhat"     && return (SM.STDPMexicanHat(), SM.NoSTP(), false)
@@ -108,7 +110,7 @@ function _syn_rules(name)
     name == "istdp"      && return (SM.iSTDPRate(), SM.NoSTP(), false)
     name == "vstdp"      && return (SM.vSTDPParameter(), SM.NoSTP(), false)
     name == "stp"        && return (SM.NoLTP(), SM.MarkramSTPParameterEvent(), false)
-    name == "stp_pair_delay" && return (SM.STDPGerstner(A_pre = 5e-3, A_post = -5e-3), SM.MarkramSTPParameterEvent(), true)
+    name == "stp_pair_delay" && return (SM.STDPGerstner(A_pre = 5e-3, A_post = -5e-3), SM.MarkramSTPParameterEvent(), PAIR_DELAYS)
     error(name)
 end
 _delay_kw(delay) = delay === :const ? (; delay_dist = SM.Dirac(0.8ms)) : delay === :zero ? (; delay_dist = SM.Dirac(0.0)) :
@@ -209,6 +211,7 @@ end
     old, oldops = SM.neurons_per_thread(), SM.SYN_MIN_OPS[]
     try
         for density in (0.0, 0.01, 0.5, 1.0), delay in (false, true, :const, :zero), ltp in (SM.NoLTP(), SM.STDPGerstner(A_pre = 5e-3, A_post = -5e-3), SM.STDPTriplet())
+            delay === true && !(ltp isa SM.NoLTP) && (delay = PAIR_DELAYS)
             ref = _direct_run(density, delay, ltp, 0, 8000)
             for s in (128, 512), mo in (0, 8000)
                 @test _direct_run(density, delay, ltp, s, mo) == ref

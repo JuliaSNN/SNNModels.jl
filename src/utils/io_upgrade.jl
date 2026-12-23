@@ -63,6 +63,8 @@ function _upgrade_target(path::String, params::Vector)
         return ChunkPtr       # the cache of the threaded kernels and the gate of the step: written by every version, always read empty
     elseif path == "SNNModels.Time" && length(params) == 1
         return Time{params[1]}
+    elseif path == "SNNModels.SpikingSynapseDelayParameter" && length(params) == 4
+        return SpikingSynapseDelayParameter{params...}   # same type parameters; files of 2.6.3 and earlier lack `stored` and `flags`
     elseif path in keys(_EXTENDED_VARIABLES)
         return _EXTENDED_VARIABLES[path]{params...}
     elseif path == "SNNModels.GLIFParameter" && length(params) == 2 && params[2] isa Type
@@ -117,6 +119,9 @@ JLD2.rconvert(::Type{T}, nt::NamedTuple) where {T<:Union{SpikingSynapse,PoissonS
 # components that keep the time of their last step: not in files of 2.6.2 and earlier, `SNNload` sets it to the time of the clock in the file
 JLD2.rconvert(::Type{T}, nt::NamedTuple) where {T<:Union{SpikeTimeStimulus,MarkramSTPVariables,STDPVariables,STDPTripletVariables}} =
     haskey(nt, :last_call) ? T(values(nt)...) : T(values(nt)..., [-Inf])
+# delays: fields added after 2.6.3 (state within a step and scratch) take their defaults
+JLD2.rconvert(::Type{T}, nt::NamedTuple) where {T<:SpikingSynapseDelayParameter} =
+    haskey(nt, :stored) ? T(values(nt)...) : T(values(nt)..., false, Bool[])
 function JLD2.rconvert(::Type{T}, nt::NamedTuple) where {T<:GLIF}
     haskey(nt, :param) && !haskey(nt, :coefs) || throw(MethodError(JLD2.rconvert, (T, nt)))
     return GLIF(; VFT = typeof(nt.v), MFT = typeof(nt.asc), IT = typeof(nt.N), nt...,

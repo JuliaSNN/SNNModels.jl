@@ -236,7 +236,7 @@ _relax_event(y, last_spike, target, τ, t::Real) =
 # time from the last spike to `t` (0 if it is later): difference of Float64 times, then rounded to the precision `FT` of the state
 @inline _time_since(::Type{FT}, t::Real, last_spike::Float64) where {FT<:AbstractFloat} = FT(max(t - last_spike, 0.0))
 
-# `ρ[s] = _ρ[j]` for every outgoing synapse of each spiking `j`, partitioned by postsynaptic range like `forward!`
+# `ρ[s] = _ρ[j]` for every outgoing synapse of each `j` whose spike arrives, partitioned by postsynaptic range like `forward!`
 # (the per-neuron state is updated serially by the callers).
 function _set_efficacy!(c, spikes, _ρ)
     @unpack colptr, I, ρ = c
@@ -277,7 +277,7 @@ function update_traces!(
     # @inbounds @simd 
     FT = eltype(u)
     tnow = get_time(T)
-    for j in presynaptic_spikes(c) # Iterate over the presynaptic neurons that fired
+    for j in arriving_spikes(c) # presynaptic neurons whose spike arrives now
         ΔT = _time_since(FT, tnow, variables.last_spike[j])
         variables.last_spike[j] = tnow
         # relax u and x over the interval since the previous spike (exact solution)
@@ -288,7 +288,7 @@ function update_traces!(
         _ρ[j] = u[j] * x[j]
         x[j] -= u[j] * x[j]
     end
-    _set_efficacy!(c, presynaptic_spikes(c), _ρ)
+    _set_efficacy!(c, arriving_spikes(c), _ρ)
 end
 
 function update_traces!(
@@ -305,7 +305,7 @@ function update_traces!(
     # @inbounds @simd 
     FT = eltype(u)
     tnow = get_time(T)
-    for j in presynaptic_spikes(c) # Iterate over the presynaptic neurons that fired
+    for j in arriving_spikes(c) # presynaptic neurons whose spike arrives now
         ΔT = _time_since(FT, tnow, variables.last_spike[j])
         variables.last_spike[j] = tnow
         # relax u and x over the interval since the previous spike (exact solution)
@@ -316,7 +316,7 @@ function update_traces!(
         _ρ[j] = u[j] * x[j]
         x[j] -= u[j] * x[j]
     end
-    _set_efficacy!(c, presynaptic_spikes(c), _ρ)
+    _set_efficacy!(c, arriving_spikes(c), _ρ)
 end
 
 
@@ -359,12 +359,12 @@ function update_traces!(
     @unpack colptr, ρ = c
     @unpack u, x, _ρ = variables
     @unpack U = param
-    @inbounds for j in presynaptic_spikes(c)
+    @inbounds for j in arriving_spikes(c)
         u[j] += U * (1 - u[j])
         _ρ[j] = u[j] * x[j]
         x[j] -= u[j] * x[j]
     end
-    _set_efficacy!(c, presynaptic_spikes(c), _ρ)
+    _set_efficacy!(c, arriving_spikes(c), _ρ)
 end
 
 

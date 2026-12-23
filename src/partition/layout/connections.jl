@@ -15,9 +15,10 @@ partition_layout(::SpikingSynapse) = PartitionLayout(; roles = _roles(
 
 partition_layout(::SpikingSynapseParameter) = PartitionLayout()
 
-# The ring of the spikes in flight turns in the same way in all partitions; the additions in flight belong to the neurons.
+# The ring of the spikes in flight turns in the same way in all partitions; the additions in flight belong to the neurons. `flags` is overwritten in
+# every step.
 partition_layout(::SpikingSynapseDelayParameter) = PartitionLayout(; roles = _roles(
-    PerSynapseOrCommon() => (:delaytime, :delaysteps), PerNeuron() => (:buffer,), Shared() => (:dt, :pos, :spike_ring, :drain)))
+    PerSynapseOrCommon() => (:delaytime, :delaysteps), PerNeuron() => (:buffer,), Shared() => (:dt, :pos, :spike_ring, :drain, :stored), Scratch() => (:flags,)))
 
 # Multi-receptor synapse. The sums `acc` are zero between two steps; one common delay keeps lists of presynaptic neurons, several ones lists of synapses.
 partition_layout(::SpikingSynapseReceptorParameter) = PartitionLayout(; roles = _roles(

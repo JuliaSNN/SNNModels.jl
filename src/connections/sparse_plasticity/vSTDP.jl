@@ -343,7 +343,7 @@ function update_traces!(
     T::Time,
 ) where {PT<:AbstractSparseSynapse}
     _ev_check!(c, vars, param, dt)
-    _ev_spikes!(c, vars, param, presynaptic_spikes(c))
+    _ev_spikes!(c, vars, param, arriving_spikes(c))
     return nothing
 end
 
@@ -371,7 +371,7 @@ function plasticity!(
         initialized[1] = true
     end
     _ev_check!(c, vars, param, dt)
-    spikes = presynaptic_spikes(c)
+    spikes = arriving_spikes(c)
     matstep[1] == tick[1] || _ev_spikes!(c, vars, param, spikes)
     q, qi = cache[6], cache[9]
     pq = pw[1] * q
@@ -546,7 +546,8 @@ function plasticity!(
     dt::AbstractFloat,
     T::Time,
 ) where {PT<:AbstractSparseSynapse}
-    @unpack rowptr, colptr, I, J, index, W, v_post, fireJ, g, index = c
+    @unpack rowptr, colptr, I, J, index, W, v_post, g, index = c
+    arrives = arriving_flags(c)      # presynaptic spikes that reach the synapses in this step
     @unpack u, v, x, initialized = plasticity
     @unpack A_LTD, A_LTP, θ_LTD, θ_LTP, τu, τv, τx, Wmax, Wmin = param
     z = zero(eltype(W))
@@ -559,8 +560,8 @@ function plasticity!(
 
     # update pre-synaptic spike trace
     @fastmath @inbounds begin
-        for j in eachindex(fireJ) # Iterate over all columns, j: presynaptic neuron
-            x[j] += -dt * x[j] / τx + fireJ[j] / τx
+        for j in eachindex(arrives) # Iterate over all columns, j: presynaptic neuron
+            x[j] += -dt * x[j] / τx + arrives[j] / τx
         end
 
         D = _uv_delay_steps(param, dt)
@@ -573,8 +574,8 @@ function plasticity!(
             _uv_filter!(u, v, view(vbuf, (off+1):(off+length(u))), dt, τu, τv)
             copyto!(vbuf, off + 1, v_post, 1, length(u))
         end
-        for j in eachindex(fireJ) # Iterate over presynaptic neurons
-            if fireJ[j]
+        for j in eachindex(arrives) # Iterate over presynaptic neurons
+            if arrives[j]
                 @turbo for s = colptr[j]:(colptr[j+1]-1)
                     W[s] += - A_LTD * clamp(u[I[s]] - θ_LTD, z, Inf)
                     W[s] < Wmin && (W[s] = Wmin)

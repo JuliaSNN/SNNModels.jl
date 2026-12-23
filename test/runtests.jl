@@ -164,6 +164,17 @@ end
     _ts("rate_precision_regression", "syn/rate_precision_regression.jl")
 end
 
+# ── Transmission delays and plasticity ────────────────────────────────────────
+# the rules see a presynaptic spike when it arrives at the synapse
+@testset "Arrival" verbose = true begin
+    _ts("hand_computed",      "arrival/hand_computed.jl")
+    _ts("common_delay",       "arrival/common_delay.jl")
+    _ts("short_term",         "arrival/short_term.jl")
+    _ts("arrival_refusals",   "arrival/refusals.jl")
+    _ts("arrival_allocations", "arrival/allocations.jl")
+    _ts("no_delay_unchanged", "arrival/no_delay_unchanged.jl")
+end
+
 # ── Analysis ──────────────────────────────────────────────────────────────────
 @testset "Analysis" verbose = true begin
     _ts("sttc",        "analysis/sttc.jl")

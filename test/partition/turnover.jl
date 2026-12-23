@@ -77,7 +77,8 @@ end
         E = IF(; N = 256, name = "E")
         W = PSM.sparse(collect(101:112), collect(1:12), fill(1.0f0, 12), 256, 256)
         EE = SpikingSynapse(E, E, :ge; conn = W, delay_dist = PSM.Distributions.Dirac(1.0f0), LTPParam = ltp, name = "EE")
-        EE.param.delaytime = Float32[0.2k for k in 1:12]
+        # WAITS FOR PHASE 3 (one delay per pair with a plasticity rule): the synapses with a rule keep the common delay
+        (ltp isa NoLTP || PAIR_DELAYS_WITH_RULES) && (EE.param.delaytime = Float32[0.2k for k in 1:12])
         monitor!(E, :fire; RATE_SIZE...)
         input = PoissonStimulus(E, :ge; param = PoissonFixed(rate = 10kHz, μ = 3.0f0))
         return network([E], [EE, turnover(EE; τ = 3.0f0, threshold = 0.5f0)], [input])
