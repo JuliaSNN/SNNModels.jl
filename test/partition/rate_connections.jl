@@ -74,6 +74,48 @@ end
     @test partitioned_bytes(build(), false; owners = random_owners) == 0
 end
 
+# A rate population that no connection reads, and that is only the postsynaptic side of a learning `RateSynapse`: its rates are used by the weight update
+# alone, which `sim!` does not run, so they are exchanged in `train!` only.
+@testset "a rate population read only by the learning rule" begin
+    function one_way()
+        Random.seed!(1)
+        X, Y = Rate(; N = 96, name = "X"), Rate(; N = 96, name = "Y")
+        X.I .= 1
+        Y.I .= 1
+        foreach(p -> monitor!(p, [:x, :r]; SAMPLE_SIZE...), (X, Y))
+        return network([X, Y], [RateSynapse(X, Y; μ = 1.0, p = 0.2, name = "XY")])
+    end
+    for owners in (nothing, random_owners), nparts in (2, 3)
+        A = run_serial!(one_way(); chunks = [100.0f0], plastic = true)
+        B = one_way()
+        pm = run_partitions!(B, nparts; chunks = [100.0f0], plastic = true, assignment = assign(B, nparts, owners))
+        @test isempty(differences(A, B, pm))
+
+        # the weights learn from the rates of Y, which only the rule reads; Y moves with them
+        @test A.C[1].W != one_way().C[1].W
+        @test PSM.merged_weights(pm, 1) == A.C[1].W
+    end
+end
+
+# A turnover event in a step in which the weights of `RateSynapse` are updated: the update of the columns is run after the connections of the step, also at
+# the steps of the events (every 10 steps here).
+@testset "turnover and the weight update of rates in the same step" begin
+    function with_turnover()
+        net = mixed_network()
+        EE = net.C[findfirst(c -> c.name == "EE", net.C)]
+        push!(net.C, MetaPlasticity(ActivityDependentTurnover(τ = 1.0f0, fraction = 0.02f0, τpre = 20.0f0, τpost = 30.0f0, μ = 1.0f0), EE))
+        return net
+    end
+    for owners in (nothing, random_owners)
+        A = test_exact(with_turnover; plastic = true, owners, counts = (2, 3))
+        # the events moved synapses, and the rates learned
+        EE = A.C[findfirst(c -> c.name == "EE", A.C)]
+        @test EE.I != with_turnover().C[findfirst(c -> c.name == "EE", A.C)].I
+        XX = A.C[findfirst(c -> c.name == "XX", A.C)]
+        @test XX.W != with_turnover().C[findfirst(c -> c.name == "XX", A.C)].W
+    end
+end
+
 @testset "columns updated by the partitions" begin
     for (colptr, nparts) in ((Int32[1, 3, 3, 10, 11], 2), (Int32[1, 1, 1], 3), (Int32[1, 100, 101], 4), (Int32.(1:7:701), 8))
         columns = PSM._balanced_columns(colptr, nparts)
