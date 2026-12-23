@@ -43,6 +43,7 @@ include("checks/identifiers.jl")    # two components with one identifier
 include("checks/slices.jl")         # a slice that is not a part of the original
 include("slicing.jl")               # slices of the populations
 include("slicing_connections.jl")   # slices of the synapses and of the post-side metaplasticity
+include("slicing_rates.jl")         # slices of the connections of rate units
 include("streams.jl")               # private streams of the partitions
 include("slicing_stimuli.jl")       # slices of the stimuli
 include("private_stimuli.jl")       # stimuli with private noise per neuron

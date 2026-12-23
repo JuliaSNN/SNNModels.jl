@@ -148,8 +148,8 @@ Draws are of two kinds. Private noise belongs to one neuron: `PoissonStimulus`, 
 
 # Populations
 All exported populations are supported except `HetRec`, whose somas read the dendrites of other neurons. The rate units (`Rate`, `SigmoidRate`,
-`WilsonCowan`) are split as any other, but the connections that read their rates (`RateSynapse`, `RateSpikeSynapse`, the FORCE connections) and
-`SpikeRateSynapse` are not supported (`ArgumentError`).
+`WilsonCowan`) are split as any other, and receive spikes through a `SpikeRateSynapse`; the connections that read their rates (`RateSynapse`,
+`RateSpikeSynapse`, the FORCE connections) are not supported (`ArgumentError`).
 
 # Records
 The monitors of the populations at the call of `partition` record in the original populations what the serial run records, also for a subset of the neurons
@@ -285,7 +285,7 @@ function _build_connections(network, p::Int, P, proxies)
     (; conns, conn_layouts, slices, index, sources, delays) = network
     proxy_of = Dict(i => proxy for (i, proxy) in zip(sources, proxies))
 
-    sliced = Dict{String,SpikingSynapse}()
+    sliced = Dict{String,AbstractConnection}()
     for (c, layout) in zip(conns, conn_layouts)
         _is_transmitting(c) || continue
         pre, post = index[c.targets[:pre]], index[c.targets[:post]]
@@ -294,7 +294,7 @@ function _build_connections(network, p::Int, P, proxies)
     return AbstractConnection[_build_connection(c, layout, sliced, network, p, P) for (c, layout) in zip(conns, conn_layouts)]
 end
 
-_build_connection(c::SpikingSynapse, layout, sliced, network, p, P) = sliced[c.id]
+_build_connection(c::SpikeReader, layout, sliced, network, p, P) = sliced[c.id]
 _build_connection(::EmptySynapse, layout, sliced, network, p, P) = EmptySynapse()
 function _build_connection(c, layout, sliced, network, p, P)
     ids = c.targets[:synapses]

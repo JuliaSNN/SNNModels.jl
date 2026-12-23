@@ -13,8 +13,12 @@ ascending postsynaptic index within a column).
 """
 function merged_weights(pm::PartitionedModel, k::Integer)
     synapses, neurons = _slices_of_synapse(pm, k)
-    return _merge_columns(synapses, [plasticity_value(c, :W) for c in synapses], _column_order(synapses, neurons))
+    return _merge_columns(synapses, map(_current_weights, synapses), _column_order(synapses, neurons))
 end
+
+# With the updates that a rule has deferred.
+_current_weights(c::SpikingSynapse) = plasticity_value(c, :W)
+_current_weights(c) = c.W
 
 # Slices of the `k`-th connection, a synapse, and the neurons of every partition in its postsynaptic population.
 _slices_of_synapse(pm::PartitionedModel, k::Integer) = [part.C[k] for part in pm.parts], pm.slices[_target_position(pm, pm.conns[k])]
@@ -26,6 +30,12 @@ function _gather_connection!(c::SpikingSynapse, pm::PartitionedModel, k::Integer
     pieces = Pieces(length(c.fireI), neurons, synapses)
     any(t -> t.synapse == k, pm.turnovers) && _gather_structure!(c, pieces)
     _gather_fields!(c, synapses, pm.conn_layouts[k], pieces)
+    return nothing
+end
+
+function _gather_connection!(c::SpikeRateSynapse, pm::PartitionedModel, k::Integer)
+    synapses, neurons = _slices_of_synapse(pm, k)
+    _gather_fields!(c, synapses, pm.conn_layouts[k], Pieces(length(c.g), neurons, synapses))
     return nothing
 end
 

@@ -44,6 +44,13 @@ function _check_connection_wiring(c::SpikingSynapse, q, pops, index, post, conns
     return nothing
 end
 
+function _check_connection_wiring(c::SpikeRateSynapse, q, pops, index, post, conns)
+    what, pre = "connection $(c.name)", pops[index[c.targets[:pre]]]
+    _check_target(what, :g, c.g, q.g, pops, post)
+    c.fireJ === pre.fire || _refuse_target(what, :fireJ, "`fire` of the $(_describe(pre))")
+    return nothing
+end
+
 # Whether a rule of `c` reads the postsynaptic potential; a rule of a user may.
 _reads_potential(c::SpikingSynapse) = _reads_potential(c.LTPParam) || _reads_potential(c.STPParam)
 _reads_potential(rule) = true

@@ -61,10 +61,13 @@ _held_by(p::AbstractPopulation, layout::PartitionLayout, conns) = _hold!(HeldObj
 # The weights change with a long-term rule, or with a rule that acts on the synapse.
 function _held_by(c::AbstractConnection, layout::PartitionLayout, conns)
     held = _hold!(HeldObject[], layout, c, "")
-    c isa SpikingSynapse || return held
-    c.LTPParam isa NoLTP && !any(x -> !_is_transmitting(x) && c.id in get(x.targets, :synapses, ()), conns) || return held
+    _is_transmitting(c) && !_learns(c) && !any(x -> !_is_transmitting(x) && c.id in get(x.targets, :synapses, ()), conns) || return held
     return [x.field == "W" ? HeldObject(x.object, x.field, false) : x for x in held]
 end
+
+# Whether `c` has a rule that changes its weights.
+_learns(c::SpikingSynapse) = !(c.LTPParam isa NoLTP)
+_learns(c::SpikeRateSynapse) = false
 
 # State of a stimulus, without the vector that it writes, which belongs to a population.
 const _STIMULUS_STATE = (:fire, :spikes, :spiking, :next_spike, :next_index, :last_call, :randcache)

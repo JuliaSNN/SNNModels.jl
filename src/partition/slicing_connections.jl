@@ -9,7 +9,9 @@ Outputs   `_check_connection`, `min_delay_steps`, `_delay_for_slices`, `_slice_s
 
 # ---- supported connections ------------------------------------------------------------------------------------------------------
 
-_is_transmitting(c) = c isa SpikingSynapse
+# Connections that carry the activity of a population to another one, by what they read from it: its spikes, or a value per neuron.
+const SpikeReader = Union{SpikingSynapse,SpikeRateSynapse}
+_is_transmitting(c) = c isa SpikeReader
 
 # Throw an `ArgumentError` naming the connection if the partition runner cannot run it.
 function _check_connection(c::SpikingSynapse)
@@ -18,7 +20,7 @@ function _check_connection(c::SpikingSynapse)
         "partition runner"))
     return _check_unmonitored(c)
 end
-_check_connection(c::Union{SynapseNormalization,AggregateScaling}) = _check_unmonitored(c)
+_check_connection(c::Union{SynapseNormalization,AggregateScaling,SpikeRateSynapse}) = _check_unmonitored(c)
 _check_connection(::EmptySynapse) = nothing
 function _check_connection(c::Turnover)
     c.param isa RandomTurnover || throw(ArgumentError(
@@ -31,13 +33,10 @@ end
 _check_connection(c::Union{RateSynapse,RateSpikeSynapse,FLSynapse,FLSparseSynapse,PINningSynapse,PINningSparseSynapse}) = throw(ArgumentError(
     "partition: connection $(c.name) of type $(nameof(typeof(c))) reads the rates of all its presynaptic neurons in every step (an exchange of " *
     "continuous values): not supported by the partition runner, which exchanges spikes"))
-_check_connection(c::SpikeRateSynapse) = throw(ArgumentError(
-    "partition: connection $(c.name) of type SpikeRateSynapse is not supported by the partition runner: of the connections that transmit spikes " *
-    "it splits SpikingSynapse only"))
 
 _check_connection(c) = throw(ArgumentError(
     "partition: connection type $(nameof(typeof(c))) is not supported by the partition runner " *
-    "(supported: SpikingSynapse, SynapseNormalization, AggregateScaling, RandomTurnover)"))
+    "(supported: SpikingSynapse, SpikeRateSynapse, SynapseNormalization, AggregateScaling, RandomTurnover)"))
 
 _check_unmonitored(c) = isempty(get(c.records, :data, ())) ? nothing : throw(ArgumentError(
     "partition: monitors on the connection $(_owner_name(c)) are not supported (read the weights with `merged_weights` or `gather!`)"))
@@ -53,13 +52,14 @@ end
 """
     min_delay_steps(C, dt) -> Int
 
-Smallest delay (steps of `dt`) over the spiking synapses of `C`; 0 if one has no delay, `typemax(Int)` if there is no synapse.
+Smallest delay (steps of `dt`) over the synapses of `C`; 0 if one has no delay, `typemax(Int)` if there is no synapse.
 """
 function min_delay_steps(C, dt)
     smallest = typemax(Int)
     for c in C
         _check_connection(c)
         _is_transmitting(c) || continue
+        c isa SpikingSynapse || return 0                 # the connections of rate units have no delay
         delays = _delay_steps_of(c, dt)
         smallest = c.param isa SpikingSynapseDelayParameter ? min(smallest, minimum(delays; init = typemax(Int))) : 0
         smallest == 0 && return 0
@@ -160,6 +160,8 @@ function _delay_for_slices(c::SpikingSynapse, dt::AbstractFloat, shift::Int)
     all(==(shift), delays) && return nothing                  # nothing left to wait for
     return _delay_parameter(eltype(p.delaytime)[(d - shift) * dt for d in delays])
 end
+
+_delay_for_slices(c, dt::AbstractFloat, shift::Int) = nothing
 
 _delay_parameter(delaytime::VFT; kwargs...) where {VFT} =
     SpikingSynapseDelayParameter(; VFT, MFT = Matrix{eltype(VFT)}, delaytime, kwargs...)

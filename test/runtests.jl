@@ -214,6 +214,7 @@ end
     _ts("random_populations",     "partition/random_populations.jl")
     _ts("independent_populations", "partition/independent_populations.jl")
     _ts("partition_relay",        "partition/relay.jl")
+    _ts("partition_rates",        "partition/rate_connections.jl")
     _ts("partition_monitors",     "partition/monitors.jl")
     _ts("replayed_stimuli",       "partition/replayed_stimuli.jl")
     _ts("independent_streams",    "partition/independent_streams.jl")

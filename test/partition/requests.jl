@@ -65,8 +65,7 @@ end
             (FLSynapse(X, X), "reads the rates of all its presynaptic neurons"),
             (PSM.FLSparseSynapse(X, X; p = 0.5), "reads the rates of all its presynaptic neurons"),
             (PINningSynapse(X, X), "reads the rates of all its presynaptic neurons"),
-            (PSM.PINningSparseSynapse(X, X; p = 0.5), "reads the rates of all its presynaptic neurons"),
-            (SpikeRateSynapse(E, X; conn = dense), "splits SpikingSynapse only"))
+            (PSM.PINningSparseSynapse(X, X; p = 0.5), "reads the rates of all its presynaptic neurons"))
         message = refusal(() -> split_network(network([X, Y, E], [connection])))
         @test occursin(string(nameof(typeof(connection))), message) && occursin(reason, message)
     end
