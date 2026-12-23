@@ -2,7 +2,7 @@
 Partitioned simulation of one network on several cores.
 
 Purpose   `partition(model, nparts; dt)` splits a network into `nparts` smaller models that run at the same time and exchange their
-          spikes. Partition p owns some neurons of every population, a contiguous slice or any ascending list, and all the synapses that end
+          spikes and rates. Partition p owns some neurons of every population, a contiguous slice or any ascending list, and all the synapses that end
           on them, so every postsynaptic variable and every weight has one writer.
 Inputs    the populations, connections and stimuli of a model (`compose`), and the time step.
 Outputs   a `PartitionedModel`, run with `sim!` / `train!`. Records are merged into the original populations; `gather!` writes the
@@ -10,6 +10,8 @@ Outputs   a `PartitionedModel`, run with `sim!` / `train!`. Records are merged i
 
 Every presynaptic population is represented in a partition by a proxy (`Identity` with a fed spike list of the full size): a synapse
 `proxy -> local slice` is an ordinary `SpikingSynapse`, and the integrate, forward and plasticity functions run unchanged on the slices.
+
+Connections that read rates get those of the whole population in the same way, one value per neuron and step (`value_exchange.jl`).
 
 What is cut and how is declared per type (`partition_layout`, folder `layout/`): the role of every field, what the component sends to the other
 partitions and whose random numbers it draws. The slices, `gather!` and the records read this description.
@@ -43,9 +45,13 @@ include("checks/identifiers.jl")    # two components with one identifier
 include("checks/slices.jl")         # a slice that is not a part of the original
 include("slicing.jl")               # slices of the populations
 include("slicing_connections.jl")   # slices of the synapses and of the post-side metaplasticity
+include("slicing_receptors.jl")     # slices of the multi-receptor synapses
+include("value_exchange.jl")        # rates of whole populations, exchanged at every step
+include("slicing_rates.jl")         # slices of the connections of rate units
 include("streams.jl")               # private streams of the partitions
 include("slicing_stimuli.jl")       # slices of the stimuli
 include("private_stimuli.jl")       # stimuli with private noise per neuron
+include("balanced_stimulus.jl")     # stimuli with fluctuating rates, per neuron or common
 include("turnover.jl")              # structural turnover of the whole synapse
 include("fire_log.jl")              # spikes of a slice for the `:fire` record
 include("monitors.jl")              # which partition records what

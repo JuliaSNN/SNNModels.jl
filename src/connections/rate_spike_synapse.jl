@@ -16,7 +16,7 @@ Parameter type of `RateSpikeSynapse`; it has no fields (the connection has no le
 """
 struct RateSpikeSynapseParameter <: AbstractConnectionParameter end
 
-@snn_kw mutable struct RateSpikeSynapse{VIT = Vector{Int32},VFT = Vector{Float32}} <: AbstractConnection
+@snn_kw mutable struct RateSpikeSynapse{VIT = Vector{Int32},VFT = Vector{Float32},GT = VFT} <: AbstractConnection
     name::String = "RateSpikeSynapse"
     id::String = randstring(12)
     param::RateSpikeSynapseParameter = RateSpikeSynapseParameter()
@@ -24,7 +24,7 @@ struct RateSpikeSynapseParameter <: AbstractConnectionParameter end
     I::VIT          # postsynaptic indices
     W::VFT          # weights: per-spike increment of the target (e.g. nS)
     rJ::VFT         # presynaptic rate (kHz), aliases pre.r
-    g::VFT          # target buffer, aliases the result of synaptic_target
+    g::GT           # target buffer: the memory of `post` (a Vector, or a row view of its receptor matrix), never a copy
     targets::Dict = Dict()
     records::Dict = Dict()
 end
@@ -101,7 +101,7 @@ function RateSpikeSynapse(
     w = sparse_matrix(pre.N, post.N, conn, FT)
     colptr, I, W = _csc_int32(w)   # CSC by presynaptic unit: the loop of `forward!` needs no transpose
 
-    return RateSpikeSynapse(; VFT = Vector{FT}, name, colptr, I, W, rJ = pre.r, g, targets)
+    return RateSpikeSynapse(; VFT = Vector{FT}, GT = typeof(g), name, colptr, I, W, rJ = pre.r, g, targets)
 end
 
 function RateSpikeSynapse(pre::AbstractPopulation, post, sym, comp = nothing; kwargs...)

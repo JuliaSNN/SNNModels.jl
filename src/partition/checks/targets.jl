@@ -15,14 +15,35 @@ Compare the references of the original connections and stimuli of `network` with
 """
 function _check_wiring(network, part)
     (; pops, conns, stims, slices, index) = network
+    _check_sent_targets(network)
     neurons_of(x) = (i = index[x.targets[:post]]; (pops[i], part.P[i], slices[i][part.id]))
 
     for (c, q) in zip(conns, part.C)
         c isa EmptySynapse || _check_connection_wiring(c, q, pops, index, neurons_of(c), conns)
     end
     for (s, q) in zip(stims, part.S)
-        # the target of a `CurrentStimulus` is found by the vector itself
+        # the targets of a `CurrentStimulus` and of a `BalancedStimulus` are found by the vectors themselves
         hasfield(typeof(s), :g) && _check_target("stimulus $(_owner_name(s))", :g, s.g, q.g, pops, neurons_of(s))
+    end
+    return nothing
+end
+
+# ---- the vector that a population sends ----------------------------------------------------------------------------------------
+
+# A population posts the sent vector (`SendsValues`) after its integration; the connections of the step run after it. What a connection adds into that vector
+# would reach the readers of the next step in the serial loop and not in the partitions, which read the values posted.
+function _check_sent_targets(network)
+    (; pops, conns, layouts) = network
+    for (p, layout) in zip(pops, layouts)
+        layout.sends isa SendsValues || continue
+        field = layout.sends.field
+        sent = getfield(p, field)
+        for c in conns
+            hasfield(typeof(c), :g) && _same_memory(c.g, sent) && throw(ArgumentError(
+                "partition: connection $(_owner_name(c)) adds into the field `$field` of the $(_describe(p)), the vector that the population sends to the " *
+                "other partitions (`SendsValues(:$field)`): the connections run after the values of the step are posted, so that the readers would not " *
+                "see what it adds, as they do in the serial loop. Connect it to another vector of the population"))
+        end
     end
     return nothing
 end
@@ -32,7 +53,11 @@ end
 function _check_connection_wiring(c::SpikingSynapse, q, pops, index, post, conns)
     what = "synapse $(c.name)"
     pre = pops[index[c.targets[:pre]]]
-    _check_target(what, :g, c.g, q.g, pops, post)
+    if c.param isa SpikingSynapseReceptorParameter
+        c.g === receptor_matrix(first(post)) || _refuse_target(what, :g, "the receptor matrix of the $(_describe(first(post)))")
+    else
+        _check_target(what, :g, c.g, q.g, pops, post)
+    end
     _reads_potential(c) && _check_target(what, :v_post, c.v_post, q.v_post, pops, post)
 
     c.fireJ === pre.fire || _refuse_target(what, :fireJ, "`fire` of the $(_describe(pre))")
@@ -41,6 +66,25 @@ function _check_connection_wiring(c::SpikingSynapse, q, pops, index, post, conns
     follows(list, p) = !(list.fed || list.owned) || (hasfield(typeof(p), :spikes) && list === p.spikes)
     follows(c.pre_spikes, pre) || _refuse_target(what, :pre_spikes, "`spikes` of the $(_describe(pre))")
     follows(c.post_spikes, first(post)) || _refuse_target(what, :post_spikes, "`spikes` of the $(_describe(first(post)))")
+    return nothing
+end
+
+function _check_connection_wiring(c::SpikeRateSynapse, q, pops, index, post, conns)
+    what, pre = "connection $(c.name)", pops[index[c.targets[:pre]]]
+    _check_target(what, :g, c.g, q.g, pops, post)
+    c.fireJ === pre.fire || _refuse_target(what, :fireJ, "`fire` of the $(_describe(pre))")
+    return nothing
+end
+
+# The values that a partition receives are those of the field that the population sends (`SendsValues`).
+function _check_connection_wiring(c::RateReader, q, pops, index, post, conns)
+    what, rows = "connection $(c.name)", _stored_rows(q)
+    _check_target(what, :g, c.g, rows.g, pops, post)
+    ends = c isa RateSynapse ? (:rJ => pops[index[c.targets[:pre]]], :rI => first(post)) : (:rJ => pops[index[c.targets[:pre]]],)
+    for (field, p) in ends
+        sent = partition_layout(p).sends.field
+        getfield(c, field) === getfield(p, sent) || _refuse_target(what, field, "`$sent` of the $(_describe(p))")
+    end
     return nothing
 end
 

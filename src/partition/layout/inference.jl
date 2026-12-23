@@ -316,6 +316,7 @@ end
 _number_of_targets(c::SpikingSynapse) = length(c.fireI)
 _number_of_targets(c::AbstractNormalization) = length(first(c.synapses).fireI)
 _number_of_targets(c::Turnover) = length(c.post)
+_number_of_targets(c::Union{SpikeRateSynapse,RateSynapse,RateSpikeSynapse}) = length(c.g)
 _number_of_targets(c::EmptySynapse) = 1                       # it has no arrays
 
 # ---- state of the plasticity rules ---------------------------------------------------------------------------------------------

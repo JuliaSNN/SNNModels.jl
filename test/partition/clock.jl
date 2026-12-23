@@ -73,6 +73,44 @@ end
     end
 end
 
+# ---- a clock off the grid of time steps ----------------------------------------------------------------------------------------
+# A clock that does not lie on the grid of its time step (a start at 0.03 ms or 1234.56 ms at dt = 0.1 ms) keeps its base: the step counter and the time at
+# which the grid was taken. A partition must not take the base again at the start of a run: the times of the records and of the stored spikes would differ in the
+# last bit from those of the serial run.
+
+# phases: (dt, groups of runs); a group is run in one partitioned model and written back; the serial run makes the same runs on the same clock.
+off_grid_phases(scheme, dt, other) = scheme == :one_partition ? [(dt, [[21.3, 20.1, 30.0]])] :
+                                     scheme == :gathered ? [(dt, [[21.3], [20.1], [30.0]])] : [(other, [[21.3]]), (dt, [[20.1, 30.0]])]
+
+@testset "the clock off the grid: start $start ms, dt = $dt ms, $scheme" for start in (0.03, 1234.56), dt in (PDT, OTHER_DT),
+                                                                           scheme in (:one_partition, :gathered, :dt_changed)
+    build() = ei_network(; delay = 8, μ_layer = 4.0, ltp = STDPGerstner())
+    phases = off_grid_phases(scheme, dt, only(filter(!=(dt), TIME_STEPS)))
+    clock_state(T) = (T.t[1], T.tt[1], T.t0, T.tt0, T.dt)
+
+    A, clockA = build(), Time(start; dt = first(phases)[1])
+    for (step, groups) in phases, durations in groups
+        run_serial!(A; plastic = true, chunks = durations, dt = step, time = clockA)
+    end
+
+    B, clockB = build(), Time(start; dt = first(phases)[1])
+    runs = 0
+    for (step, groups) in phases, group in groups
+        parts = (2, 3)[mod1(runs += 1, 2)]                                  # the number of partitions alternates
+        gather!(run_partitions!(B, parts; plastic = true, chunks = group, dt = step, time = clockB, assignment = assign(B, parts, random_owners)))
+    end
+
+    # the clock and its base, the recorded times and the stored spike times are those of the serial run, to the bit
+    @test clock_state(clockB) === clock_state(clockA)
+    for k in 1:2
+        @test fire_events(A.P[k]) == fire_events(B.P[k])
+        @test all(((a, b),) -> a === b, zip(fire_events(A.P[k])[1], fire_events(B.P[k])[1]))
+    end
+    @test A.C[1].LTPVars.last_pre == B.C[1].LTPVars.last_pre && A.C[1].LTPVars.last_post == B.C[1].LTPVars.last_post
+    @test A.C[1].LTPVars.last_post != zeros(300) && !isempty(fire_events(A.P[1])[1])
+    @test model_differences(A, B) == String[]
+end
+
 # ---- reset -----------------------------------------------------------------------------------------------------------------------
 
 # Runs of the durations `chunks` with a reset before each but the first one. `simulate!(duration)` makes a run.

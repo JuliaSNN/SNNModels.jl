@@ -24,6 +24,7 @@ its entries. The roles are:
 | `PerPre()` | an array with one entry per presynaptic neuron | all of it | taken from one partition |
 | `PerSynapse()` | a vector with one entry per stored synapse | the entries of its synapses | put back |
 | `PerSynapseOrCommon()` | the same, or a single value for all the synapses | the same, or the value | put back |
+| `PerSynapseQueues()` | lists of synapses in flight, by position in the storage | the entries of its synapses | put back |
 | `Shared()` | a value common to all neurons, equal in all partitions at every step | its own copy | taken from one partition |
 | `NeuronCount()` | the number of neurons | the number of its neurons | left as it is |
 | `Scratch()` | a work array without a meaning between two steps | a new one | left as it is |
@@ -42,6 +43,7 @@ struct PerNeuronSlots <: FieldRole end
 struct PerPre <: FieldRole end
 struct PerSynapse <: FieldRole end
 struct PerSynapseOrCommon <: FieldRole end
+struct PerSynapseQueues <: FieldRole end
 struct Shared <: FieldRole end
 struct NeuronCount <: FieldRole end
 struct Scratch <: FieldRole end
@@ -64,6 +66,9 @@ Constant() = Constant(nothing)
 
 What the other partitions need from a component: the spikes of a population at every step, the values of its field `field` at every step, or
 the state of all partitions put together, at events that are known in advance.
+
+The field of `SendsValues` is updated in place by `integrate!` (a vector put in its place during a run is an error at its end), and no connection takes it
+as its target: connections run after the values of the step are posted (a stimulus may, it runs before the integration).
 """
 struct SendsSpikes end
 struct SendsValues
@@ -174,6 +179,14 @@ SNNModels.partition_layout(::NoisySource) = PartitionLayout(; draws = SNNModels.
 To make the draws of the serial run, every partition updates a copy of the whole population and keeps the neurons it owns: with
 `streams = :replay` for both kinds of draws, with `:independent` for common draws. A population with such draws cannot receive the input of a
 synapse or of a stimulus in these cases (`ArgumentError`), since a partition has the input of its own neurons only.
+
+# A population of rate units
+A connection that reads the rates of a population (`RateSynapse`, `RateSpikeSynapse`) needs those of the neurons of all partitions. Name the field that holds
+them, one value per neuron, computed by the update and not changed by the connections; it is exchanged in every step, if a connection reads it:
+
+```julia
+SNNModels.partition_layout(::MyRates) = PartitionLayout(; sends = SNNModels.SendsValues(:r))
+```
 
 # What the update must respect
 The update of a neuron reads the state of this neuron, its input and the common values. Two violations are detected during a run, for the

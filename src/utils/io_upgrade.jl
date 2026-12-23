@@ -4,7 +4,8 @@ io_upgrade: load files written under former type layouts and names (SNNModels <=
 Files written with the former name `Poisson` of the `PoissonPopulation` population (SNNModels <= 2.5.0) load as `PoissonPopulation`.
 
 Those files hold `GLIFParameter{FT,Vector{FT}}`, `AlphaCurrentSynapse{Vector{FT},NT}`, `AlphaCurrentSynapseVars{MFT,VFT}`,
-`GLIF{IT,VFT,MFT,PT,SYNT,SYNV,RECT}` and the connections and stimuli without the target-variable parameter `GT` (`SpikingSynapse`, `PoissonStimulusLayer`, `SpikeTimeStimulus`).
+`GLIF{IT,VFT,MFT,PT,SYNT,SYNV,RECT}` and the connections and stimuli without the target-variable parameter `GT` (`SpikingSynapse`, `PoissonStimulusLayer`, `SpikeTimeStimulus`, `RateSpikeSynapse`;
+`BalancedStimulus` has `GT` and `GIT`, for its excitatory and inhibitory targets).
 The current types carry other type parameters (one per parameter field, the coefficient store of
 the step), so JLD2 cannot instantiate the stored ones and would return placeholders. `upgrade_typemap` is a JLD2 function typemap: for the
 the stored types it names the concrete current type (`JLD2.Upgrade`), and the `rconvert` methods below build it from the stored fields
@@ -74,6 +75,10 @@ function _upgrade_target(path::String, params::Vector)
         return SpikingSynapse{params..., params[2]}      # the type parameter `GT` (target variable) is the type of the stored `g`
     elseif path in ("SNNModels.PoissonStimulusLayer", "SNNModels.SpikeTimeStimulus") && length(params) == 3
         return (path == "SNNModels.SpikeTimeStimulus" ? SpikeTimeStimulus : PoissonStimulusLayer){params..., params[1]}
+    elseif path == "SNNModels.RateSpikeSynapse" && length(params) == 2
+        return RateSpikeSynapse{params..., params[2]}    # `GT` = the type of the stored `g`
+    elseif path == "SNNModels.BalancedStimulus" && length(params) == 2
+        return BalancedStimulus{params..., params[1], params[1]}   # `GT`, `GIT` = the type of the stored `ge`, `gi`
     elseif path == "SNNModels.SpikeTimeStimulus" && length(params) == 4
         return SpikeTimeStimulus{params...}              # same type; files of 2.6.2 and earlier lack the field `last_call`
     elseif path == "SNNModels.Poisson" && length(params) == 3
@@ -108,7 +113,7 @@ JLD2.rconvert(::Type{T}, nt::NamedTuple{(:τ, :names)}) where {T<:AlphaCurrentSy
 JLD2.rconvert(::Type{T}, nt::NamedTuple{(:N, :x, :I, :I_mean)}) where {T<:AlphaCurrentSynapseVars} =
     AlphaCurrentSynapseVars(; MFT = typeof(nt.x), VFT = typeof(nt.I_mean), nt..., coefs = AlphaConstCoefs())
 # connections and stimuli stored before the type parameter `GT`, and populations stored under the former name `Poisson`: the fields are the same
-JLD2.rconvert(::Type{T}, nt::NamedTuple) where {T<:Union{SpikingSynapse,PoissonStimulusLayer,PoissonPopulation}} = T(values(nt)...)
+JLD2.rconvert(::Type{T}, nt::NamedTuple) where {T<:Union{SpikingSynapse,PoissonStimulusLayer,PoissonPopulation,RateSpikeSynapse,BalancedStimulus}} = T(values(nt)...)
 # components that keep the time of their last step: not in files of 2.6.2 and earlier, `SNNload` sets it to the time of the clock in the file
 JLD2.rconvert(::Type{T}, nt::NamedTuple) where {T<:Union{SpikeTimeStimulus,MarkramSTPVariables,STDPVariables,STDPTripletVariables}} =
     haskey(nt, :last_call) ? T(values(nt)...) : T(values(nt)..., [-Inf])

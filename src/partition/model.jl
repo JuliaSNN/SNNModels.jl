@@ -14,7 +14,9 @@ private clock and a private copy `rng` of the random stream of the model. `noise
 `random` tells how the numbers of every population are drawn (`_random_updates`), and is empty if none draws any. `firelogs` are the logs of the
 recorded spikes (position in `P` => log). `unchecked_draws` are the positions in `P` of the populations that are taken to draw no random number
 without a declaration: the stream is compared before (`stream`) and after their update. `merging` are the work arrays of the merge of the spikes.
-`params` are the parameters of `P`, read once per run (`_read_parameters!`). The only partition of a model that is not split holds the original
+`writers` are the values that the other partitions read (position in `P` => `ValueWriter`), `readers` the connections that read those of whole
+populations (`value_exchange.jl`), `learning` those whose weights are updated by columns
+(`LocalRateSynapse`). `params` are the parameters of `P`, read once per run (`_read_parameters!`). The only partition of a model that is not split holds the original
 objects and has no proxies nor logs.
 """
 mutable struct Partition{FT<:AbstractFloat}
@@ -32,13 +34,16 @@ mutable struct Partition{FT<:AbstractFloat}
     unchecked_draws::Vector{Int}
     stream::Random.Xoshiro
     merging::MergeBuffer
+    writers::Vector{Pair{Int,ValueWriter}}
+    readers::Vector{ValueReader}
+    learning::Vector{LocalRateSynapse}
     params::Vector{Any}
 end
 function Partition{FT}(id, P, C, S, proxies, time, rng; noise = [], random = RandomUpdate[], firelogs = [], unchecked_draws = Int[],
-                       merging = MergeBuffer(0, 0)) where {FT}
+                       merging = MergeBuffer(0, 0), writers = [], readers = ValueReader[]) where {FT}
     population_noise = Pair{Int,Random.Xoshiro}[i => stream for (i, stream) in enumerate(random) if stream isa Random.Xoshiro]
     return Partition{FT}(id, P, C, S, proxies, time, rng, noise, population_noise, random, firelogs, unchecked_draws, copy(rng), merging,
-                         Any[getfield(p, :param) for p in P])
+                         writers, readers, LocalRateSynapse[c for c in C if c isa LocalRateSynapse], Any[getfield(p, :param) for p in P])
 end
 
 # An immutable parameter stored inside a population would be copied to the heap each time it is read from a population of unknown type.

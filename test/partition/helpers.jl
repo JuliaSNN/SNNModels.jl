@@ -2,7 +2,8 @@
 Test networks, serial and partitioned runs, and the exact comparison of the two. Included by every file of `test/partition/`.
 
 Inputs    seeds, sizes and rules of the test networks.
-Outputs   `ei_network`, `tripod_network`, `source_network`, `relay_network`, `rate_network` (networks), `run_serial!`,
+Outputs   `ei_network`, `tripod_network`, `source_network`, `relay_network`, `rate_network`, `alpha_network`,
+          `mixed_network` (networks), `run_serial!`,
           `run_partitions!` (runs), `differences` (names of the quantities that differ between two runs), `test_exact` (the tests that a partitioned run equals the serial one), `OWNERS` (assignments of neurons).
 =#
 using Test, Random, Statistics
@@ -77,6 +78,28 @@ function tripod_network(; kwargs...)
     return net
 end
 
+# Population with alpha receptors: its receptors `:r1`, `:r2` are row views of one matrix (`receptor_matrix`), not vectors.
+# `kind`: `:glif` (one compartment), `:tripod_soma` (alpha receptors on the soma, plain dendrites), `:tripod` (alpha receptors on all compartments).
+# `inputs(E)` gives the populations (after I), connections and stimuli that act on the population; the inhibitory population I projects onto the receptor `:r2`.
+alpha_synapse(n = 2) = AlphaCurrentSynapse(τ = collect(range(2.0, 8.0, length = n)))
+function alpha_network(kind::Symbol, inputs; seed = 1, N = 160)
+    Random.seed!(seed)
+    E = kind === :glif ? GLIF(; N, param = GLIFParameter(1), synapse = alpha_synapse(), name = "E") :
+        kind === :tripod ? Tripod(; N, soma_syn = alpha_synapse(), dend_syn = alpha_synapse(), name = "E") :
+        Tripod(; N, soma_syn = alpha_synapse(), name = "E")
+    I = IF(; N = N ÷ 4, name = "I")
+    comp = kind === :glif ? () : (:s,)
+    C = [SpikingSynapse(E, I, :ge; conn = (p = 0.2, μ = 1.0), name = "EI"),
+         SpikingSynapse(I, E, :r2, comp...; conn = (p = 0.2, μ = 1.0), name = "IE")]
+    monitor!(E, :fire; RATE_SIZE...)
+    monitor!(E, kind === :glif ? [:v] : [:v_s, :v_d1]; SAMPLE_SIZE...)
+    monitor!(I, :fire; RATE_SIZE...)
+    extra = inputs(E)
+    kinds = (PSM.AbstractPopulation, PSM.AbstractConnection, PSM.AbstractStimulus)
+    populations, connections, stimuli = (filter(x -> x isa kind, extra) for kind in kinds)
+    return network([E, I, populations...], [C..., connections...], stimuli)
+end
+
 # Random spike sources of both regimes: below 3 % per step the numbers are drawn per spike (sparse), above per neuron (dense).
 const SOURCES = (;
     sparse = N -> PoissonPopulation(; N, name = "sparse", param = PoissonParameter(30Hz)),
@@ -135,6 +158,37 @@ function rate_network(; seed = 1, N = 300, VFT = Vector{Float32})
     E = IF(; N = 100, name = "E")
     monitor!(E, :fire; RATE_SIZE...)
     return network([E, P...], [], [PoissonStimulus(E, :ge; param = PoissonFixed(rate = 4kHz, μ = 2.0f0))])
+end
+
+# Sparse connections of rate units, with weights of both signs; `rate(N)` is one of the rate populations.
+signed_weights(N_post, N_pre, p, μ) = PSM.sprandn(Float32, N_post, N_pre, p) .* Float32(μ)
+
+# Spiking populations E, I and rate populations X (fast, `tanh`) and S (sigmoid, a rate in kHz) joined by the connections `links`:
+# `:spikes_to_rates`, `:rates`, `:rates_to_spikes`. The spiking synapses have delays and plasticity.
+function mixed_network(; links = (:spikes_to_rates, :rates, :rates_to_spikes), seed = 1, N = 300, delay = :het, FT = Float32, lr = 1e-3)
+    net = ei_network(; seed, N, delay, ltp = STDPGerstner(), stp = MarkramSTPParameterEvent(), ltpI = iSTDPRate(),
+                     meta = EE -> [SynapseNormalization([EE]; param = MultiplicativeNorm(τ = 20ms))], μ_layer = 4.0)
+    E, I = net.P
+    X = Rate(; N = 200, name = "X", VFT = Vector{FT})
+    S = SigmoidRate(; N = 170, name = "S", VFT = Vector{Float32}, param = SigmoidRateParameter(θ = 0.5))
+    S.I .= randn(170)
+    foreach(p -> monitor!(p, [:x, :r, :g]; SAMPLE_SIZE...), (X, S))
+    C = PSM.AbstractConnection[]
+    if :spikes_to_rates in links
+        push!(C, SpikeRateSynapse(E, X; μ = 2.0, p = 0.2, name = "EX"), SpikeRateSynapse(I, S; conn = signed_weights(170, N ÷ 4, 0.3, 1.0), name = "IS"),
+              SpikeRateSynapse(E, S; conn = signed_weights(170, N, 0.1, 0.5), name = "ES"))
+    end
+    if :rates in links
+        param = PSM.RateSynapseParameter(; lr)
+        push!(C, RateSynapse(X, X; μ = 1.5, p = 0.2, name = "XX", param))
+        FT === Float32 && push!(C, RateSynapse(S, X; conn = signed_weights(200, 170, 0.2, 5.0), name = "SX", param),
+                                RateSynapse(X, S; conn = signed_weights(170, 200, 0.2, 0.3), name = "XS", param))
+    end
+    if :rates_to_spikes in links
+        push!(C, RateSpikeSynapse(S, E, :ge; conn = (p = 0.3, μ = 2.0), name = "SE"), RateSpikeSynapse(S, I, :gi; conn = (p = 0.2, μ = 1.0), name = "SI"))
+    end
+    # the rate populations come between the spiking ones, their connections before and after the synapses
+    return network([E, X, I, S], [C[1:2:end]..., net.C..., C[2:2:end]...], net.S)
 end
 
 # ---- assignments of the neurons to the partitions ------------------------------------------------------------------------------
@@ -275,6 +329,8 @@ function connection_differences(net, pm)
                       PSM._merge_parts(PSM.PerSynapseOrCommon(), [q.param.delaytime for q in synapses], pieces))
             rule_differences!(out, c, synapses, pm.slices[post], :LTPVars)
             rule_differences!(out, c, synapses, pm.slices[post], :STPVars)
+        elseif c isa Union{SpikeRateSynapse,RateSynapse,RateSpikeSynapse}
+            note!(out, "$(c.name) W", c.W, merged_weights(pm, k))
         elseif c isa Union{SynapseNormalization,AggregateScaling}
             post = findfirst(p -> p.id == c.targets[:post], net.P)
             for f in (c isa AggregateScaling ? (:Wt, :WT, :y, :μ) : (:W0, :W1, :μ))

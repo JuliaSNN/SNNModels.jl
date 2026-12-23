@@ -68,6 +68,9 @@ function _phase_a!(part::Partition, pm::PartitionedModel, b::Int, k::Int, dtr, p
     for (source, outboxes) in zip(pm.sources, pm.outboxes)
         _post_population_spikes!(part.P[source], outboxes[part.id], b, k)
     end
+    for (source, writer) in part.writers
+        _post_values!(part.P[source], writer, b, plastic)
+    end
     _record_partition!(part, T)
     return nothing
 end
@@ -108,6 +111,25 @@ function _feed_proxies!(part::Partition, pm::PartitionedModel, b::Int, k::Int)
     return nothing
 end
 
+# Rates of whole populations at this step, and the weights that the partitions have updated in the last one.
+function _receive_values!(part::Partition, b::Int, plastic::Bool)
+    for reader in part.readers
+        _read_values!(reader, b, plastic)
+    end
+    plastic && foreach(_take_weights!, part.learning)
+    return nothing
+end
+
+# Weight updates that sum over the neurons of all partitions (`LocalRateSynapse`): each partition updates some presynaptic neurons, when all of them have
+# transmitted with the weights of this step.
+function _update_all_columns!(pm::PartitionedModel, mine, barrier::PartitionBarrier, dtr)
+    barrier_wait!(barrier)
+    for p in mine, c in pm.parts[p].learning
+        _update_columns!(c, getfield(c, :param), dtr, pm.parts[p].time)
+    end
+    return nothing
+end
+
 # ---- loops of a worker ----------------------------------------------------------------------------------------------------------
 # `mine`: indices of the partitions of the worker. The outbox buffers alternate, so a buffer is never written while it is read.
 
@@ -121,6 +143,7 @@ function _loop_in_step!(pm::PartitionedModel, mine, nsteps::Int, barrier::Partit
         barrier_wait!(barrier)
         for p in mine
             _feed_proxies!(pm.parts[p], pm, b, 1)
+            _receive_values!(pm.parts[p], b, plastic)
         end
         clock = pm.parts[first(mine)].time              # equal in all partitions
         if plastic && any(turnover -> _is_event(turnover, clock), pm.turnovers)
@@ -130,6 +153,7 @@ function _loop_in_step!(pm::PartitionedModel, mine, nsteps::Int, barrier::Partit
                 _phase_b!(pm.parts[p], dtr, plastic)
             end
         end
+        plastic && !isempty(first(pm.parts).learning) && _update_all_columns!(pm, mine, barrier, dtr)
     end
     return nothing
 end
@@ -264,7 +288,9 @@ function _run_split!(pm::PartitionedModel, nsteps::Int, duration, workers::Int, 
     _open_records!(pm, nsteps, duration)
     pm.interrupted = true
     elapsed = _run_workers!(pm, nsteps, workers, plastic, pin)
+    foreach(_check_sent_vectors, pm.parts)               # before the run is closed: the model stays marked as interrupted
     _close_records!(pm)
+    plastic && foreach(part -> foreach(_take_weights!, part.learning), pm.parts)
 
     pm.nblocks += nsteps ÷ pm.D
     update_time!(pm.time, pm.parts[1].time)

@@ -57,11 +57,19 @@ end
 _components_with_times(part::Partition) =
     Iterators.flatten((part.P, (r.population for r in part.random if r isa Replica), part.C, part.S))
 
+# The clock takes the step of the run as the first `update_time!` of the serial loop does: the grid of the steps is taken again from the current time only if
+# the step has changed (or the time was written by hand). A clock that is off the grid of its step (a start at 0.03 ms at dt = 0.1 ms) keeps the base of its
+# grid, so that the times of the next steps are rounded as in the serial run. Writing `T.dt = dt` every time would move the base to the current step.
+function _follow_step!(T::Time{FT}, dt) where {FT}
+    (FT(dt) == T.dt && T.t[1] == _grid_time(T)) || (T.dt = dt)
+    return nothing
+end
+
 # The first step of a run at time 0 follows the clock before the sample at time 0, as in the serial simulation: the original model may have run before on
 # another clock.
 function _start_clock!(pm::PartitionedModel)
     _take_reset!(pm)
-    foreach(part -> part.time.dt = pm.dt, pm.parts)      # the step of the run: that of the model may be another one, e.g. before its first run
+    foreach(part -> _follow_step!(part.time, pm.dt), pm.parts)      # the step of the run: that of the model may be another one, e.g. before its first run
     get_time(pm.time) > 0 && return nothing
     for part in pm.parts, x in _components_with_times(part)
         follow_clock!(x, ClockReading(part.time), 0.0)

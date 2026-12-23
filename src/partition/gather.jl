@@ -13,11 +13,16 @@ ascending postsynaptic index within a column).
 """
 function merged_weights(pm::PartitionedModel, k::Integer)
     synapses, neurons = _slices_of_synapse(pm, k)
-    return _merge_columns(synapses, [plasticity_value(c, :W) for c in synapses], _column_order(synapses, neurons))
+    return _merge_columns(synapses, map(_current_weights, synapses), _column_order(synapses, neurons))
 end
 
+# With the updates that a rule has deferred.
+_current_weights(c::SpikingSynapse) = plasticity_value(c, :W)
+_current_weights(c) = c.W
+
 # Slices of the `k`-th connection, a synapse, and the neurons of every partition in its postsynaptic population.
-_slices_of_synapse(pm::PartitionedModel, k::Integer) = [part.C[k] for part in pm.parts], pm.slices[_target_position(pm, pm.conns[k])]
+_slices_of_synapse(pm::PartitionedModel, k::Integer) =
+    [_stored_rows(part.C[k]) for part in pm.parts], pm.slices[_target_position(pm, pm.conns[k])]
 
 # ---- connections ----------------------------------------------------------------------------------------------------------------
 
@@ -26,6 +31,12 @@ function _gather_connection!(c::SpikingSynapse, pm::PartitionedModel, k::Integer
     pieces = Pieces(length(c.fireI), neurons, synapses)
     any(t -> t.synapse == k, pm.turnovers) && _gather_structure!(c, pieces)
     _gather_fields!(c, synapses, pm.conn_layouts[k], pieces)
+    return nothing
+end
+
+function _gather_connection!(c::Union{SpikeRateSynapse,RateReader}, pm::PartitionedModel, k::Integer)
+    synapses, neurons = _slices_of_synapse(pm, k)
+    _gather_fields!(c, synapses, pm.conn_layouts[k], Pieces(length(c.g), neurons, synapses))
     return nothing
 end
 
@@ -50,6 +61,8 @@ _gather_connection!(::EmptySynapse, pm::PartitionedModel, k::Integer) = nothing
 
 function _gather_connection!(c::Turnover, pm::PartitionedModel, k::Integer)
     rule = only(t.rule for t in pm.turnovers if t.connection == k)
+    copyto!(c.pre, rule.pre)
+    copyto!(c.post, rule.post)
     _assign!(c.p_values, rule.p_values)
     _assign!(c.p_rewire, rule.p_rewire)
     return nothing
@@ -57,7 +70,8 @@ end
 
 # ---- stimuli --------------------------------------------------------------------------------------------------------------------
 
-# `s`: original stimulus, `q`: the stimulus of a partition; the state of a stimulus is the same in all of them.
+# `s`: original stimulus, `parts`: the stimulus of every partition, whose neurons are `neurons`. The state of most stimuli is the same in all of them.
+_gather_stimulus!(s, parts, neurons) = _gather_stimulus!(s, first(parts))
 _gather_stimulus!(s::PoissonStimulus, q) = _restore_state!(s.param, q.param)
 _gather_stimulus!(s::CurrentStimulus, q) = nothing        # its parameter is constant, its target is a field of the population
 function _gather_stimulus!(s::Union{PoissonStimulusLayer,SpikeTimeStimulus}, q)
@@ -146,7 +160,10 @@ function gather!(pm::PartitionedModel)
     for (k, c) in enumerate(pm.conns)
         _gather_connection!(c, pm, k)
     end
-    foreach(_gather_stimulus!, pm.stims, pm.parts[1].S)
+    for (k, s) in enumerate(pm.stims)
+        target = findfirst(p -> p.id == s.targets[:post], pm.pops)
+        _gather_stimulus!(s, [part.S[k] for part in pm.parts], pm.slices[target])
+    end
 
     update_time!(pm.time, pm.parts[1].time)
     copy!(Random.default_rng(), _stream_after(pm.parts))

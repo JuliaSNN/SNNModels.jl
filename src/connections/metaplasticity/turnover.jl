@@ -36,20 +36,22 @@ Parameters of activity-dependent structural turnover: every `τ`, the `fraction`
 synapses with the lowest pre/post co-activity are moved to new postsynaptic targets.
 
 # Fields
-- `rate = -1`: turnover rate (1/ms); only used for the default `τ`. Pass `rate` or `τ`.
-- `τ = 1 / rate`: interval between turnover events (ms).
+- `rate::Float32 = -1`: turnover rate (1/ms); only used for the default `τ`. Pass `rate` or `τ`.
+- `τ::Float32 = 1 / rate`: interval between turnover events (ms).
 - `fraction::Float32 = 0.1`: quantile of co-activity below which synapses are rewired.
 - `τpre::Float32 = 250ms`, `τpost::Float32 = 250ms`: time constants of the pre- and
   postsynaptic activity traces (ms).
 - `μ::Float32 = 3.0`: mean of the new weights, ``\mathcal{N}(\mu, \sqrt{\mu})`` truncated to
   positive values.
 
-The element type `FT` is inferred from the arguments (no default), so give `rate`/`τ` as
-`Float32` values for a `Float32` struct.
+All fields have the element type `FT = Float32`: the keyword constructor converts every
+argument to `Float32` (arguments of other types, e.g. the `Int` default of `rate`, give no
+`{Any}` parameter). `ActivityDependentTurnover{Float64}(rate, τ, fraction, τpre, τpost, μ)`
+builds the `Float64` form.
 """
 ActivityDependentTurnover
 
-@snn_kw struct ActivityDependentTurnover{FT} <: TurnoverParam
+@snn_kw struct ActivityDependentTurnover{FT = Float32} <: TurnoverParam
     rate::FT = -1
     τ::FT = 1/rate
     fraction::FT = 0.1f0
