@@ -1,19 +1,11 @@
 # SNNModels changelog
 
-## 2.6.4 - 2026-12-23
+## Unreleased
 
 ### Changes that alter results
 
 - `vSTDPDenseParameter`: the filters `u` and `v` of the postsynaptic potential, with and without `delay_uv`, no longer use `@turbo` or `@fastmath`. These rounded the vectorised part of the loop and its remainder differently, so the last bit of a neuron depended on its position and on the size of the population. RESULTS CHANGE: at most one unit in the last place of `u` and `v` per step; it can propagate to weights and spikes. Test: `test/partition/vstdp_dense_slices.jl`.
 - `synaptic_turnover!` calls the sampling weight `p_new(post, pre)` only for the presynaptic neurons that have a synapse to rewire, in the course of the draws. RESULTS CHANGE for a `p_new` that draws random numbers or keeps a state between its calls; a `p_new` that always returns the same value for the same pair of neurons gives the same result as before.
-- **`BalancedStimulus` and `RateSpikeSynapse` lost their input onto receptors that are views.** The receptors `:r1 ... :rn` of a population with `AlphaCurrentSynapse` or `DoubleAlphaCurrentSynapse` are views of the rows of one matrix
-  (`receptor_matrix`). The target fields of these two components were typed `Vector`, which converted the view into a private copy: the component wrote into the copy, nothing reached the population and no message was given (the membrane potential stayed exactly constant).
-  The target fields now have the type of the target (a type parameter `GT`; `GT` and `GIT` for the excitatory and inhibitory targets of `BalancedStimulus`), as `SpikingSynapse`, `PoissonStimulus`, `PoissonStimulusLayer` and `SpikeTimeStimulus` already had.
-  - *Who is affected*: every model that connects a `BalancedStimulus` or a `RateSpikeSynapse` to a receptor `:r1 ... :rn` of a population with `AlphaCurrentSynapse` or `DoubleAlphaCurrentSynapse` (`GLIF`, `IF`, `AdEx`, `Tripod`, `BallAndStick`, `Multipod`, soma or dendrite). The input of these components was zero; it is now delivered.
-  - *Since when*: the release that introduced the receptor matrix, for every such target (2.5.0 for `GLIF` with `AlphaCurrentSynapse`).
-  - *Not affected*: targets that are plain vectors (`:ge`, `:gi`, `:glu`, `:gaba`, the receptors of `ReceptorSynapse` and `MultiReceptorSynapse`) give bit-identical results and no allocation. All other components that store a target (`SpikingSynapse`, `PoissonStimulus`, `Stimulus(PoissonLayer...)`, `SpikeTimeStimulus`, the rate connections, `CurrentStimulus`) already kept the memory of the population (checked by `Base.mightalias` for every kind of target in `test/syn/receptor_views.jl`).
-  - *How to recognise it*: `Base.mightalias(stim.ge, population.receptors.r1)` is `false`; the potential of the population does not change under the stimulus.
-  - *Files*: models saved by earlier versions with these two types still load (`io_upgrade.jl`); the loaded target is the vector of the saved population.
 
 ### Improved
 
@@ -24,8 +16,6 @@
 ### Fixed
 
 - `plasticity!(c::AggregateScaling, param)` takes `Wmin` from `param` for the whole rescaling; it added the `Wmin` of `c.param` to the weights. `train!` passes `c.param`: its results are unchanged. Test: `test/syn/normalization_csc.jl`.
-- **`ActivityDependentTurnover(; ...)` with keywords gave the parameter type `{Any}`** when the arguments had mixed types (the `Int` default of `rate`, `Float64` and `Float32` values): about 700 bytes allocated per step in `plasticity!` and a slower step. The keyword constructor now converts every field to `Float32`, as the neighbouring rule types do (`ActivityDependentTurnover{Float32}`);
-  `ActivityDependentTurnover{Float64}(...)` and the positional form with an explicit type keep working. Results are bit-identical for arguments that were `Float32`; a `Float64` argument (e.g. `fraction = 0.2`, `μ = 2`) is rounded to `Float32`, which can change which synapse is rewired at the last digit.
 
 ### Added
 
@@ -53,6 +43,24 @@
 - **`shuffle_targets!(c::SpikingSynapse; rng)`**: permutes the postsynaptic targets of a synapse at random. Every synapse keeps its presynaptic neuron, weight, efficacy, delay and receptor, the in-degrees do not change, and no repeated pair or autapse is made if there was none.
   `shuffle!(c.I)` left `rowptr` and `index` with the old targets, so that a plasticity rule changed the weights of other synapses. Works with every delay, plasticity rule and multi-receptor synapse, also with spikes in flight, of which none is lost. A connection too dense to be shuffled is an `ArgumentError` and stays as it was. Tests: `test/syn/shuffle_targets.jl`, `test/partition/shuffle_targets.jl`.
 - `partition` refuses a `BalancedStimulus` whose `N` is smaller than its population (an `ArgumentError` that names it): the serial run drives only the first `N` neurons, which the partitions did not reproduce (`BoundsError` with `streams = :replay`, all neurons driven with `streams = :independent`). Not changed: `SynapseNormalization`, `AggregateScaling` and `MetaPlasticity` (turnover) cannot be built on a `RateSynapse` even in a serial model (`AssertionError` / `FieldError` in their constructors).
+
+## 2.6.4 - 2026-12-23
+
+### Fixed (RESULTS CHANGE)
+
+- **`BalancedStimulus` and `RateSpikeSynapse` lost their input onto receptors that are views.** The receptors `:r1 ... :rn` of a population with `AlphaCurrentSynapse` or `DoubleAlphaCurrentSynapse` are views of the rows of one matrix
+  (`receptor_matrix`). The target fields of these two components were typed `Vector`, which converted the view into a private copy: the component wrote into the copy, nothing reached the population and no message was given (the membrane potential stayed exactly constant).
+  The target fields now have the type of the target (a type parameter `GT`; `GT` and `GIT` for the excitatory and inhibitory targets of `BalancedStimulus`), as `SpikingSynapse`, `PoissonStimulus`, `PoissonStimulusLayer` and `SpikeTimeStimulus` already had.
+  - *Who is affected*: every model that connects a `BalancedStimulus` or a `RateSpikeSynapse` to a receptor `:r1 ... :rn` of a population with `AlphaCurrentSynapse` or `DoubleAlphaCurrentSynapse` (`GLIF`, `IF`, `AdEx`, `Tripod`, `BallAndStick`, `Multipod`, soma or dendrite). The input of these components was zero; it is now delivered.
+  - *Since when*: the release that introduced the receptor matrix, for every such target (2.5.0 for `GLIF` with `AlphaCurrentSynapse`).
+  - *Not affected*: targets that are plain vectors (`:ge`, `:gi`, `:glu`, `:gaba`, the receptors of `ReceptorSynapse` and `MultiReceptorSynapse`) give bit-identical results and no allocation. All other components that store a target (`SpikingSynapse`, `PoissonStimulus`, `Stimulus(PoissonLayer...)`, `SpikeTimeStimulus`, the rate connections, `CurrentStimulus`) already kept the memory of the population (checked by `Base.mightalias` for every kind of target in `test/syn/receptor_views.jl`).
+  - *How to recognise it*: `Base.mightalias(stim.ge, population.receptors.r1)` is `false`; the potential of the population does not change under the stimulus.
+  - *Files*: models saved by earlier versions with these two types still load (`io_upgrade.jl`); the loaded target is the vector of the saved population.
+
+### Fixed
+
+- **`ActivityDependentTurnover(; ...)` with keywords gave the parameter type `{Any}`** when the arguments had mixed types (the `Int` default of `rate`, `Float64` and `Float32` values): about 700 bytes allocated per step in `plasticity!` and a slower step. The keyword constructor now converts every field to `Float32`, as the neighbouring rule types do (`ActivityDependentTurnover{Float32}`);
+  `ActivityDependentTurnover{Float64}(...)` and the positional form with an explicit type keep working. Results are bit-identical for arguments that were `Float32`; a `Float64` argument (e.g. `fraction = 0.2`, `μ = 2`) is rounded to `Float32`, which can change which synapse is rewired at the last digit.
 
 ## 2.6.3 - 2026-12-22
 
