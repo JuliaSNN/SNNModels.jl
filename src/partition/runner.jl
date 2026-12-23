@@ -288,6 +288,7 @@ function _run_split!(pm::PartitionedModel, nsteps::Int, duration, workers::Int, 
     _open_records!(pm, nsteps, duration)
     pm.interrupted = true
     elapsed = _run_workers!(pm, nsteps, workers, plastic, pin)
+    foreach(_check_sent_vectors, pm.parts)               # before the run is closed: the model stays marked as interrupted
     _close_records!(pm)
     plastic && foreach(part -> foreach(_take_weights!, part.learning), pm.parts)
 

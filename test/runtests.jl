@@ -216,6 +216,7 @@ end
     _ts("independent_populations", "partition/independent_populations.jl")
     _ts("partition_relay",        "partition/relay.jl")
     _ts("partition_rates",        "partition/rate_connections.jl")
+    _ts("partition_sent_values",  "partition/sent_values.jl")
     _ts("partition_receptors",    "partition/multi_receptor.jl")
     _ts("partition_precision",    "partition/mixed_precision.jl")
     _ts("partition_monitors",     "partition/monitors.jl")

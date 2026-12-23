@@ -66,6 +66,9 @@ Constant() = Constant(nothing)
 
 What the other partitions need from a component: the spikes of a population at every step, the values of its field `field` at every step, or
 the state of all partitions put together, at events that are known in advance.
+
+The field of `SendsValues` is updated in place by `integrate!` (a vector put in its place during a run is an error at its end), and no connection takes it
+as its target: connections run after the values of the step are posted (a stimulus may, it runs before the integration).
 """
 struct SendsSpikes end
 struct SendsValues

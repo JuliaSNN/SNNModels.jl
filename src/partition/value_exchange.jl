@@ -33,19 +33,37 @@ function ValueBoard(source::Integer, p::AbstractPopulation, field::Symbol, only_
 end
 
 """
-    ValueWriter(board, neurons)
+    ValueWriter(board, neurons, vector)
 
-The part of a `ValueBoard` that a partition writes: the values of its neurons `neurons`.
+The part of a `ValueBoard` that a partition writes: the values of its neurons `neurons`. `vector` is the one that the slice of the population holds in the sent
+field when the partition is built: the connections hold it too, and the population must not replace it (`_check_sent_vectors`).
 """
-mutable struct ValueWriter{BT<:ValueBoard,NT<:NeuronList}
+mutable struct ValueWriter{BT<:ValueBoard,NT<:NeuronList,VT<:AbstractVector}
     const board::BT
     const neurons::NT
+    const vector::VT
 end
+
+_board_field(::ValueBoard{field}) where {field} = field
 
 # Values of this step, held by the slice `p`, into buffer `b`.
 @noinline function _post_values!(p::AbstractPopulation, writer::ValueWriter{<:ValueBoard{field}}, b::Int, plastic::Bool) where {field}
     (; board, neurons) = writer
     (plastic || !board.only_plastic) && (view(board.values[b], neurons) .= getfield(p, field))
+    return nothing
+end
+
+# The population puts no other vector in the sent field during a run. The connections of the serial loop hold the vector of the construction, so that a
+# replaced one is never read by them, while the partitions post the values of the field of the moment: the results would differ without a message.
+# Checked at the end of a run, once per population: nothing is checked in a step.
+function _check_sent_vectors(part)
+    for (source, writer) in part.writers
+        population, field = part.P[source], _board_field(writer.board)
+        getfield(population, field) === writer.vector && continue
+        error("partition: the update of the $(_describe(population)) puts another vector in its field `$field`, which the partitions exchange and the " *
+              "connections hold since the construction: update it in place (`p.$field .= ...`, not `p.$field = ...`). The results are not those of the " *
+              "serial simulation: discard them")
+    end
     return nothing
 end
 

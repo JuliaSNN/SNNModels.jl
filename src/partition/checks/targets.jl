@@ -15,6 +15,7 @@ Compare the references of the original connections and stimuli of `network` with
 """
 function _check_wiring(network, part)
     (; pops, conns, stims, slices, index) = network
+    _check_sent_targets(network)
     neurons_of(x) = (i = index[x.targets[:post]]; (pops[i], part.P[i], slices[i][part.id]))
 
     for (c, q) in zip(conns, part.C)
@@ -23,6 +24,26 @@ function _check_wiring(network, part)
     for (s, q) in zip(stims, part.S)
         # the targets of a `CurrentStimulus` and of a `BalancedStimulus` are found by the vectors themselves
         hasfield(typeof(s), :g) && _check_target("stimulus $(_owner_name(s))", :g, s.g, q.g, pops, neurons_of(s))
+    end
+    return nothing
+end
+
+# ---- the vector that a population sends ----------------------------------------------------------------------------------------
+
+# A population posts the sent vector (`SendsValues`) after its integration; the connections of the step run after it. What a connection adds into that vector
+# would reach the readers of the next step in the serial loop and not in the partitions, which read the values posted.
+function _check_sent_targets(network)
+    (; pops, conns, layouts) = network
+    for (p, layout) in zip(pops, layouts)
+        layout.sends isa SendsValues || continue
+        field = layout.sends.field
+        sent = getfield(p, field)
+        for c in conns
+            hasfield(typeof(c), :g) && _same_memory(c.g, sent) && throw(ArgumentError(
+                "partition: connection $(_owner_name(c)) adds into the field `$field` of the $(_describe(p)), the vector that the population sends to the " *
+                "other partitions (`SendsValues(:$field)`): the connections run after the values of the step are posted, so that the readers would not " *
+                "see what it adds, as they do in the serial loop. Connect it to another vector of the population"))
+        end
     end
     return nothing
 end

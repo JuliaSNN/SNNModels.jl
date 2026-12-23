@@ -285,7 +285,7 @@ function _build_partition(network, p::Int, dt::FT, time, rng, streams::Symbol) w
     unchecked_draws = findall(_draws_unknown, layouts)
     merged_sources = [Int(pops[i].N) for (i, ordered) in zip(sources, in_order) if !ordered]
     merging = MergeBuffer(maximum(merged_sources; init = 0), length(slices[1]))
-    writers = Pair{Int,ValueWriter}[board.source => ValueWriter(board, slices[board.source][p]) for board in boards]
+    writers = Pair{Int,ValueWriter}[board.source => ValueWriter(board, slices[board.source][p], getfield(P[board.source], _board_field(board))) for board in boards]
     readers = _value_readers(conns, C, Dict(board.source => board for board in boards), index)
     part = Partition{FT}(p, P, C, S, proxies, clock, copy(rng); noise, random, firelogs, unchecked_draws, merging, writers, readers)
     _seed_private_streams!(part.population_noise, rng, p, _population_seed)
