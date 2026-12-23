@@ -218,9 +218,10 @@ _assign_partitions(nparts::Int, workers::Int) = [(div(nparts * (w - 1), workers)
 # ---- entry points ---------------------------------------------------------------------------------------------------------------
 
 function _check_request(pm::PartitionedModel, nsteps, workers, perturbation!, pbar, npt)
-    perturbation! === nothing || throw(ArgumentError(
-        "run_partitioned!: `perturbation!` is not supported (it needs the whole model at every step); run in chunks and change the " *
-        "model between chunks"))
+    perturbation! === nothing || pm.nparts == 1 || throw(ArgumentError(
+        "run_partitioned!: `perturbation!` is not supported with $(pm.nparts) partitions: the function gets the whole model before every step, which " *
+        "the partitions hold in pieces. Run in pieces instead: `sim!(pm, t1)`, `gather!(pm)`, change the model, `partition` again and `sim!` the rest; " *
+        "the result equals the serial run with the function. With one partition `perturbation!` works as in `sim!`"))
     pbar && pm.nparts > 1 && pm.exchange === :block && throw(ArgumentError(
         "run_partitioned!: `pbar` is not supported with exchange = :block: the partitions meet every D = $(pm.D) steps, so the spikes of a single step are " *
         "not at one place to be counted (the bar shows the rate of the last step before every step). Use exchange = :in_step, or run without the bar"))
@@ -262,6 +263,9 @@ the original model too, since the run modifies it.
   `clear_records!` on the original populations also discards the spikes that are not merged yet.
 - `pbar = false`: show the progress bar of the serial simulation, with the running firing rates of the populations that record `:fire` and the time of the model. The
   first worker shows it; the others only count the spikes of their slices. Not supported with `exchange = :block`.
+- `perturbation!`: only with one partition, where the serial loop calls it: `perturbation!(; P, C, S, t, dt, start_time)` before every step, as in
+  [`sim!`](@ref). With more partitions it is an `ArgumentError`: the function needs the whole model before every step. Run in pieces, with `gather!`,
+  the change and `partition` between them.
 - `seed`: re-seed the random stream of the model, and the private streams of `streams = :independent` with it, as `Random.seed!(seed)`
   before `partition` does.
 """
@@ -274,7 +278,7 @@ function run_partitioned!(pm::PartitionedModel, nsteps::Integer; plastic::Bool =
     # the stimuli run on the streams of the partitions: the stream of the caller is put back at the end
     caller_rng = copy(Random.default_rng())
     try
-        pm.nparts == 1 && return _run_unsplit!(pm, Int(nsteps), duration, plastic, pbar)
+        pm.nparts == 1 && return _run_unsplit!(pm, Int(nsteps), duration, plastic, pbar, perturbation!)
         return _run_split!(pm, Int(nsteps), duration, Int(workers), plastic, pin, merge, pbar)
     finally
         copy!(Random.default_rng(), caller_rng)
@@ -282,7 +286,7 @@ function run_partitioned!(pm::PartitionedModel, nsteps::Integer; plastic::Bool =
 end
 
 # Serial loop on the original model, with the stream of the partitioned model. Returns the wall time of the loop.
-function _run_unsplit!(pm::PartitionedModel, nsteps::Int, duration, plastic::Bool, pbar::Bool)
+function _run_unsplit!(pm::PartitionedModel, nsteps::Int, duration, plastic::Bool, pbar::Bool, perturbation!)
     whole = only(pm.parts)
     (; P, C, S, time, rng) = whole
     grid = _time_grid(pm.dt)
@@ -294,7 +298,7 @@ function _run_unsplit!(pm::PartitionedModel, nsteps::Int, duration, plastic::Boo
     start = time_ns()
     loop! = pbar ? _run_pbar! : _run_loop!
     with_flush_subnormals(true) do
-        loop!(plastic ? _train_step! : _sim_step!, P, C, S, pm.dt, Ref(pm.dt), nsteps, grid, time, nothing, get_time(time))
+        loop!(plastic ? _train_step! : _sim_step!, P, C, S, pm.dt, Ref(pm.dt), nsteps, grid, time, perturbation!, get_time(time))
     end
     elapsed = (time_ns() - start) * 1e-9
     foreach(_check_sums, P)
