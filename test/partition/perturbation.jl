@@ -3,7 +3,7 @@
 
 Inputs    networks run with a function that changes the state of the model at given times and logs what it is given.
 Outputs   tests: with one partition the function gets what the serial loop gives it and the run equals the serial one; with several partitions the request
-          is refused, and the same change made between two runs (`gather!`, change, `partition`) equals the serial run with the function.
+          is refused if the function is not declared local (`local_perturbation.jl`), and the same change made between two runs (`gather!`, change, `partition`) equals the serial run with the function.
 =#
 @isdefined(test_exact) || include("helpers.jl")
 @isdefined(serial_differences) || include("helpers.jl")

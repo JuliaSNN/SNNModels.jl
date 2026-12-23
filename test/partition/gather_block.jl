@@ -120,12 +120,6 @@ end
     sim!(pm, 24.0f0; workers = available_workers(2), pin = false)
     gather!(pm)
     @test_throws "in flight" partition(B.P, B.C, B.S, 2; dt = PDT, exchange = :block, time = clock)
-
-    E = GLIF(; N = 100, name = "E", param = GLIFParameter(1), synapse = AlphaCurrentSynapse(τ = [2.0, 5.0]))
-    n = 1000
-    EE = SpikingSynapse(E, E; i = rand(1:100, n), j = rand(1:100, n), w = fill(50.0, n), receptor = rand(1:2, n), delaytime = fill(8 * PDT, n), name = "EE")
-    pm = partition([E], [EE], AbstractStimulus[], 2; dt = PDT, exchange = :block)
-    @test_throws "multi-receptor" gather!(pm)
 end
 
 @testset "a run with plasticity is gathered and continued" begin

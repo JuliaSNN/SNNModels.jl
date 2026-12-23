@@ -145,11 +145,13 @@ end
 # ---- loops of a worker ----------------------------------------------------------------------------------------------------------
 # `mine`: indices of the partitions of the worker. The outbox buffers alternate, so a buffer is never written while it is read.
 
-function _loop_in_step!(pm::PartitionedModel, mine, nsteps::Int, barrier::PartitionBarrier, plastic::Bool, progress = nothing)
+function _loop_in_step!(pm::PartitionedModel, mine, nsteps::Int, barrier::PartitionBarrier, plastic::Bool, progress = nothing,
+                        calls = nothing)
     dtr = Ref(pm.dt)
     reporting = progress !== nothing && 1 in mine           # the worker of the first partition shows the bar
     for step in pm.nblocks .+ (1:nsteps)
         b = (step & 1) + 1
+        calls === nothing || _perturb_partitions!(calls, pm, mine, barrier, step - pm.nblocks - 1)
         for p in mine
             _phase_a!(pm.parts[p], pm, b, 1, dtr, plastic)
             progress === nothing || _count_fires!(progress, pm.parts[p], b)
@@ -191,14 +193,15 @@ function _loop_block!(pm::PartitionedModel, mine, nsteps::Int, barrier::Partitio
 end
 
 # Body of worker `w`: thread settings around the loop. `cores` is empty when the threads are not pinned.
-function _run_worker!(pm::PartitionedModel, w::Int, mine, nsteps::Int, barrier::PartitionBarrier, plastic::Bool, cores, progress = nothing)
+function _run_worker!(pm::PartitionedModel, w::Int, mine, nsteps::Int, barrier::PartitionBarrier, plastic::Bool, cores, progress = nothing,
+                      calls = nothing, flush::Bool = true)
     affinity, subnormals = _CpuMask(), get_zero_subnormals()
     try
         # every failure, also of the settings, must release the workers that wait at the barrier
         affinity = _pin_worker!(w, cores)
-        set_zero_subnormals(true)            # as in `sim!` and `train!`
+        set_zero_subnormals(flush)           # as in `sim!` and `train!`
         if pm.exchange === :in_step
-            _loop_in_step!(pm, mine, nsteps, barrier, plastic, progress)
+            _loop_in_step!(pm, mine, nsteps, barrier, plastic, progress, calls)
         else
             _loop_block!(pm, mine, nsteps, barrier, plastic)
         end
@@ -218,10 +221,7 @@ _assign_partitions(nparts::Int, workers::Int) = [(div(nparts * (w - 1), workers)
 # ---- entry points ---------------------------------------------------------------------------------------------------------------
 
 function _check_request(pm::PartitionedModel, nsteps, workers, perturbation!, pbar, npt)
-    perturbation! === nothing || pm.nparts == 1 || throw(ArgumentError(
-        "run_partitioned!: `perturbation!` is not supported with $(pm.nparts) partitions: the function gets the whole model before every step, which " *
-        "the partitions hold in pieces. Run in pieces instead: `sim!(pm, t1)`, `gather!(pm)`, change the model, `partition` again and `sim!` the rest; " *
-        "the result equals the serial run with the function. With one partition `perturbation!` works as in `sim!`"))
+    perturbation! === nothing || pm.nparts == 1 || _check_perturbation_request(pm, perturbation!)
     pbar && pm.nparts > 1 && pm.exchange === :block && throw(ArgumentError(
         "run_partitioned!: `pbar` is not supported with exchange = :block: the partitions meet every D = $(pm.D) steps, so the spikes of a single step are " *
         "not at one place to be counted (the bar shows the rate of the last step before every step). Use exchange = :in_step, or run without the bar"))
@@ -236,10 +236,24 @@ function _check_request(pm::PartitionedModel, nsteps, workers, perturbation!, pb
     return nothing
 end
 
+function _check_perturbation_request(pm::PartitionedModel, perturbation!)
+    _is_local(perturbation!) || throw(ArgumentError(
+        "run_partitioned!: with $(pm.nparts) partitions `perturbation!` must be declared local: every partition calls it with its own neurons only. If the " *
+        "function treats every neuron and synapse by itself, pass `LocalPerturbation(f)`. Otherwise use one partition, where it gets the whole model as in " *
+        "`sim!`, or run in pieces: `sim!(pm, t1)`, `gather!(pm)`, change the model, `partition` again and `sim!` the rest"))
+    pm.exchange === :in_step || throw(ArgumentError(
+        "run_partitioned!: `perturbation!` is not supported with exchange = :block: the partitions read the spikes D = $(pm.D) steps after their emission, " *
+        "so that a weight changed at one step would act on spikes emitted before it. Use exchange = :in_step"))
+    _check_replica_monitors(pm.pops, pm.layouts, pm.streams)
+    return nothing
+end
+
+_is_local(perturbation!) = perturbation! isa LocalPerturbation
+
 """
     sim!(pm::PartitionedModel, duration; kwargs...)
     train!(pm::PartitionedModel, duration; kwargs...)
-    run_partitioned!(pm, nsteps; plastic = false, workers = pm.nparts, pin = true, merge = true, seed = nothing)
+    run_partitioned!(pm, nsteps; plastic = false, workers = pm.nparts, pin = true, merge = true, seed = nothing, flush_subnormals = true)
 
 Run a partitioned model for `duration` (ms), without (`sim!`) or with (`train!`, `plastic = true`) plasticity. Returns the wall time of
 the simulation loop in seconds. A run continues where the previous one stopped. A model with one partition is run by the serial loop.
@@ -263,30 +277,31 @@ the original model too, since the run modifies it.
   `clear_records!` on the original populations also discards the spikes that are not merged yet.
 - `pbar = false`: show the progress bar of the serial simulation, with the running firing rates of the populations that record `:fire` and the time of the model. The
   first worker shows it; the others only count the spikes of their slices. Not supported with `exchange = :block`.
-- `perturbation!`: only with one partition, where the serial loop calls it: `perturbation!(; P, C, S, t, dt, start_time)` before every step, as in
-  [`sim!`](@ref). With more partitions it is an `ArgumentError`: the function needs the whole model before every step. Run in pieces, with `gather!`,
-  the change and `partition` between them.
+- `perturbation!`: function called before every step as `perturbation!(; P, C, S, t, dt, start_time)`, see [`sim!`](@ref). With several partitions each one
+  calls it with its own neurons, so that it must be declared [`LocalPerturbation`](@ref), and `exchange` must be `:in_step` (`ArgumentError` otherwise). A
+  function that needs the whole model can be used with one partition, or between two runs with `gather!`, the change and `partition`.
+- `flush_subnormals = true`: flush subnormal results to zero during the run, as [`sim!`](@ref).
 - `seed`: re-seed the random stream of the model, and the private streams of `streams = :independent` with it, as `Random.seed!(seed)`
   before `partition` does.
 """
 function run_partitioned!(pm::PartitionedModel, nsteps::Integer; plastic::Bool = false, workers::Integer = pm.nparts, pin::Bool = true,
                           merge::Bool = true, seed = nothing, duration = _elapsed(nsteps, _time_grid(pm.dt)...), perturbation! = nothing, pbar::Bool = false,
-                          neurons_per_thread = nothing)
+                          neurons_per_thread = nothing, flush_subnormals::Bool = true)
     _check_request(pm, nsteps, workers, perturbation!, pbar, neurons_per_thread)
     seed === nothing || foreach(part -> _seed_streams!(part, Int(seed)), pm.parts)
 
     # the stimuli run on the streams of the partitions: the stream of the caller is put back at the end
     caller_rng = copy(Random.default_rng())
     try
-        pm.nparts == 1 && return _run_unsplit!(pm, Int(nsteps), duration, plastic, pbar, perturbation!)
-        return _run_split!(pm, Int(nsteps), duration, Int(workers), plastic, pin, merge, pbar)
+        pm.nparts == 1 && return _run_unsplit!(pm, Int(nsteps), duration, plastic, pbar, perturbation!, flush_subnormals)
+        return _run_split!(pm, Int(nsteps), duration, Int(workers), plastic, pin, merge, pbar, perturbation!, flush_subnormals)
     finally
         copy!(Random.default_rng(), caller_rng)
     end
 end
 
 # Serial loop on the original model, with the stream of the partitioned model. Returns the wall time of the loop.
-function _run_unsplit!(pm::PartitionedModel, nsteps::Int, duration, plastic::Bool, pbar::Bool, perturbation!)
+function _run_unsplit!(pm::PartitionedModel, nsteps::Int, duration, plastic::Bool, pbar::Bool, perturbation!, flush::Bool)
     whole = only(pm.parts)
     (; P, C, S, time, rng) = whole
     grid = _time_grid(pm.dt)
@@ -297,7 +312,7 @@ function _run_unsplit!(pm::PartitionedModel, nsteps::Int, duration, plastic::Boo
     copy!(Random.default_rng(), rng)
     start = time_ns()
     loop! = pbar ? _run_pbar! : _run_loop!
-    with_flush_subnormals(true) do
+    with_flush_subnormals(flush) do
         loop!(plastic ? _train_step! : _sim_step!, P, C, S, pm.dt, Ref(pm.dt), nsteps, grid, time, perturbation!, get_time(time))
     end
     elapsed = (time_ns() - start) * 1e-9
@@ -306,18 +321,22 @@ function _run_unsplit!(pm::PartitionedModel, nsteps::Int, duration, plastic::Boo
     return elapsed
 end
 
-function _run_split!(pm::PartitionedModel, nsteps::Int, duration, workers::Int, plastic::Bool, pin::Bool, merge::Bool, pbar::Bool)
+function _run_split!(pm::PartitionedModel, nsteps::Int, duration, workers::Int, plastic::Bool, pin::Bool, merge::Bool, pbar::Bool, perturbation!,
+                     flush::Bool)
     # the limits of the clock and of the times given in Float32, as in the serial simulation
     grid = _time_grid(pm.dt)
     _check_run(pm.time, nsteps, grid...)
     _check_float32_times(pm.stims, grid[1])
 
+    calls = _perturbation_calls(pm, perturbation!)         # calls the function on copies: the partitions have not changed if it is refused
+    calls === nothing || (pm.is_perturbed = true)
     _start_clock!(pm)
     _open_records!(pm, nsteps, duration)
     _mark_older_than_partitions!(pm.pops)                  # the original model is not changed by the run: `save_model` refuses it until `gather!`
     pm.interrupted = true
     progress = pbar ? _start_progress(pm, nsteps) : nothing
-    elapsed = _run_workers!(pm, nsteps, workers, plastic, pin, progress)
+    elapsed = _run_workers!(pm, nsteps, workers, plastic, pin, progress, calls, flush)
+    calls === nothing || _check_original(calls)
     foreach(_check_sent_vectors, pm.parts)               # before the run is closed: the model stays marked as interrupted
     _close_records!(pm)
     plastic && foreach(part -> foreach(_take_weights!, part.learning), pm.parts)
@@ -361,20 +380,35 @@ function _seed_streams!(part::Partition, seed::Int)
 end
 
 # Run the loop on `workers` threads; returns its wall time in seconds.
-function _run_workers!(pm::PartitionedModel, nsteps::Int, workers::Int, plastic::Bool, pin::Bool, progress = nothing)
+function _run_workers!(pm::PartitionedModel, nsteps::Int, workers::Int, plastic::Bool, pin::Bool, progress = nothing, calls = nothing,
+                       flush::Bool = true)
     barrier = PartitionBarrier(workers)
     assignment = _assign_partitions(pm.nparts, workers)
     cores = pin && workers > 1 ? _cores(_thread_affinity()) : Int[]
     foreach(_read_parameters!, pm.parts)
+    subnormals = flush || get_zero_subnormals()          # without the keyword the workers compute as the calling thread
     start = time_ns()
     if workers == 1
-        _run_worker!(pm, 1, assignment[1], nsteps, barrier, plastic, cores, progress)
+        _run_worker!(pm, 1, assignment[1], nsteps, barrier, plastic, cores, progress, calls, subnormals)
     else
-        Threads.@threads :static for w in 1:workers
-            _run_worker!(pm, w, assignment[w], nsteps, barrier, plastic, cores, progress)
+        _throw_first_failure() do
+            _on_threads(w -> _run_worker!(pm, w, assignment[w], nsteps, barrier, plastic, cores, progress, calls, subnormals), workers)
         end
     end
     return (time_ns() - start) * 1e-9
+end
+
+# Run `f`; of the failures of several workers, throw the exception that stopped the others, as the serial loop does. The traces of all of them are shown as its cause.
+function _throw_first_failure(f)
+    try
+        f()
+    catch e
+        failures = e isa CompositeException ? e.exceptions : Any[e]
+        causes = [failure isa TaskFailedException ? failure.task.exception : failure for failure in failures]
+        k = findfirst(cause -> !(cause isa WorkerAborted), causes)
+        throw(causes[something(k, 1)])
+    end
+    return nothing
 end
 
 # Number of steps of the serial loop for the same arguments.

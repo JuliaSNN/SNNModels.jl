@@ -156,6 +156,7 @@ include("spiking_synapse.jl")
 include("rate_spike_synapse.jl")
 include("delay_kernels.jl")
 include("multi_receptor_synapse.jl")
+include("shuffle_targets.jl")
 
 """
     MetaPlasticityParameter <: AbstractConnectionParameter

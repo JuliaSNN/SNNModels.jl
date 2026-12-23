@@ -58,7 +58,7 @@ serial simulation. The partitions meet between the transmission and the update (
 mutable struct LocalRateSynapse{ST<:RateSynapse} <: AbstractConnection                   # mutable: passed by reference, as `ValueReader`
     const id::String
     const name::String
-    const param::RateSynapseParameter
+    param::RateSynapseParameter
     const rows::ST
     const columns::ST
     const positions::Vector{Int}
@@ -110,6 +110,13 @@ end
     @inbounds for k in eachindex(W, positions)
         W[k] = whole[positions[k]]
     end
+    return nothing
+end
+
+# The converse, after a `perturbation!`, which is given the rows: every partition writes the weights of its own.
+function _put_weights!(c::LocalRateSynapse)
+    view(c.columns.W, c.positions) .= c.rows.W
+    c.param = c.rows.param
     return nothing
 end
 

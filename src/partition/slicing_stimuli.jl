@@ -21,6 +21,9 @@ function _check_stimulus(s)
     return nothing
 end
 
+# Whether the stimulus drives neurons of the population `pop` that depend on its slices. Method: `BalancedStimulus`.
+_check_driven_neurons(s, pop) = nothing
+
 # ---- private copies of the parameters -------------------------------------------------------------------------------------------
 
 # Copies of the parameters of the stimuli `stims`. An object shared by several stimuli is shared by their copies too. None refers to the state of the
