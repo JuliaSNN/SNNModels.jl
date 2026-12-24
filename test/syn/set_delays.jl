@@ -67,15 +67,13 @@ end
             last_input = delays isa Vector && delays[4] == 0.25 ? [(2, 8.0), (10, 7.0)] : [(10, 15.0)]
             @test _arrivals(pre, post, syn, 20) == last_input
         end
-        # a spike in flight keeps its arrival step, for longer and shorter new delays
+        # a spike in flight is dropped, for longer and shorter new delays; the next one has the new delay
         for (old, new) in ((1.0, 2.0), (1.0, 0.25), (1.0, [0.25, 0.5, 2.0, 0.125]), ([0.25, 0.5, 1.0, 1.5], 0.125), ([0.25, 0.5, 1.0, 1.5], [1.5, 1.0, 0.5, 0.25]))
             pre, post, syn = pair(; rule...)
             set_delays!(syn, old)
-            expected = _arrivals(pre, post, deepcopy(syn), 1) == [] ? sort([(round(Int, d / 0.125), w) for (d, w) in zip(old isa Real ? fill(old, 4) : old, [1.0, 4.0, 2.0, 8.0])]) : nothing
-            pre, post, syn = pair(; rule...)
-            set_delays!(syn, old)
-            got = _arrivals(pre, post, syn, 40; change! = (syn, n) -> n == 2 ? set_delays!(syn, new) : syn)
-            old isa Real ? (@test got == [(8, 15.0)]) : (@test got == expected)
+            @test isempty(_arrivals(pre, post, syn, 40; change! = (syn, n) -> n == 2 ? set_delays!(syn, new) : syn))
+            steps = round.(Int, new ./ 0.125)
+            @test Set(first.(_arrivals(pre, post, syn, 40))) == Set(steps)
         end
     end
     # errors

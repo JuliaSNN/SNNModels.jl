@@ -34,7 +34,7 @@
 
 ### Added
 
-- `set_delays!(syn, delays)` sets the transmission delays of a synapse, one for all or one per synapse, also between runs. A write to `syn.param.delaytime` after the first step has no effect; this is now said in the docstring.
+- `set_delays!(syn, delays)` sets the transmission delays of a synapse, one for all or one per synapse, also between runs (the spikes in flight are dropped). A write to `syn.param.delaytime` after the first step has no effect; this is now said in the docstring.
 
 ## 2.6.4 - 2026-12-23
 

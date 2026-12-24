@@ -143,7 +143,7 @@ function SpikingSynapse(
         "presynaptic index out of range 1:$Npre (found $(minimum(j)) to $(maximum(j)))"))
     (n == 0 || (1 <= minimum(receptor) && maximum(receptor) <= nrec)) || throw(ArgumentError(
         "receptor index out of range 1:$nrec (the target has $nrec receptors; found $(minimum(receptor)) to $(maximum(receptor)))"))
-    isnothing(delaytime) || _check_delays(delaytime)
+    isnothing(delaytime) || _check_delay_values(delaytime)
     RT = _receptor_type(nrec)
     _check_int32_count(Npost, "number of postsynaptic neurons")
     _check_int32_count(n, "number of synapses of one connection")

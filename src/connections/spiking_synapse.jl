@@ -23,7 +23,7 @@ common to all synapses without LTP and STP delays the spike lists instead (`dela
 - `delaytime::Vector{FT}`: delay of each synapse (ms) in the CSC order of `W`, or one value common to all synapses.
 - `delaysteps::Vector{Int32}`: the same in steps of the `dt` of the last `forward!`.
 - `buffer::Matrix{FT}`: `Npost x (max(delaysteps) + 1)` ring of pending increments, indexed from `pos`; it has more columns after a change of
-  the delays or of the synapses that leaves increments with a longer delay in flight.
+  the synapses that leaves increments with a longer delay in flight.
 - `dt::Vector{FT}`: the step `delaysteps` was computed for (`NaN` before the first `forward!`).
 - `pos::Vector{Int}`: ring slot (0-based) of the current step.
 - `spike_ring::Vector{Vector{Int32}}`: spike lists of the last steps, one per column of `buffer` (spike-list path only).
@@ -54,8 +54,8 @@ end
     return max(Int32(0), unsafe_trunc(Int32, steps))
 end
 
-# Round the delays to steps of `dt` (up) and size the ring buffer; a no-op while `dt` and the delays are unchanged. `param.dt = NaN` marks new delays
-# or new synapses with the same `dt`: the increments in flight then keep their arrival step. They are dropped when `dt` changes the size of the buffer.
+# Round the delays to steps of `dt` (up) and size the ring buffer; a no-op while `dt` and the delays are unchanged. `param.dt = NaN` marks new
+# synapses with the same `dt`: the increments in flight then keep their arrival step. They are dropped when `dt` changes the size of the buffer.
 function _delay_steps!(param::SpikingSynapseDelayParameter, dt::AbstractFloat, Npost::Int)
     @unpack delaytime, delaysteps = param
     (param.dt[1] == dt && length(delaysteps) == length(delaytime)) && return nothing
@@ -100,7 +100,7 @@ function _resize_buffer!(param::SpikingSynapseDelayParameter, nslots::Int)
 end
 
 # Delays of the constructors: finite or not is checked with `dt` (`_delay_in_steps`), a negative one is an error here
-function _check_delays(delays)
+function _check_delay_values(delays)
     k = findfirst(d -> !(d >= 0), delays)
     isnothing(k) || throw(ArgumentError(
         "synaptic delays must be non-negative: found $(delays[k]) ms. For a distribution with negative values use a truncated one, e.g. `truncated(Normal(1.0, 1.0), 0.0, Inf)`"))
@@ -313,7 +313,7 @@ function SpikingSynapse(
         param = SpikingSynapseParameter()
     else
         # delays have the precision of the synapse whatever the element type of `delay_dist`
-        delaytime = FT.(_check_delays(rand(delay_dist, length(W))))
+        delaytime = FT.(_check_delay_values(rand(delay_dist, length(W))))
         # a delay common to all synapses is stored once (a new vector: `resize!` would keep the memory)
         length(delaytime) > 1 && allequal(delaytime) && (delaytime = delaytime[1:1])
         param = SpikingSynapseDelayParameter(; delaytime, VFT = Vector{FT}, MFT = Matrix{FT})
@@ -695,8 +695,8 @@ Set the transmission delays (ms) of a synapse that has delays, before or between
 delay per synapse in the CSC order of `c.W` (the order of `c.I`: by presynaptic, then postsynaptic neuron). This is the way to give every
 pair its own delay: build the synapse with any `delay_dist`, e.g. `Dirac(1.0)`, then set the delays.
 
-The new delays hold for the spikes emitted from the next step on. Spikes already in flight arrive at the step given by their old delay; in a
-multi-receptor synapse they are dropped. Writing to `c.param.delaytime` instead has no effect after the first step.
+The spikes in flight are dropped, as after a change of `dt`; the new delays hold for the spikes from the next step on. Writing to
+`c.param.delaytime` instead has no effect after the first step.
 
 An `ArgumentError` is thrown for negative delays, for a vector of the wrong length, and for a synapse built without delays.
 
@@ -716,10 +716,9 @@ _set_delays!(c, param::AbstractSpikingSynapseParameter, delays) = throw(Argument
 
 function _set_delays!(c, param::SpikingSynapseDelayParameter, delays)
     new = _new_delays(c, delays)
-    if !isempty(param.spike_ring)
-        # the spike lists hold no arrival times: the spikes in flight go to the buffer, at the arrival step of the old delay
-        _delay_buffer!(c, param, length(c.fireI))
-    end
+    empty!(param.spike_ring)
+    param.buffer = zeros(eltype(param.buffer), 0, 1)
+    param.drain[1] = 0
     param.delaytime = length(new) > 1 && allequal(new) ? new[1:1] : new
     param.dt[1] = NaN          # the steps are computed at the next `forward!`
     return c
@@ -729,7 +728,7 @@ end
 function _new_delays(c, delays)
     n = length(c.W)
     delays isa Real || length(delays) == n || throw(ArgumentError("set_delays!: $(length(delays)) delays for $n synapses"))
-    _check_delays(delays)
+    _check_delay_values(delays)
     FT = eltype(c.param.delaytime)
     return delays isa Real ? fill(FT(delays), n) : Vector{FT}(delays)
 end
