@@ -110,7 +110,7 @@ function _advance_emissions!(pm::PartitionedModel, c::SpikingSynapse, slice, lis
         efficacies = param.efficacy_ring[slot(m)] = fill(_no_efficacy(FT), length(spikes))
         advances || continue
         t = _time_steps_ago(clock, m)
-        _emit_efficacies!(vars, c.STPParam, spikes, last -> _whole_steps(t, last, dt), t)
+        _emit_efficacies!(vars, c.STPParam, spikes, last -> _rounded_interval(t, last, dt), t)
         efficacies .= view(vars._ρ, spikes)
         _relax_short_term!(vars, c.STPParam, dt)
     end
