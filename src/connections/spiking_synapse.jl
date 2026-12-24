@@ -695,7 +695,7 @@ Set the transmission delays (ms) of a synapse that has delays, before or between
 delay per synapse in the CSC order of `c.W` (the order of `c.I`: by presynaptic, then postsynaptic neuron). This is the way to give every
 pair its own delay: build the synapse with any `delay_dist`, e.g. `Dirac(1.0)`, then set the delays.
 
-The spikes in flight are dropped, as after a change of `dt`; the new delays hold for the spikes from the next step on. Writing to
+The spikes in flight are dropped; the new delays hold for the spikes from the next step on. Writing to
 `c.param.delaytime` instead has no effect after the first step.
 
 An `ArgumentError` is thrown for negative delays, for a vector of the wrong length, and for a synapse built without delays.

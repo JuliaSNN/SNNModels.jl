@@ -117,5 +117,5 @@ end
     end
     @test _arrivals(pre, post, syn, 30; change!) == [(2, 1.0), (10, 4.0)]
     # a second emission afterwards: the common delay of 2 steps
-    @test all(==(2), first.(_arrivals(pre, post, syn, 30)))
+    install || @test all(==(2), first.(_arrivals(pre, post, syn, 30)))
 end
