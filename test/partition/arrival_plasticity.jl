@@ -258,6 +258,61 @@ end
     end
 end
 
+# The switch of a rule on the partitions between two runs. The long-term rule is followed at the arrival. The short-term one with one delay per pair belongs to the step
+# of the emission, which the partitions do not know: refused, also when only one partition is switched.
+@testset "a rule switched on the partitions between two runs by blocks" begin
+    run!(pm) = train!(pm, 6.0f0; workers = available_workers(2), pin = false)
+    switch_net!(net, switch!, state) = switch!(net.C[1], state)
+    switch_parts!(pm, switch!, state; parts = pm.parts) = foreach(part -> switch!(part.C[1], state), parts)
+
+    for state in (false, true)
+        build(delay) = (net = plastic_network(PLASTIC[1][2], delay); foreach(switch! -> switch_net!(net, switch!, !state), (set_STP!, set_LTP!)); net)
+        split(net, clock) = partition(net.P, net.C, net.S, 2; dt = PDT, exchange = :block, D = 5, time = clock)
+
+        for (switch!, delay) in ((set_LTP!, :het), (set_LTP!, 8), (set_STP!, 8))
+            A, clock = build(delay), Time(; dt = PDT)
+            run_serial!(A; chunks = [6.0f0], plastic = true, time = clock)
+            switch_net!(A, switch!, state)
+            run_serial!(A; chunks = [6.0f0], plastic = true, time = clock)
+            B, clock = build(delay), Time(; dt = PDT)
+            pm = split(B, clock)
+            run!(pm)
+            switch_parts!(pm, switch!, state)
+            run!(pm)
+            gather!(pm)
+            @test (switch!, delay, full_differences(A, B)) == (switch!, delay, String[])
+        end
+
+        # short-term rule, one delay per pair: the spikes emitted in the last run follow the switch of that run
+        B, clock = build(:het), Time(; dt = PDT)
+        pm = split(B, clock)
+        run!(pm)
+        switch_parts!(pm, set_STP!, state; parts = pm.parts[2:2])
+        @test_throws ArgumentError run!(pm)
+        switch_parts!(pm, set_STP!, state)
+        @test_throws "gather!" run!(pm)
+        gather!(pm)
+        A = run_serial!(build(:het); chunks = [6.0f0], plastic = true)
+        switch_net!(A, set_STP!, state)
+        @test full_differences(A, B) == String[]
+        switch_parts!(pm, set_STP!, !state)                                        # refused before the run: switched back, the model can go on
+        @test run!(pm) isa Real
+    end
+end
+
+# With the short-term rule switched off nothing follows the emissions, so the mode may change.
+@testset "sim! and train! in turn by blocks, the short-term rule switched off" begin
+    build() = (net = plastic_network(PLASTIC[1][2], :het); set_STP!(net.C[1], false); net)
+    turns = (true, false, true)
+    A, clock = build(), Time(; dt = PDT)
+    foreach(plastic -> run_serial!(A; chunks = [6.0f0], plastic, time = clock), turns)
+    B, clock = build(), Time(; dt = PDT)
+    pm = partition(B.P, B.C, B.S, 3; dt = PDT, exchange = :block, D = 5, time = clock)
+    foreach(plastic -> (plastic ? train! : sim!)(pm, 6.0f0; workers = available_workers(3), pin = false), turns)
+    gather!(pm)
+    @test full_differences(A, B) == String[]
+end
+
 # ---- services ------------------------------------------------------------------------------------------------------------------------------
 
 @testset "gather! before a run, and twice" begin

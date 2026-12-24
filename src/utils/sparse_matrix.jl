@@ -622,7 +622,8 @@ The per-synapse arrays are resized and reordered with the synapses: the short-te
 delay; in the second form every stored synapse keeps its values (its CSC position may change).
 The plasticity variables are per neuron and are not affected, except the presynaptic traces of a synapse with a long-term rule and one delay per pair, which
 are per synapse and move with it (0 for a new synapse). Spikes in flight arrive through the new connectivity, except those of a synapse with one delay per pair,
-no rule and constant weights (see `SpikingSynapseDelayParameter`). For a `SpikingSynapse`, an efficacy
+no rule and constant weights (see `SpikingSynapseDelayParameter`). If the time step changes too, before the next step of the synapse, the spikes in flight
+follow the rule for a new `dt` of the same docstring. For a `SpikingSynapse`, an efficacy
 `ρ` that is not stored stays not stored, `J`/`index` are rebuilt only if they were present or a
 rule needs them, and equal delays are stored once.
 """
@@ -710,7 +711,7 @@ function _sort_columns!(c)
     hasfield(typeof(c), :chunkptr) && invalidate_chunk_ptr!(c.chunkptr)
     if delays !== nothing
         _store_common_delay_once!(c.param)
-        c.param.dt[1] = NaN32                 # the delays in steps and the ring buffer are rebuilt at the next forward!
+        _forget_delay_steps!(c.param)         # they and the ring buffer are rebuilt at the next forward!
         invalidate_arrivals!(c)
     end
     return nothing
@@ -791,7 +792,7 @@ function _remap_synapse_state!(c, perm::AbstractVector{<:Integer}, nold::Integer
             c.param.delaytime[s] = perm[s] > 0 ? old[perm[s]] : d0
         end
         _store_common_delay_once!(c.param)
-        c.param.dt[1] = NaN32   # the delays in steps and the ring buffer are rebuilt at the next forward!
+        _forget_delay_steps!(c.param)   # they and the ring buffer are rebuilt at the next forward!
         invalidate_arrivals!(c)
     end
     for x in _traces_per_synapse(c)

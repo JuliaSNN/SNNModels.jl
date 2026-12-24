@@ -229,7 +229,7 @@ function _check_request(pm::PartitionedModel, nsteps, plastic, workers, perturba
         "run_partitioned!: neurons_per_thread must be 0 (the partitions replace the threaded loops)"))
     nsteps % pm.D == 0 || throw(ArgumentError("run_partitioned!: nsteps = $nsteps must be a multiple of the exchange period D = $(pm.D)"))
     pm.nparts == 1 || _check_clock(pm)
-    _check_mode_kept(pm, plastic)
+    _check_emission_rules_kept(pm, plastic)
     1 <= workers <= pm.nparts || throw(ArgumentError(
         "run_partitioned!: workers = $workers must be between 1 and the number of partitions $(pm.nparts)"))
     Threads.nthreads() >= workers || throw(ArgumentError(
@@ -324,7 +324,7 @@ function _run_split!(pm::PartitionedModel, nsteps::Int, duration, workers::Int, 
     plastic && foreach(part -> foreach(_take_weights!, part.learning), pm.parts)
 
     pm.nblocks += nsteps ÷ pm.D
-    nsteps > 0 && (pm.last_mode = plastic ? :train : :sim)
+    nsteps > 0 && (pm.emission_rules = [_follows_emissions(c, plastic) for c in pm.parts[1].C])
     update_time!(pm.time, pm.parts[1].time)
     merge && merge_records!(pm)
     pm.interrupted = false

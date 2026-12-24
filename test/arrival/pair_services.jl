@@ -7,12 +7,13 @@ Outputs   tests: rewiring, another rule, another time step, copy and file. The s
 @isdefined(PAIR_RULES) || include("pair_delays.jl")
 const SA = ASM.SparseArrays
 
-# three presynaptic neurons, four targets, delays in steps of 0.1 ms
+# three presynaptic neurons, four targets, delays in steps of 0.1 ms: one per pair, or a number for all pairs
 service_synapse(; ltp = NoLTP(), stp = NoSTP(), delays = [12, 3, 7, 12, 0, 9]) = begin
     W = SA.sparse([1, 2, 3, 1, 4, 2], [1, 1, 2, 2, 3, 3], Float32[1, 2, 4, 8, 16, 32], 4, 3)
-    c = SpikingSynapse(Identity(N = 3), Identity(N = 4), :g; conn = W, delay_dist = ASM.Uniform(0.5, 1.5), LTPParam = ltp, STPParam = stp)
+    c = SpikingSynapse(Identity(N = 3), Identity(N = 4), :g; conn = W, LTPParam = ltp, STPParam = stp,
+                       delay_dist = delays isa Number ? ASM.Dirac(delays / 10) : ASM.Uniform(0.5, 1.5))
     # `W` in CSC order: (1,1), (2,1), (1,2), (3,2), (2,3), (4,3)
-    c.param.delaytime = Float32.(delays ./ 10)
+    delays isa Number || (c.param.delaytime = Float32.(delays ./ 10))
     c
 end
 const QUIET_RULE = STDPGerstner(A_pre = 0.0, A_post = 0.0, Wmax = 100.0)               # leaves the weights as they are
@@ -166,6 +167,34 @@ end
     @test arrivals(0.25f0, 0.3f0) == [(4, 2), (6, 1), (14, 2), (16, 1)]        # the same steps: nothing changes
     @test arrivals(0.34f0, 0.4f0) == [(13, 2), (15, 1)]                       # 3 steps for the longest delay before and after, but 1 instead of 2
     @test arrivals(0.25f0, 0.2f0) == [(14, 2), (17, 1)]
+end
+
+# A rewiring that leaves every synapse where it is: whatever its order with a new time step, the deliveries are those of the synapse that is not rewired, dropped or
+# not. The delays of 1 and 0.4 ms are 4 and 2 steps of 0.25 and of 0.3 ms, but 5 and 2 steps of 0.2 ms.
+@testset "another time step and a rewiring, $(kind) delay: $name" for kind in ("common", "one per pair"), (name, ltp, stp, weights_change) in (
+    ("long-term rule", QUIET_RULE, NoSTP(), false), ("short-term rule", NoLTP(), MarkramSTPParameterEvent(), false),
+    ("both kinds of rules", QUIET_RULE, MarkramSTPParameterEvent(), false),
+    ("no rule", NoLTP(), NoSTP(), false), ("no rule, weights that change", NoLTP(), NoSTP(), true))
+
+    build() = begin
+        c = service_synapse(; ltp, stp, delays = kind == "common" ? 10 : [10, 4, 10, 10, 4, 4])
+        weights_change && ASM.expect_weight_changes!(c)
+        c
+    end
+    in_place(c) = (ASM.update_sparse_matrix!(c); c)
+    by_matrix(c) = (ASM.update_sparse_matrix!(c, SA.sparse(Int.(c.I), Int.(ASM._presyn_index(c)), copy(c.W), 4, 3)); c)
+
+    emitted = Dict(2 => [1], 3 => [2], 12 => [1, 3])
+    run(second_dt, events) = first(deliveries!(build(), 1:20, emitted; events, dt = n -> n < 4 ? 0.25f0 : second_dt))
+    for second_dt in (0.3f0, 0.2f0)
+        untouched = run(second_dt, Dict{Int,Function}())
+        # the first spike is kept with 0.3 ms and dropped with 0.2 ms
+        @test any(arrival -> arrival[1] < 12, keys(untouched)) == (second_dt == 0.3f0)
+        # rewired one step before the new time step, together with it, and one step later
+        for rewire in (in_place, by_matrix), step in (3, 4, 5)
+            @test run(second_dt, Dict{Int,Function}(step => rewire)) == untouched
+        end
+    end
 end
 
 @testset "another time step, one common delay" begin

@@ -5,9 +5,9 @@ Purpose   With `exchange = :block` a partition gets a spike `D` steps after its 
           synapses do at an arrival (delivery, long-term rules, traces) is then the same as in the serial run. What belongs to the emission is `D` steps late:
           the short-term state of the presynaptic neurons, which advances with the emitted spikes when each pair has its own delay.
 
-Inputs    the original synapses at the call of `partition`; the slices, the exchange buffers and the mode of the last run at `gather!`.
-Outputs   `_shortened_delays` (delay parameter of the slices), `_start_late!` (short-term state of a slice), `_check_mode_kept` (a change of mode that the
-          partitions cannot follow), `_check_block_monitors` (what they record late), `_advance_emissions!` (short-term state and efficacies at `gather!`).
+Inputs    the original synapses at the call of `partition`; the slices, the exchange buffers and the rules of the last run at `gather!`.
+Outputs   `_shortened_delays` (delay parameter of the slices), `_start_late!` (short-term state of a slice), `_check_emission_rules_kept` (a change of mode or
+          of `set_STP!` that the partitions cannot follow), `_check_block_monitors` (what they record late), `_advance_emissions!` (short-term state and efficacies at `gather!`).
 
 In the frame of a slice every emission is `D` steps later than in the serial run:
   - at the start the time of the last spike of each neuron is moved by `D` steps, and the state does not relax during the first `D` steps (`idle`): the spikes of
@@ -34,17 +34,22 @@ end
 
 # ---- what is refused ----------------------------------------------------------------------------------------------------------------------
 
-# The short-term state follows the mode of the step of the emission. The spikes of the last `D` steps reach the partitions in the next run, which would have to treat
-# them by the mode of the last one.
-function _check_mode_kept(pm::PartitionedModel, plastic::Bool)
-    mode = plastic ? :train : :sim
-    (pm.exchange === :in_step || pm.nparts == 1 || pm.last_mode in (:none, mode)) && return nothing
-    names = [c.name for c in pm.conns if _efficacy_travels(c)]
-    isempty(names) || throw(ArgumentError(
-        "run_partitioned!: the last run was made with $(pm.last_mode)!, this one is $(mode)!, and the synapse(s) $names have a short-term rule and a different delay " *
-        "for each pair: the rule follows the mode in which a spike is emitted, which the partitions do not know with exchange = :block for the spikes of " *
-        "the last $(pm.D) steps. Call `gather!`, then continue with the model itself or `partition` it again with exchange = :in_step"))
-    return nothing
+# Whether the short-term state of the presynaptic neurons advances with the spikes that are emitted in a run (`plastic`: `train!`).
+_follows_emissions(c, plastic::Bool) = false
+_follows_emissions(c::SpikingSynapse, plastic::Bool) = plastic && _efficacy_travels(c) && any(c.STPVars.active)
+
+# The spikes of the last `D` steps reach the partitions in the next run, but belong to the short-term rule as it was when they were emitted: running, or not (`sim!`,
+# `set_STP!`). A slice has no record of that, so the rule must stay as it was in the last run, in all partitions.
+function _check_emission_rules_kept(pm::PartitionedModel, plastic::Bool)
+    (pm.exchange === :in_step || pm.nparts == 1 || isempty(pm.emission_rules)) && return nothing
+    changed = [k for k in eachindex(pm.conns) if any(part -> _follows_emissions(part.C[k], plastic) != pm.emission_rules[k], pm.parts)]
+    isempty(changed) && return nothing
+    names, before = [pm.conns[k].name for k in changed], [pm.emission_rules[k] ? "on" : "off" for k in changed]
+    throw(ArgumentError(
+        "run_partitioned!: the synapse(s) $names have a short-term rule and a different delay for each pair. In the last run the rule was $before; this run " *
+        "($(plastic ? "train!" : "sim!")) changes that. The rule belongs to the step in which a spike is emitted, which the partitions do not know with " *
+        "exchange = :block for the spikes of the last $(pm.D) steps. Call `gather!`, then continue with the model itself or `partition` it again with " *
+        "exchange = :in_step"))
 end
 
 """
@@ -98,7 +103,7 @@ function _advance_emissions!(pm::PartitionedModel, c::SpikingSynapse, slice, lis
         param.efficacy_ring[slot(m)] = length(efficacies) == length(lists[m+1]) ? efficacies : fill(_no_efficacy(FT), length(lists[m+1]))
     end
 
-    advances = pm.nblocks > 0 && pm.last_mode === :train && any(vars.active)
+    advances = !isempty(pm.emission_rules) && pm.emission_rules[findfirst(x -> x === c, pm.conns)]    # as in the run, whatever the switch is now
     dt = _step_dt(c, pm.dt)
     for m in min(pm.D, nslots)-1:-1:0                       # the last period, oldest step first
         spikes = lists[m+1]

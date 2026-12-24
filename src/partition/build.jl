@@ -137,8 +137,11 @@ is subject to the same condition. The condition assumes vectors of at most 16 `F
 Refused with an `ArgumentError` when `exchange = :block`: a synapse without delay, connections of rate units, a turnover rule, a model with spikes in
 flight, and the monitors of what a partition does not hold as the serial run does: `fireJ` and the delays of a synapse, and, for a synapse with a
 different delay for each pair, the state of its short-term rule (`u`, `x`, `_ρ`, `last_spike`). With such a synapse and rule all runs of the
-partitioned model must have the same mode, `sim!` or `train!`: the short-term state follows the mode in which a spike is emitted.
-`gather!` writes the state of the serial run in all cases that are accepted, except that of a multi-receptor synapse.
+partitioned model must have the same mode, `sim!` or `train!`, and `set_STP!` must not change on the partitions between two runs: the short-term state follows
+the mode and the switch of the step in which a spike is emitted. If the short-term rule is off, the mode may change.
+`gather!` writes the state of the serial run in all cases that are accepted, except that of a multi-receptor synapse. After a `reset_time!` between two runs, the
+stored times of the last spikes (`last_spike`, `last_pre`, `last_post`) agree with those of the serial run up to the rounding of the clock, not in every bit; the
+weights, traces and efficacies are the same.
 
 # Random numbers
 The stream of the model starts from the stream of the calling task at the call of `partition`, so `Random.seed!` before the call sets it.
@@ -257,7 +260,7 @@ function partition(P::AbstractVector, C::AbstractVector, S::AbstractVector, npar
     end
     return PartitionedModel(Int(nparts), exchange, streams, D, dt, parts, pops, conns, stims, slices, sources, outboxes, in_order, turnovers,
                             monitors, map(_monitor_settings, pops), conn_monitors, map(_monitor_settings, conns), stim_monitors, map(_monitor_settings, stims),
-                            layouts, conn_layouts, time, 0, :none, false)
+                            layouts, conn_layouts, time, 0, Bool[], false)
 end
 
 _is_monitored(x) = !isempty(get(x.records, :data, ()))
@@ -275,7 +278,7 @@ function _unsplit_model(P, C, S, dt::FT, exchange::Symbol, streams::Symbol, time
     return PartitionedModel(1, exchange, streams, 1, dt, [whole], pops, conns, stims,
                             Vector{NeuronList}[[1:Int(p.N)] for p in pops], Int[], Vector{Outbox}[], Bool[], WholeTurnover[],
                             Vector{MonitoredVariable}[], Dict{Symbol,Vector{Int}}[], Vector{MonitoredVariable}[], Dict{Symbol,Vector{Int}}[],
-                            Vector{MonitoredVariable}[], Dict{Symbol,Vector{Int}}[], PartitionLayout[], PartitionLayout[], time, 0, :none, false)
+                            Vector{MonitoredVariable}[], Dict{Symbol,Vector{Int}}[], PartitionLayout[], PartitionLayout[], time, 0, Bool[], false)
 end
 
 # Partition `p` of `network` (see `partition`: the parts of the model, the slices and what the partitions are cut from).

@@ -25,7 +25,7 @@ ring buffer indexed by arrival step. For weights that you change yourself during
 
 # Fields
 - `delaytime::Vector{FT}`: delay of each synapse (ms) in the CSC order of `W`, or one value common to all synapses.
-- `delaysteps::Vector{Int32}`: the same in steps of the `dt` of the last `forward!`.
+- `delaysteps::Vector{Int32}`: the same in steps of the `dt` of the last `forward!`; empty after a rewiring, until the next `forward!`.
 - `buffer::Matrix{FT}`: `Npost x (max(delaysteps) + 1)` ring of pending increments, indexed from `pos` (one delay per pair and constant weights).
 - `dt::Vector{FT}`: the step `delaysteps` was computed for (`NaN` before the first `forward!`).
 - `pos::Vector{Int}`: ring slot (0-based) of the current step.
@@ -75,23 +75,30 @@ function _drop_spikes_in_flight!(param::SpikingSynapseDelayParameter)
     return nothing
 end
 
+# Whether every delay has the same number of steps with `dt` as with the last time step, so that the spikes in flight keep their arrival steps. The delays are
+# those of the present synapses, also after a rewiring.
+function _keeps_delay_steps(param::SpikingSynapseDelayParameter, dt::AbstractFloat)
+    last_dt = param.dt[1]
+    (isnan(last_dt) || last_dt == dt) && return true              # `NaN`: no step yet
+    return all(delay -> _delay_in_steps(delay, last_dt) == _delay_in_steps(delay, dt), param.delaytime)
+end
+
+# The synapses have been rewired: their delays in steps are computed at the next step. `dt` stays, it is the time step of the spikes in flight.
+_forget_delay_steps!(param::SpikingSynapseDelayParameter) = (empty!(param.delaysteps); nothing)
+
 # Round the delays to steps of `dt` (up) and size the ring buffer; a no-op while `dt` and the delays are unchanged.
 function _delay_steps!(param::SpikingSynapseDelayParameter, dt::AbstractFloat, Npost::Int)
     @unpack delaytime, delaysteps = param
     (param.dt[1] == dt && length(delaysteps) == length(delaytime)) && return nothing
-    same_dt = isnan(param.dt[1]) || param.dt[1] == dt      # `NaN` after a rewiring
-    same_delays = length(delaysteps) == length(delaytime)
+    _keeps_delay_steps(param, dt) || _drop_spikes_in_flight!(param)
     resize!(delaysteps, length(delaytime))
     for s in eachindex(delaytime)
-        steps = _delay_in_steps(delaytime[s], dt)
-        same_delays &= delaysteps[s] == steps
-        delaysteps[s] = steps
+        delaysteps[s] = _delay_in_steps(delaytime[s], dt)
     end
-    same_dt || same_delays || _drop_spikes_in_flight!(param)
     nslots = Int(isempty(delaysteps) ? 0 : maximum(delaysteps)) + 1
     size(param.buffer, 2) == nslots || (param.buffer = zeros(eltype(param.buffer), 0, nslots))   # rows: _delay_buffer!
-    # other delays for the same step: the spikes in flight are kept; with another step their arrival steps no longer exist
-    same_dt && length(delaytime) > 1 && !isempty(param.spike_ring) && length(param.spike_ring) != nslots && _keep_recent_lists!(param, nslots)
+    # another longest delay, after a rewiring: the lists of the spikes that are still in flight move to a ring of the new size
+    length(delaytime) > 1 && !isempty(param.spike_ring) && length(param.spike_ring) != nslots && _keep_recent_lists!(param, nslots)
     param.events.valid = false
     param.pos[1] = clamp(param.pos[1], 0, nslots - 1)
     param.dt[1] = dt
