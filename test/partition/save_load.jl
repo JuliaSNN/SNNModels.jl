@@ -69,7 +69,7 @@ end
         gather!(pm)
 
         clear_records!(model_of(A, clockA)); clear_records!(loaded)             # the loaded model records only its second part
-        @test (nparts, serial_differences(A, L; records = false)) == (nparts, String[])
+        @test (nparts, full_differences(A, L; records = false)) == (nparts, String[])
         @test get_time(loaded.time) ≈ get_time(clockA)
     end
 end

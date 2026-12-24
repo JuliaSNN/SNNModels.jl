@@ -83,7 +83,7 @@ block_run!(net, nparts, D, steps; dt, time, owners = nothing) =
         duration = Float32(next_steps * dt)
         exchange === :serial ? run_serial!(B; chunks = [duration], dt, time = clock) :
             gather!(run_partitions!(B, 2; chunks = [duration], dt, time = clock, assignment = assign(B, 2, random_owners)))
-        @test (nparts, exchange, serial_differences(A, B)) == (nparts, exchange, String[])
+        @test (nparts, exchange, full_differences(A, B)) == (nparts, exchange, String[])
     end
     @test length(fire_events(A.P[1])[1]) > 300
 end
@@ -98,7 +98,7 @@ end
     sim!(pm, Float32(80PDT); workers = available_workers(3), pin = false)
     gather!(pm)
     gather!(pm)                                                               # the queues are made again, not added to
-    @test waiting(A.C[1]) == waiting(B.C[1]) && serial_differences(A, B) == String[]
+    @test waiting(A.C[1]) == waiting(B.C[1]) && full_differences(A, B) == String[]
 end
 
 @testset "one period, and a run shorter than the delays" begin
@@ -120,7 +120,7 @@ end
     A, B, clock = run_serial!(build(); chunks = [Float32(160PDT)]), build(), Time()
     gather!(block_run!(B, 3, 8, 80; dt = PDT, time = clock))
     run_serial!(B; chunks = [Float32(80PDT)], time = clock)
-    @test serial_differences(A, B) == String[]
+    @test full_differences(A, B) == String[]
 end
 
 @testset "spikes in flight: refused with an exchange period, as in a single-receptor synapse, delay $delay" for delay in (i -> 8, i -> rand(8:20))

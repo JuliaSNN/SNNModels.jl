@@ -4,10 +4,12 @@ Test networks, serial and partitioned runs, and the exact comparison of the two.
 Inputs    seeds, sizes and rules of the test networks.
 Outputs   `ei_network`, `tripod_network`, `source_network`, `relay_network`, `rate_network`, `alpha_network`,
           `mixed_network` (networks), `run_serial!`,
-          `run_partitions!` (runs), `differences` (names of the quantities that differ between two runs), `test_exact` (the tests that a partitioned run equals the serial one), `OWNERS` (assignments of neurons).
+          `run_partitions!` (runs), `differences` (names of the quantities that differ between a serial network and partitions), `full_differences` (between two networks that hold
+          their own state: `full_differences.jl`), `test_exact` (the tests that a partitioned run equals the serial one), `OWNERS` (assignments of neurons).
 =#
 using Test, Random, Statistics
 using SNNModels
+using SNNModels: partition           # not exported
 @load_units
 const PSM = SNNModels
 # Time step (ms) of the partition tests; `test_exact` repeats its runs with the other one of `TIME_STEPS`. 0.1 ms is not a binary number, 0.125 ms is.
@@ -354,10 +356,14 @@ function test_exact(build; plastic = false, exchange = :in_step, owners = nothin
         B = build()
         pm = run_partitions!(B, nparts; chunks, plastic, exchange, assignment = assign(B, nparts, owners))
         @test isempty(differences(A, B, pm))
+        gather!(pm)
+        @test full_differences(A, B) == String[]
     end
     A2, B = run_serial!(build(); chunks = split, plastic), build()
     pm = run_partitions!(B, 5; workers = available_workers(2), chunks = split, plastic, exchange, assignment = assign(B, 5, owners))
     @test isempty(differences(A2, B, pm))
+    gather!(pm)
+    @test full_differences(A2, B) == String[]
 
     # the other time step, with fewer partitions
     dt = only(filter(!=(PDT), TIME_STEPS))
@@ -382,20 +388,4 @@ function with_threads(check, n::Int, what::String)
     return nothing
 end
 
-# differences between two serial networks: every array of the populations, synapses and stimuli, and the records unless `records` is false (a loaded model
-# has none)
-function serial_differences(A, B; records = true)
-    whole(net) = (; pops = net.P, conns = net.C, slices = [[1:Int(p.N)] for p in net.P], parts = [(; id = 1, P = net.P, C = net.C, S = net.S)])
-    out = vcat(records ? record_differences(A, B) : String[], population_differences(A, whole(B)))
-    # the regime of a random population and its spike list decide what the next step draws and clears
-    for (p, q) in zip(A.P, B.P)
-        p isa Union{PoissonPopulation,VariablePoisson,InhomogeneousPoisson} || continue
-        list(s) = (s.fed, s.idx[1:(s.fed ? s.n : 0)])
-        list(p.spikes) == list(q.spikes) || push!(out, "$(p.name) spikes")
-    end
-    for (c, q) in zip(A.C, B.C), f in fieldnames(typeof(c))
-        x, y = getfield(c, f), getfield(q, f)
-        f in (:fireI, :fireJ, :v_post, :g) || !(x isa AbstractVector{<:Number}) || note!(out, "$(nameof(typeof(c))) $f", x, y)
-    end
-    return out
-end
+include("full_differences.jl")
