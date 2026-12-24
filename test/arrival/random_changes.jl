@@ -4,6 +4,8 @@ Random sequences of changes of a synapse with transmission delays, against an in
 Purpose   The changes (rewiring, another time step, `sim!` and `train!` steps, weights, copy to a file) are tested one by one elsewhere; here they come in any order,
           several between two steps, while spikes are in flight.
 
+Inputs    seeds; the synapses `SYNAPSES`, by their rules and the form of their delays; the changes `rewire!`, `scale_weights!` and those of `first_difference`.
+
 Method    `Account` knows the synapses as a list of pairs with a weight and a delay, and the spikes that were emitted. It calls no function of the package but the
           rounding of a delay to steps. The weights are powers of two, so that all sums are exact and the deliveries can be compared with `==`.
 Outputs   tests: the input of every target in every step.
@@ -94,24 +96,33 @@ end
 
 # ---- one sequence ------------------------------------------------------------------------------------------------------------------------------
 
-# (name, long-term rule, weights that are expected to change, one common delay)
-const SYNAPSES = [("one delay per pair, constant weights", NoLTP(), false, false), ("one delay per pair, weights that change", NoLTP(), true, false),
-                  ("one delay per pair, a rule", QUIET_RULE, true, false), ("one common delay", NoLTP(), true, true), ("one common delay, a rule", QUIET_RULE, true, true)]
+# Rules that leave the weights and the input as they are, and move their state: amplitudes 0; an efficacy of 1 for every spike (all resources used, back at the next step).
+const WIDE = (; Wmin = 0.0, Wmax = 1.0f30)
+const PAIR_RULE, VOLTAGE_RULE_OFF = STDPGerstner(; A_pre = 0.0, A_post = 0.0, WIDE...), vSTDPParameter(; A_LTD = 0.0, A_LTP = 0.0, WIDE...)
+const FULL_EFFICACY = MarkramSTPParameterEvent(U = 1.0, τD = 1.0f-3, τF = 1.0f-3)
 
-function synapse_and_account(rng, rule, weights_change, common)
+# (name, long-term rule, short-term rule, weights that are expected to change, one common delay)
+const SYNAPSES = [
+    ("one delay per pair, constant weights", NoLTP(), NoSTP(), false, false), ("one delay per pair, weights that change", NoLTP(), NoSTP(), true, false),
+    ("one delay per pair, a rule", PAIR_RULE, NoSTP(), true, false), ("one delay per pair, deferred weights", VOLTAGE_RULE_OFF, NoSTP(), true, false),
+    ("one delay per pair, a short-term rule", NoLTP(), FULL_EFFICACY, true, false),
+    ("one delay per pair, both kinds of rules", VOLTAGE_RULE_OFF, FULL_EFFICACY, true, false),
+    ("one common delay", NoLTP(), NoSTP(), true, true), ("one common delay, a rule", PAIR_RULE, NoSTP(), true, true),
+    ("one common delay, both kinds of rules", VOLTAGE_RULE_OFF, FULL_EFFICACY, true, true)]
+
+function synapse_and_account(rng, ltp, stp, weights_change, common)
     pairs = Dict((i, j) => (; weight = random_weight(rng), delay = rand(rng, 0:14) / 10.0f0) for i in 1:N_POST, j in 1:N_PRE if rand(rng) < 0.5)
     get!(pairs, (1, 1), (; weight = 1.0f0, delay = 0.7f0))
     get!(pairs, (2, 1), (; weight = 1.0f0, delay = 0.3f0))
     common_delay = common ? pairs[(1, 1)].delay : nothing
     common && map!(pair -> (; pair.weight, delay = common_delay), values(pairs))
 
-    c = SpikingSynapse(Identity(N = N_PRE), Identity(N = N_POST), :g; conn = matrix_of(pairs), LTPParam = with_wide_bounds(rule),
+    c = SpikingSynapse(Identity(N = N_PRE), Identity(N = N_POST), :g; conn = matrix_of(pairs), LTPParam = ltp, STPParam = stp,
                        delay_dist = common ? ASM.Dirac(common_delay) : ASM.Uniform(0.5, 1.5))
     common || (c.param.delaytime = [pairs[(Int(c.I[s]), Int(j))].delay for (s, j) in enumerate(ASM._presyn_index(c))])
     weights_change && ASM.expect_weight_changes!(c)
     return c, Account(; pairs, common_delay, increments = !weights_change)
 end
-with_wide_bounds(rule) = rule isa NoLTP ? rule : STDPGerstner(A_pre = 0.0, A_post = 0.0, Wmax = 1.0f30)
 
 function one_step!(c, clock, dt, spikes, plastic)
     c.fireJ .= in.(1:N_PRE, Ref(spikes))
@@ -126,9 +137,9 @@ function one_step!(c, clock, dt, spikes, plastic)
 end
 
 # The first step in which the input is not the expected one, with the changes made until then; `nothing` if there is none.
-function first_difference(seed, rule, weights_change, common; files)
+function first_difference(seed, kind...; files)
     rng = MersenneTwister(seed)
-    c, account = synapse_and_account(rng, rule, weights_change, common)
+    c, account = synapse_and_account(rng, kind...)
     clock, dt, changes = Time(), 0.1f0, String[]
     note(change, step) = push!(changes, "$change before step $step")
     for step in 1:N_STEPS
@@ -138,7 +149,7 @@ function first_difference(seed, rule, weights_change, common; files)
         end
         rand(rng) < 0.05 && (ASM.update_sparse_matrix!(c); note("sorting", step))
         rand(rng) < 0.08 && (dt = rand(rng, DT_CHOICES); note("dt = $dt", step))
-        weights_change && rand(rng) < 0.05 && (scale_weights!(c, account); note("weights", step))
+        !account.increments && rand(rng) < 0.05 && (scale_weights!(c, account); note("weights", step))
         files && rand(rng) < 0.05 && ((c, clock) = saved_and_loaded(c, clock); note("file", step))
 
         spikes = filter(_ -> rand(rng) < 0.3, 1:N_PRE)
@@ -148,9 +159,9 @@ function first_difference(seed, rule, weights_change, common; files)
     return nothing
 end
 
-@testset "random changes, $name" for (name, rule, weights_change, common) in SYNAPSES
-    @test filter(!isnothing, [first_difference(seed, rule, weights_change, common; files = false) for seed in 1:1500]) == []
+@testset "random changes, $name" for (name, kind...) in SYNAPSES
+    @test filter(!isnothing, [first_difference(seed, kind...; files = false) for seed in 1:1500]) == []
     with_logger(NullLogger()) do
-        @test filter(!isnothing, [first_difference(seed, rule, weights_change, common; files = true) for seed in 1:12]) == []
+        @test filter(!isnothing, [first_difference(seed, kind...; files = true) for seed in 1:12]) == []
     end
 end

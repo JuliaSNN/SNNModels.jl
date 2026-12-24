@@ -693,6 +693,7 @@ function _sort_columns!(c)
     delays = hasfield(typeof(c), :param) && hasfield(typeof(c.param), :delaytime) ? c.param.delaytime : nothing
     ρ = hasfield(typeof(c), :ρ) ? c.ρ : nothing
     traces = _traces_per_synapse(c)
+    trace_values = map(x -> similar(x, longest), traces)       # in the precision of each trace, which may be higher than that of `W`
     for j in 1:(length(colptr)-1)
         rows = Int(colptr[j]):(Int(colptr[j+1])-1)
         _is_sorted_column(I, rows) && continue
@@ -701,7 +702,7 @@ function _sort_columns!(c)
         _permute_column!(c.W, rows, perm, values)
         _permute_column!(ρ, rows, perm, values)
         _permute_column!(delays, rows, perm, values)
-        foreach(x -> _permute_column!(x, rows, perm, values), traces)
+        foreach((x, scratch) -> _permute_column!(x, rows, perm, scratch), traces, trace_values)
         @assert _is_sorted_column(I, rows) "duplicate synapses after rewiring"
     end
 
@@ -796,6 +797,7 @@ function _remap_synapse_state!(c, perm::AbstractVector{<:Integer}, nold::Integer
             x[s] = perm[s] > 0 ? old[perm[s]] : zero(eltype(x))
         end
     end
+    hasfield(typeof(c), :LTPVars) && _fit_deferred_state!(c.LTPVars, length(perm))
     return c
 end
 
@@ -805,7 +807,8 @@ end
 function _remap_delays!(param, perm, nold)
     _has_pair_delays(param) || return nothing
     delays, old = param.delaytime, param.delaytime[1:nold]
-    _remember_removed_delays!(param, old[setdiff(1:nold, perm)])      # their increments in flight still arrive
+    # their increments in flight still arrive
+    any(!iszero, param.buffer) && _remember_removed_delays!(param, old[setdiff(1:nold, perm)])
     new_delay = isempty(old) ? 0.0f0 : allequal(old) ? old[1] : Float32(sum(old) / length(old))
     resize!(delays, length(perm))
     for s in eachindex(perm)

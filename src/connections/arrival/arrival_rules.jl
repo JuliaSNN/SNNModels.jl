@@ -52,4 +52,4 @@ _check_delays(c::AbstractSparseSynapse) = nothing
 
 @noinline _refuse_pair_delays(rule) = throw(ArgumentError(
     "the rule $(nameof(typeof(rule))) needs one transmission delay common to all synapses (e.g. delay_dist = Dirac(1ms)): a different delay per synapse is not " *
-    "supported" * (rule isa vSTDPParameter ? "; its clock-driven form vSTDPDenseParameter accepts it" : "")))
+    "supported"))

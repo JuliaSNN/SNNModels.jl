@@ -103,5 +103,7 @@ _traces_per_synapse(c::SpikingSynapse) = _has_pair_traces(c.param) ? map(name ->
 _used_traces_per_synapse(c) = _traces_per_synapse(c)
 _used_traces_per_synapse(c::SpikingSynapse) = _has_pair_traces(c.param) ?
     [getfield(c.LTPVars, name) for name in _presynaptic_traces(c.LTPVars) if _uses_trace(c.LTPParam, name)] : ()
-_has_pair_traces(param) = false
+# of a connection, or of its delay parameter
+_has_pair_traces(x) = false
+_has_pair_traces(c::SpikingSynapse) = _has_pair_traces(c.param)
 _has_pair_traces(param::SpikingSynapseDelayParameter) = param.pair_traces

@@ -5,7 +5,7 @@ Purpose   Every spike reaches each of its synapses at its own step, with the wei
           emission. The long-term rules then read the same arrivals (`arrivals_of_step`).
 
 Inputs    the ring of spike lists of the delay parameter, filled for this step by `_store_emitted_spikes!`; the delays in steps.
-Outputs   `_forward_arrival_events!` (one step), `arrivals_of_step` (what the rules read), `invalidate_arrivals!`.
+Outputs   `_forward_arrival_events!` (one step), `arrivals_of_step` and `arrivals_before_delivery!` (what the rules read), `invalidate_arrivals!`.
 
 State     the spike lists of the last `max(delaysteps) + 1` steps and the efficacies of these spikes (`spike_ring`, `efficacy_ring`). The queues (`ArrivalEvents`)
           follow from them: whoever changes the delays, the connectivity or the lists calls `invalidate_arrivals!`, and the next step makes the queues again. The
@@ -42,6 +42,23 @@ per pair. The passes of `sparse_plasticity/STDP_kernels.jl` accept both. Valid i
 @inline arrivals_of_step(c::SpikingSynapse) = _arrivals_of_step(c, c.param)
 @inline _arrivals_of_step(c, param) = _arriving_spikes(c, param)
 @inline _arrivals_of_step(c, param::SpikingSynapseDelayParameter) = _has_pair_delays(param) ? param.events : _arriving_spikes(c, param)
+
+"""
+    arrivals_before_delivery!(c)
+
+The arrivals of this step for a rule that acts on the weights before `forward!` delivers them (in `update_traces!`): as `arrivals_of_step`. With one delay per pair the
+spikes of the step are put in the queues now, those with delay 0 are due at once, and `forward!` delivers what it finds. The short-term rule has run before.
+"""
+@inline arrivals_before_delivery!(c::AbstractSparseSynapse) = arriving_spikes(c)
+@inline arrivals_before_delivery!(c::SpikingSynapse) = _has_pair_delays(c.param) ? _queue_step!(c, c.param) : _arriving_spikes(c, c.param)
+
+function _queue_step!(c, param)
+    events, now = param.events, param.pos[1]
+    table = _open_queues!(c, param, length(c.fireI))
+    _queue_emitted!(events, now, c.colptr, table, param.delaysteps, param.spike_ring[now+1], _carried_efficacies(c, param, now + 1))
+    events.queued = true
+    return events
+end
 
 # ---- the queues ---------------------------------------------------------------------------------------------------------------------------
 
@@ -98,11 +115,16 @@ end
 
 function _forward_arrival_events!(c::SpikingSynapse, param::SpikingSynapseDelayParameter, Npost::Int)
     _start_drain!(param)
-    table = _open_queues!(c, param, Npost)
-    now = param.pos[1]
-    # function barrier on the efficacies, `ρ` and the table
-    _queue_and_deliver!(param.events, now, c.g, c.W, _efficacy_or_nothing(c), c.I, c.colptr, table, param.delaysteps, param.spike_ring[now+1],
-                        _carried_efficacies(c, param, now + 1))
+    events, now = param.events, param.pos[1]
+    ρ, efficacies = _efficacy_or_nothing(c), _carried_efficacies(c, param, now + 1)
+    # function barriers on the efficacies, `ρ` and the table
+    if events.queued                                               # by the long-term rule
+        _deliver_due!(events, c.g, c.W, ρ, c.I, efficacies)
+        events.queued = false
+    else
+        table = _open_queues!(c, param, Npost)
+        _queue_and_deliver!(events, now, c.g, c.W, ρ, c.I, c.colptr, table, param.delaysteps, param.spike_ring[now+1], efficacies)
+    end
     param.drain[1] > 0 && _drain_buffer!(c.g, param)
     return _turn_spike_ring!(param)
 end
@@ -116,6 +138,16 @@ function _queue_and_deliver!(events::ArrivalEvents, now, g, W, ρ, I, colptr, ta
     end
     return nothing
 end
+
+# the two parts of `_queue_and_deliver!`, for a rule that acts between them
+function _queue_emitted!(events::ArrivalEvents, now, colptr, table, delaysteps, spikes, efficacies)
+    events.slot = now
+    queues = events.queues
+    foreach_arrival_chunk((ch, targets) -> _queue_spikes!(queues, ch, now, 0, spikes, efficacies, colptr, table, delaysteps), events)
+    return nothing
+end
+_deliver_due!(events::ArrivalEvents, g, W, ρ, I, efficacies) =
+    foreach_arrival_chunk((ch, targets) -> _deliver_queue!(g, W, ρ, I, _due(events, ch), efficacies), events)
 
 # without a short-term rule: the efficacy, if there is one, is a constant of the synapse
 @inline function _deliver_queue!(g, W, ρ, I, queue, ::Nothing)

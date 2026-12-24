@@ -339,6 +339,9 @@ function sync_weights!(c, vars::PlasticityVariables)
     return nothing
 end
 
+# State per synapse of a rule that defers weight updates, after a rewiring to `nnz` synapses (`sync_weights!` has run before it). A no-op for the other rules.
+_fit_deferred_state!(vars, nnz::Int) = nothing
+
 _group_rule(c::AbstractSparseSynapse, group::Symbol) =
     group === :LTPVars ? c.LTPParam : group === :STPVars ? c.STPParam : nothing
 _group_rule(obj, group::Symbol) = nothing
@@ -387,7 +390,7 @@ include("sparse_plasticity/STDP_structured.jl")
 # Rules whose kernels take what arrives in the step as an argument (`arrivals_of_step`: a list of neurons, or the queues of a synapse with one delay per pair).
 # This call is the function barrier between the two.
 const _ArrivalRule = Union{STDPGerstner,STDPConfavreux2025,STDPWeightDependent,STDPMexicanHat,STDPTriplet,STDPAntiSymmetric,STDPSymmetric,iSTDPRate,
-                           iSTDPPotential,vSTDPDenseParameter}
+                           iSTDPPotential,vSTDPParameter,vSTDPDenseParameter}
 const _ArrivalRuleVariables = Union{LTPVariables,iSTDPVariables}
 
 plasticity!(c::AbstractSparseSynapse, param::_ArrivalRule, variables::_ArrivalRuleVariables, dt::AbstractFloat, T::Time) =

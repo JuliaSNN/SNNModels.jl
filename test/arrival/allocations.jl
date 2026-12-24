@@ -50,8 +50,7 @@ const ALLOCATION_RULES = [
 ]
 
 # `:pair`: one delay per pair, from 0 to 8 steps
-const CASES = [(name, ltp, stp, FT, delay) for (name, ltp, stp) in ALLOCATION_RULES, FT in (Float32, Float64), delay in (nothing, 0, 8, :pair)
-               if !(delay === :pair && ltp(FT) isa vSTDPParameter)]
+const CASES = [(name, ltp, stp, FT, delay) for (name, ltp, stp) in ALLOCATION_RULES, FT in (Float32, Float64), delay in (nothing, 0, 8, :pair)]
 delays_of(delay, npost) = delay === :pair ? [mod(3i + 2j, 9) for i in 1:npost, j in 1:NPRE] : delay
 
 @testset "bytes per step: $name, $FT, delay $delay" for (name, ltp, stp, FT, delay) in CASES
@@ -98,7 +97,6 @@ if Threads.nthreads() > 1
 
         # The kernels fork as often as without delay, or once more per trace; the memory of a fork does not depend on the number of spikes.
         @testset "bytes per threaded step, one delay per pair: $name, $FT" for (name, ltp, stp) in ALLOCATION_RULES, FT in (Float32, Float64)
-            ltp(FT) isa vSTDPParameter && continue
             c = make_synapse(FT, initial_weights(npost = NPOST_THREADED), delays_of(:pair, NPOST_THREADED), 0.1; ltp, stp)
             @test bytes_of_steps(c, true) <= 200 * 1000
             ltp === no_rule && stp === no_short_term_rule || @test c.param.events.threaded

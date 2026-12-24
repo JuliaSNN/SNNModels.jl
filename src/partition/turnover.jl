@@ -84,11 +84,15 @@ end
 function _bare_copy(c::SpikingSynapse; fireI = c.fireI, fireJ = c.fireJ)
     pair_traces = _has_pair_traces(c.param)
     param = c.param isa SpikingSynapseDelayParameter ? _delay_parameter(copy(c.param.delaytime); pair_traces) : c.param
-    LTPVars = pair_traces ? deepcopy(c.LTPVars) : NoVariables()
+    LTPVars = pair_traces ? _traces_only(c.LTPVars) : NoVariables()
     return SpikingSynapse(; name = c.name, param, VFT = typeof(c.W), VIT = typeof(c.I), GT = typeof(c.g),
                           rowptr = copy(c.rowptr), colptr = copy(c.colptr), I = copy(c.I), J = similar(c.J, 0), index = similar(c.index, 0),
                           W = copy(c.W), ρ = copy(c.ρ), fireI, fireJ, v_post = c.v_post, g = c.g, LTPVars)
 end
+
+# State of a rule for the synapse that an event moves: its traces. The weights are brought up to date in the partitions before an event, so nothing is pending here.
+_traces_only(vars) = deepcopy(vars)
+_traces_only(vars::vSTDPVariables) = vSTDPVariables(; vars.Npost, vars.Npre, VFT = typeof(vars.u), x = copy(vars.x))
 
 # The turnover rules of the model, in order. `slices[i]`: slices of population `i`; `index`: population id => position; `sources`: the populations whose spikes
 # are exchanged. A rule with traces takes its place in the first partition, `part`, and reads the spikes in the proxies of this one.

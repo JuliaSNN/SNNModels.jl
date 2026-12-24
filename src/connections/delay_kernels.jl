@@ -98,9 +98,8 @@ end
 # An increment in the buffer does not tell with which delay it was sent. A new time step needs this delay (`_keeps_delay_steps`), so that of a removed synapse is
 # kept until the last increment that it can have sent has arrived.
 
-# `delays` belong to synapses that are being removed, after a step of `param.dt` and before the next one.
+# `delays` belong to synapses that are being removed, with increments in flight, after a step of `param.dt` and before the next one.
 function _remember_removed_delays!(param, delays)
-    any(!iszero, param.buffer) || return nothing                  # nothing in flight
     dt = param.dt[1]
     for delay in unique(delays)
         steps = _delay_in_steps(delay, dt)                        # a spike of the last step arrives in the `steps`-th step from now

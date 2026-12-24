@@ -61,6 +61,11 @@ weights are materialised
 `K`, the snapshots and `a_j` are `Float64` whatever the precision of the synapse; the weights, the filters and the
 thresholds have the precision of the synapse.
 
+# Transmission delays
+A presynaptic spike counts from its arrival at the synapse: ``n_k`` is the step of the arrival, and the weight that the spike finds there is the current one. With one delay
+per pair the spikes of a neuron reach its synapses in different steps: the amplitude ``a`` belongs to the synapse, like the snapshot of ``K``, and a synapse is materialised
+at its own arrivals. The operations on a synapse are the same, so it equals, bit for bit, one with a delay common to all pairs.
+
 # Bounds
 LTD acts at presynaptic spikes, before the LTP of the same step, on the materialised weight,
 and is clamped at `Wmin` there. The LTP increments are non-negative (`A_LTP >= 0` is enforced),
@@ -154,8 +159,8 @@ _rule_threads(::vSTDPParameter) = false     # the per-step kernel is serial
     vSTDPVariables(; Npre, Npost)
 
 State of `vSTDPParameter`: `u`, `v` (filters of the postsynaptic potential), `x` (stored amplitudes ``a_j``, value
-``a_j q^n``: read it with `plasticity_value`), `K` (accumulator per postsynaptic neuron), `snap` (snapshot of `K`
-per synapse), the scratch `Wcur` of `plasticity_value(syn, :W)`, the delay buffer of `delay_uv` (`vbuf`, `vslot`),
+``a_j q^n``: read it with `plasticity_value`; one per presynaptic neuron, or per synapse with one transmission delay per
+pair), `K` (accumulator per postsynaptic neuron), `snap` (snapshot of `K` per synapse), the scratch `Wcur` of `plasticity_value(syn, :W)`, the delay buffer of `delay_uv` (`vbuf`, `vslot`),
 and step counters and cached constants (`steps`, `tick`, `matstep`, `pw`, `cache`). Lists `:x` and `:W` in
 `lazy_variables`.
 """
@@ -166,7 +171,7 @@ vSTDPVariables
     Npre::IT
     u::VFT = zeros(Npost)
     v::VFT = zeros(Npost)
-    x::VDT = zeros(Npre)                  # STORED amplitude a_j (value = x * pw[1])
+    x::VDT = zeros(Npre)                  # STORED amplitude a_j (value = x * pw[1]); one per synapse with one delay per pair
     K::VDT = zeros(Npost)                 # accumulator sum_m q^m g_i(m) of the epoch
     snap::VDT = Float64[]                 # per synapse: K at the previous presynaptic spike (allocated at first use)
     Wcur::VFT = Float32[]                 # scratch of plasticity_value(syn, :W)
@@ -190,6 +195,7 @@ end
 
 # the pending weight update and the trace amplitudes are stored, not values
 lazy_variables(::vSTDPVariables) = (:x, :W)
+_presynaptic_traces(::vSTDPVariables) = (:x,)
 
 function current_value(v::vSTDPVariables, param, key::Symbol, t::Real)
     key === :x && return convert(typeof(v.u), v.x .* v.pw[1])
@@ -199,19 +205,29 @@ end
 
 sync_weights!(c, v::vSTDPVariables) = (isnan(v.cache[1]) || _ev_rebase!(c, v); nothing)
 
+# After a rewiring that has materialised the weights before (K = 0): nothing is pending, the snapshots of the `nnz` synapses that there are now are 0. They must
+# not wait for the next step: the weights can be read, or the synapse rewired or partitioned again, before it. No snapshots before the first step.
+function _fit_deferred_state!(vars::vSTDPVariables, nnz::Int)
+    isempty(vars.snap) && isnan(vars.cache[1]) && return nothing
+    fill!(resize!(vars.snap, nnz), 0.0)
+    resize!(vars.Wcur, nnz)
+    return nothing
+end
+
 # restart of the epoch: materialise every synapse, a_j -> x_j(now), K = 0, snapshots = 0
 function _ev_rebase!(c, vars::vSTDPVariables)
     @unpack colptr, I, W = c
     @unpack x, K, snap, pw, steps, cache = vars
     nnz = Int(colptr[end]) - 1
     dtA, Wmax, qp = cache[7], cache[4], pw[1]
+    per_synapse = _has_pair_traces(c)      # one amplitude per synapse, not per column: one transmission delay per pair
     # blocks of columns (neurons_per_thread > 0): every weight, snapshot and amplitude has one writer, K is only read
     nc = _col_nchunks(length(colptr) - 1, nnz)
     if nc == 1
-        _ev_rebase_cols!(W, I, colptr, x, K, snap, dtA, Wmax, qp, 1:length(colptr)-1)
+        _ev_rebase_block!(per_synapse, W, I, colptr, x, K, snap, dtA, Wmax, qp, 1:length(colptr)-1)
     else
         @batch for k in 1:nc
-            _ev_rebase_cols!(W, I, colptr, x, K, snap, dtA, Wmax, qp, _col_chunk(colptr, nc, k))
+            _ev_rebase_block!(per_synapse, W, I, colptr, x, K, snap, dtA, Wmax, qp, _col_chunk(colptr, nc, k))
         end
     end
     length(snap) > nnz && fill!(view(snap, nnz+1:length(snap)), 0.0)   # stale tail (resized at the next step)
@@ -221,6 +237,8 @@ function _ev_rebase!(c, vars::vSTDPVariables)
     pw[2] = 1.0
     return nothing
 end
+
+_ev_rebase_block!(per_synapse::Bool, args::Vararg{Any,N}) where {N} = per_synapse ? _ev_rebase_pairs!(args...) : _ev_rebase_cols!(args...)
 
 # Rebase of the columns `cols`: materialise their synapses and zero their snapshots in the same pass, rescale their
 # amplitudes by q^n. W, snap and K are distinct arrays (`ivdep`): the loop vectorises with a gather of K, and every
@@ -238,6 +256,18 @@ function _ev_rebase_cols!(W, I, colptr, x, K, snap, dtA::Float64, Wmax::Float64,
     return nothing
 end
 
+# the same with one amplitude per synapse
+function _ev_rebase_pairs!(W, I, colptr, x, K, snap, dtA::Float64, Wmax::Float64, qp::Float64, cols)
+    T = eltype(W)
+    isempty(cols) && return nothing
+    @inbounds @simd ivdep for s in colptr[first(cols)]:(colptr[last(cols)+1]-1)
+        W[s] = T(min(Float64(W[s]) + dtA * x[s] * (K[I[s]] - snap[s]), Wmax))
+        snap[s] = 0.0
+        x[s] = x[s] * qp
+    end
+    return nothing
+end
+
 # weights of the end of the last step: a scratch vector with the pending potentiation added and clamped (`ivdep`: Wcur,
 # W, snap and K are distinct arrays and K is only read, as in `_ev_rebase_cols!`)
 function current_weights(c, vars::vSTDPVariables)
@@ -247,6 +277,12 @@ function current_weights(c, vars::vSTDPVariables)
     T = eltype(W)
     length(Wcur) == length(W) || resize!(Wcur, length(W))
     dtA, Wmax = cache[7], cache[4]
+    if _has_pair_traces(c)                             # one amplitude per synapse
+        @inbounds @simd ivdep for s in eachindex(W)
+            Wcur[s] = T(min(Float64(W[s]) + dtA * x[s] * (K[I[s]] - snap[s]), Wmax))
+        end
+        return Wcur
+    end
     @inbounds for j in 1:length(colptr)-1
         a = dtA * x[j]
         @simd ivdep for s in colptr[j]:(colptr[j+1]-1)
@@ -300,6 +336,28 @@ function _ev_spikes!(c, vars::vSTDPVariables, param::vSTDPParameter, spikes)
     return nothing
 end
 
+# The same for the synapses that a spike reaches in this step, with one transmission delay per pair.
+function _ev_spikes!(c, vars::vSTDPVariables, param::vSTDPParameter, arrivals::ArrivalEvents)
+    @unpack I, W = c
+    @unpack x, K, snap, pw, cache = vars
+    dtA, Wmax, jump = cache[7], cache[4], pw[2] * cache[9] * (1 / Float64(param.τx))
+    foreach_arrival_chunk((ch, targets) -> _ev_queue!(W, I, x, K, snap, _due(arrivals, ch), dtA, Wmax, jump), arrivals)
+    vars.matstep[1] = vars.tick[1]
+    return nothing
+end
+
+@inline function _ev_queue!(W, I, x, K, snap, queue::ArrivalQueue, dtA::Float64, Wmax::Float64, jump::Float64)
+    T = eltype(W)
+    @inbounds for n in 1:queue.n
+        s = queue.synapse[n]
+        k = K[I[s]]
+        W[s] = T(min(Float64(W[s]) + dtA * x[s] * (k - snap[s]), Wmax))
+        snap[s] = k
+        x[s] += jump
+    end
+    return nothing
+end
+
 # LTD at the presynaptic spikes, clamped at Wmin. `ivdep`: writes only at the loop index, u is only read.
 function _ev_ltd!(W, I, colptr, u, A_LTD, θ_LTD, Wmin, spikes)
     z = zero(eltype(W))
@@ -311,6 +369,9 @@ function _ev_ltd!(W, I, colptr, u, A_LTD, θ_LTD, Wmin, spikes)
     end
     return nothing
 end
+
+_ev_ltd!(W, I, colptr, u, A_LTD, θ_LTD, Wmin, arrivals::ArrivalEvents) =
+    foreach_arrival_chunk((ch, targets) -> _depress_arrivals!(W, I, u, _due(arrivals, ch), A_LTD, θ_LTD, Wmin), arrivals)
 
 # number of steps of the delay `delay_uv` of the potential that drives u and v
 @inline _uv_delay_steps(param, dt) = param.delay_uv > 0 ? max(1, round(Int, param.delay_uv / dt)) : 0
@@ -343,7 +404,7 @@ function update_traces!(
     T::Time,
 ) where {PT<:AbstractSparseSynapse}
     _ev_check!(c, vars, param, dt)
-    _ev_spikes!(c, vars, param, arriving_spikes(c))
+    _ev_spikes!(c, vars, param, arrivals_before_delivery!(c))
     return nothing
 end
 
@@ -358,6 +419,7 @@ function plasticity!(
     c::PT,
     param::vSTDPParameter,
     vars::vSTDPVariables,
+    arrivals,
     dt::AbstractFloat,
     T::Time,
 ) where {PT<:AbstractSparseSynapse}
@@ -371,8 +433,7 @@ function plasticity!(
         initialized[1] = true
     end
     _ev_check!(c, vars, param, dt)
-    spikes = arriving_spikes(c)
-    matstep[1] == tick[1] || _ev_spikes!(c, vars, param, spikes)
+    matstep[1] == tick[1] || _ev_spikes!(c, vars, param, arrivals)
     q, qi = cache[6], cache[9]
     pq = pw[1] * q
     pw[1] = pq
@@ -399,7 +460,7 @@ function plasticity!(
             K[i] += pq * Float64(g)
         end
     end
-    _ev_ltd!(W, I, colptr, u, A_LTD, θ_LTD, Wmin, spikes)
+    _ev_ltd!(W, I, colptr, u, A_LTD, θ_LTD, Wmin, arrivals)
     tick[1] += 1
     steps[1] += 1
     steps[1] >= cache[8] && _ev_rebase!(c, vars)

@@ -134,7 +134,6 @@ function test_is_active(net, build)
 end
 
 @testset "serial = partitions, in step and by blocks: $name, delay $delay, dt = $dt" for (name, rules) in PLASTIC, delay in (8, :het), dt in TIME_STEPS
-    delay === :het && rules[1] isa vSTDPParameter && continue
     build() = plastic_network(rules, delay)
     A = test_all_modes(build; periods = exchange_periods(delay, dt), dt)
     test_is_active(A, build)
@@ -169,7 +168,7 @@ end
 
 # A model rewired with spikes in flight, then partitioned: one pair left, pairs with equal delays, or none. How the delays are stored does not change, neither in the
 # partitions nor at `gather!`, and the turnover of the partitions gives what the serial one gives.
-@testset "partitioned after a rewiring: $what, $name" for (name, rules) in (PLASTIC[1], "no rule" => (NoLTP(), NoSTP(), NoLTP())), turns in (false, true),
+@testset "partitioned after a rewiring: $what, $name" for (name, rules) in (PLASTIC[1], PLASTIC[11], "no rule" => (NoLTP(), NoSTP(), NoLTP())), turns in (false, true),
     (what, delay, kept) in (("one pair", :het, 1), ("equal delays", :het, 200), ("no pair", :het, 0), ("no pair, common delay", 8, 0))
 
     turnover(EE) = turns ? [MetaPlasticity(RandomTurnover(; τ = 2.0f0, threshold = 0.5f0, μ = 1.0f0), EE)] : ()
@@ -198,6 +197,20 @@ end
     end
 end
 
+# The deferred updates of the weights are pending when the model is partitioned. A turnover in the partitions acts on a copy of the whole synapse: they are added once.
+@testset "partitioned with deferred weights and spikes in flight, then a turnover, delay $delay" for delay in (8, :het)
+    build() = plastic_network(PLASTIC[11][2], delay; meta = EE -> [MetaPlasticity(RandomTurnover(; τ = 2.0f0, threshold = 0.5f0, μ = 1.0f0), EE)])
+    run_first!(net, clock) = begin
+        run_serial!(net; chunks = in_ms((95,), PDT), plastic = true, dt = PDT, time = clock)
+        @test PSM.plasticity_value(net.C[1], :W) != net.C[1].W
+    end
+    A = serial_run(build, (70, 50); dt = PDT, prepare! = run_first!)
+    for nparts in (2, 5)
+        net, _ = gathered_run(build, nparts, nothing; dt = PDT, steps = (70, 50), prepare! = run_first!)
+        @test (nparts, full_differences(A, net)) == (nparts, String[])
+    end
+end
+
 # Increments of removed pairs are in flight when the model is partitioned, and still so when the gathered model gets another time step, which drops them.
 @testset "another time step after a rewiring and a run in partitions" begin
     build() = begin
@@ -223,7 +236,6 @@ end
 end
 
 @testset "threaded = serial: $name, delay $delay" for (name, rules) in PLASTIC, delay in (8, :het)
-    delay === :het && rules[1] isa vSTDPParameter && continue
     build() = plastic_network(rules, delay)
     serial = serial_run(build, (180,); dt = PDT)
     minimum_operations = PSM.SYN_MIN_OPS[]
@@ -241,7 +253,8 @@ end
 
 # ---- weights that something else changes ---------------------------------------------------------------------------------------------------
 
-@testset "normalisation: $name, delay $delay, dt = $dt" for (name, rules) in ("with a rule" => PLASTIC[1][2], "without rule" => (NoLTP(), NoSTP(), NoLTP())),
+@testset "normalisation: $name, delay $delay, dt = $dt" for (name, rules) in ("with a rule" => PLASTIC[1][2], "with deferred weights" => PLASTIC[11][2],
+                                                                        "without rule" => (NoLTP(), NoSTP(), NoLTP())),
     delay in (8, :het), dt in TIME_STEPS
 
     build() = begin
@@ -250,7 +263,7 @@ end
         net
     end
     A = test_all_modes(build; periods = exchange_periods(delay, dt), dt, counts = ((2, nothing), (3, random_exact_owners)))
-    @test A.C[1].W != build().C[1].W
+    @test PSM.plasticity_value(A.C[1], :W) != build().C[1].W
 end
 
 # ---- models that have run ------------------------------------------------------------------------------------------------------------------
@@ -267,7 +280,6 @@ end
 @testset "a model that has run before it is partitioned: $name, delay $delay, dt = $dt" for (name, rules) in PLASTIC[[1, 2, 3, 6, 11, 13]], delay in (8, :het),
     dt in TIME_STEPS
 
-    delay === :het && rules[1] isa vSTDPParameter && continue
     build() = plastic_network(rules, delay)
     net, clock = build(), Time(; dt)
     run_and_fall_silent!(net, clock)

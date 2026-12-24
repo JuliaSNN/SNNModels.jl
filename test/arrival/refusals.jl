@@ -62,8 +62,8 @@ end
     @test sum(c.LTPVars.count) == 3
 end
 
-@testset "different delays with the lazy voltage rule or a rule of a user" begin
-    for rule in (vSTDPParameter(), ArrivalCounter())
+@testset "different delays with a rule of a user" begin
+    for rule in (ArrivalCounter(),)
         @test_throws "one transmission delay" synapse_with(; delay_dist = PAIR_DELAYS, LTPParam = rule)
         plain = synapse_with(; delay_dist = PAIR_DELAYS)                           # no rule: any delays
         @test_throws "one transmission delay" ASM.with_plasticity(plain; LTP = rule)
@@ -75,7 +75,6 @@ end
         @test_throws "one transmission delay" one_step!(c)
         @test_throws "one transmission delay" plasticity!(c, c.param, 0.1f0, Time())
     end
-    @test_throws "vSTDPDenseParameter" synapse_with(; delay_dist = PAIR_DELAYS, LTPParam = vSTDPParameter())
 end
 
 @testset "there is no list of arriving spikes with one delay per pair" begin

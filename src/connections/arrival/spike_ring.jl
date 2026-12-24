@@ -72,7 +72,11 @@ end
 # Start of a step (`prepare_spikes!`): nothing is stored yet. The flag is still set only if the last step was stopped by an error before the delivery; its
 # spikes are then overwritten, as if that step had not taken place.
 _open_step!(::AbstractSpikingSynapseParameter) = nothing
-_open_step!(param::SpikingSynapseDelayParameter) = (param.stored = false; nothing)
+@inline function _open_step!(param::SpikingSynapseDelayParameter)
+    param.stored = false
+    param.events.queued && (param.events.queued = param.events.valid = false)      # its queues hold the spikes of that step
+    return nothing
+end
 
 # Store the spikes of this step, once per step (see "Order in one step"). Called at the start of the plastic step, for any connection.
 _store_emitted_spikes!(c::AbstractSparseSynapse, dt) = nothing

@@ -184,8 +184,7 @@ With one delay per pair every synapse has its own presynaptic trace: `LTPVars.tp
 order of `W`, what this synapse sees, instead of one per presynaptic neuron. A synapse created by `update_sparse_matrix!` starts with the trace 0; one that is moved to
 another target keeps its trace. The state of a short-term rule stays that of the presynaptic neuron, at the emission of its spikes: a spike
 emitted while the rule runs (`train!`) carries its efficacy to every synapse; one emitted while it does not run is delivered with the efficacy `ρ` that the synapse has
-at the arrival. `vSTDPParameter` needs one delay common to all synapses (e.g. `delay_dist = Dirac(1ms)`), different delays are an `ArgumentError`; its
-clock-driven form `vSTDPDenseParameter` accepts them.
+at the arrival.
 A rule of your own must read the arriving spikes, see [`sees_arrivals`](@ref), and needs one common delay.
 
 # Arguments

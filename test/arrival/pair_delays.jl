@@ -1,7 +1,7 @@
 #=
 One transmission delay per pair: every synapse sees the presynaptic spikes at its own arrival steps.
 
-Inputs    the protocol and the slow reference of `reference.jl`; every long-term rule except `vSTDPParameter` (refused, see `refusals.jl`), every short-term rule.
+Inputs    the protocol and the slow reference of `reference.jl`; every long-term and short-term rule.
 Outputs   tests: against the reference; bit equality of every synapse with the same synapse when all pairs have its delay; threads; modes of the run;
           the weight that is delivered; the traces, one per synapse.
 =#
@@ -16,15 +16,15 @@ function mixed_delays(npost = NPOST)
     return [choices[mod1(i + 2(j - 1), 5)] for i in 1:npost, j in 1:NPRE]
 end
 
-without_lazy_voltage_rule(rules) = filter(rule -> !(rule[2](Float32) isa vSTDPParameter), rules)
 const PAIR_RULES = [
-    without_lazy_voltage_rule([(name, ltp, no_short_term_rule) for (name, ltp) in LONG_TERM_RULES]);
+    [(name, ltp, no_short_term_rule) for (name, ltp) in LONG_TERM_RULES];
     [(name, no_rule, stp) for (name, stp) in SHORT_TERM_RULES];
-    [("STDPGerstner with $short", LONG_TERM_RULES[1][2], stp) for (short, stp) in SHORT_TERM_RULES]
+    [("$long with $short", ltp, stp) for (long, ltp) in LONG_TERM_RULES[[1, 11]] for (short, stp) in SHORT_TERM_RULES]
 ]
 
 # with a delay of the potential that drives its filters (not in the reference)
 delayed_potential_rule(FT) = vSTDPDenseParameter(; FT, VOLTAGE_RULE..., delay_uv = 0.7)
+delayed_potential_event_rule(FT) = vSTDPParameter(; FT, VOLTAGE_RULE..., delay_uv = 0.7)
 
 # ---- against the reference -----------------------------------------------------------------------------------------------------------
 
@@ -57,7 +57,8 @@ end
 const OTHER_ROUNDING = (iSTDPPotential, vSTDPDenseParameter)
 
 @testset "each synapse as with its delay for all pairs: $name, $mode" for (name, ltp, stp) in
-    [PAIR_RULES; ("vSTDPDenseParameter, delay_uv", delayed_potential_rule, no_short_term_rule)],
+    [PAIR_RULES; ("vSTDPDenseParameter, delay_uv", delayed_potential_rule, no_short_term_rule);
+     ("vSTDPParameter, delay_uv", delayed_potential_event_rule, no_short_term_rule)],
     (mode, plastic) in ("train!" => n -> true, "sim! and train! in turn" => n -> isodd(n ÷ 70))
 
     # The long-term rules follow the mode at the arrival. The short-term state follows that at the emission, another definition than with a common delay.

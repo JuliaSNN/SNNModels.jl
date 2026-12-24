@@ -250,15 +250,16 @@ end
     @test sums[1] == sums[2] == Dict((10, 1) => 1)
 end
 
-# continuation of a synapse with every kind of state against one that is not interrupted
-function continued(interrupt)
+# Continuation of a synapse with every kind of state against one that is not interrupted. `at_interruption` is called for this one, in the same step.
+function continued(interrupt; ltp = LONG_TERM_RULES[6][2], at_interruption = c -> nothing)
     dt, W0, delays = 0.1, initial_weights(), mixed_delays()
     p = test_protocol(dt; delay = LONGEST_DELAY)
-    make() = make_synapse(Float32, W0, delays, dt; ltp = LONG_TERM_RULES[6][2], stp = SHORT_TERM_RULES[1][2])
+    make() = make_synapse(Float32, W0, delays, dt; ltp, stp = SHORT_TERM_RULES[1][2])
     whole, c, clock = make(), make(), Time()
     clock_whole = Time()
     drive!(whole, p; steps = 1:317, clock = clock_whole)                     # within a burst
     drive!(c, p; steps = 1:317, clock)
+    at_interruption(whole)
     c, clock = interrupt(c, clock)
     @test drive!(c, p; steps = 318:nsteps(p), clock) == drive!(whole, p; steps = 318:nsteps(p), clock = clock_whole)
     @test isequal(synapse_state(c), synapse_state(whole))
@@ -268,26 +269,30 @@ end
     continued((c, clock) -> deepcopy((c, clock)))
 end
 
-@testset "modelcopy" begin
-    continued() do c, clock
+function through_modelcopy(c, clock)
+    pre, post = Identity(N = NPRE, name = "pre"), Identity(N = NPOST, name = "post")
+    copied = ASM.modelcopy(compose(; pre, post, c, time = clock, silent = true))
+    @test copied.syn.c.param !== c.param && copied.syn.c.param.spike_ring[1] !== c.param.spike_ring[1]
+    return copied.syn.c, copied.time
+end
+
+function through_file(c, clock)
+    mktempdir() do dir
         pre, post = Identity(N = NPRE, name = "pre"), Identity(N = NPOST, name = "post")
-        copied = ASM.modelcopy(compose(; pre, post, c, time = clock, silent = true))
-        @test copied.syn.c.param !== c.param && copied.syn.c.param.spike_ring[1] !== c.param.spike_ring[1]
-        (copied.syn.c, copied.time)
+        save_model(; model = compose(; pre, post, c, time = clock, silent = true), path = dir, name = "pair", info = (; v = 1))
+        loaded = load_model(dir, "pair", (; v = 1))
+        loaded = hasproperty(loaded, :model) ? loaded.model : loaded
+        @test !loaded.syn.c.param.events.valid                               # the queues are made again
+        # the time of the last step, which `train!` sets and the hand-driven steps of this file do not, is set by the loading
+        foreach(vars -> hasproperty(vars, :last_call) && (vars.last_call .= -Inf), (loaded.syn.c.LTPVars, loaded.syn.c.STPVars))
+        (loaded.syn.c, loaded.time)
     end
 end
 
+@testset "modelcopy" begin
+    continued(through_modelcopy)
+end
+
 @testset "file" begin
-    continued() do c, clock
-        mktempdir() do dir
-            pre, post = Identity(N = NPRE, name = "pre"), Identity(N = NPOST, name = "post")
-            save_model(; model = compose(; pre, post, c, time = clock, silent = true), path = dir, name = "pair", info = (; v = 1))
-            loaded = load_model(dir, "pair", (; v = 1))
-            loaded = hasproperty(loaded, :model) ? loaded.model : loaded
-            @test !loaded.syn.c.param.events.valid                           # the queues are made again
-            # the time of the last step, which `train!` sets and the hand-driven steps of this file do not, is set by the loading
-            foreach(vars -> vars.last_call .= -Inf, (loaded.syn.c.LTPVars, loaded.syn.c.STPVars))
-            (loaded.syn.c, loaded.time)
-        end
-    end
+    continued(through_file)
 end

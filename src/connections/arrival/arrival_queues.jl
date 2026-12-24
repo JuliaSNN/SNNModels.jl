@@ -38,6 +38,7 @@ model (the queues that a file contains are not read).
 - `Npost`, `width`: number of targets, and targets per chunk.
 - `threaded::Bool`: whether the kernels of this step run in threads.
 - `valid::Bool`: whether the queues belong to the present delays, connectivity and chunks.
+- `queued::Bool`: whether the spikes of this step are in the queues already, before the delivery (`arrivals_before_delivery!`).
 """
 mutable struct ArrivalEvents{VFT}
     queues::Matrix{ArrivalQueue{VFT}}
@@ -47,8 +48,9 @@ mutable struct ArrivalEvents{VFT}
     width::Int
     threaded::Bool
     valid::Bool
+    queued::Bool
 end
-ArrivalEvents{VFT}() where {VFT} = ArrivalEvents{VFT}(Matrix{ArrivalQueue{VFT}}(undef, 0, 0), 0, 0, 0, 0, false, false)
+ArrivalEvents{VFT}() where {VFT} = ArrivalEvents{VFT}(Matrix{ArrivalQueue{VFT}}(undef, 0, 0), 0, 0, 0, 0, false, false, false)
 
 # queue of chunk `ch` that is due in this step
 @inline _due(events::ArrivalEvents, ch) = @inbounds events.queues[events.slot+1, ch]
