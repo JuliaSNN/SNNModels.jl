@@ -63,7 +63,7 @@ function recorded_synapses(; seed = 1, ltp = STDPGerstner(), stp = MarkramSTPPar
     monitor!(EI, [(:W, [9, 2, 400])]; SAMPLES...)
     monitor!(II, [(:W, [40, 3, 600, 3])]; SAMPLES...)
     monitor!(norm, [:W0, :W1, :μ, :t]; SAMPLES...)
-    monitor!(scale, [:Wt, :WT, :y, :μ, :N]; SAMPLES...)
+    monitor!(scale, [:Wt, :WT, :WTmin, :y, :μ, :N]; SAMPLES...)
     monitor_input!(net.S)
     return net
 end

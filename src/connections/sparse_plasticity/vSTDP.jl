@@ -54,8 +54,9 @@ weights are materialised
 
 - at a presynaptic spike of ``j``, for its outgoing synapses, in `update_traces!` (before `forward!`, so the
   spike is transmitted with the current weight);
-- for all synapses once per epoch (`epoch` times `τx`): the difference of ``K`` loses its digits after about
-  35 `τx` in `Float64`, so ``K``, the snapshots and ``a_j`` are restarted every epoch;
+- for all synapses once per epoch (`epoch` times `τx`): the difference of ``K`` loses its digits when ``q^{-n}`` reaches about
+  1e15 in `Float64` (35 `τx`), so ``K``, the snapshots and ``a_j`` are restarted every epoch. The epoch is shortened when ``dt`` is close
+  to ``τ_x``, where ``q^n`` falls much faster than ``e^{-n\,dt/τ_x}``, so that ``q^{-n}`` stays below ``e^{26}``;
 - on demand (`sync_traces!`, a change of `dt`, `τx`, `A_LTP`, `Wmax` or `epoch`).
 
 `K`, the snapshots and `a_j` are `Float64` whatever the precision of the synapse; the weights, the filters and the
@@ -73,8 +74,13 @@ so clamping at `Wmax` once after the accumulation equals clamping at every step
 (``\min(W_{max}, \min(W_{max}, a) + b) = \min(W_{max}, a + b)`` for ``b \ge 0``), including the
 case where LTD has pushed the weight to `Wmin`: the clamp at `Wmin` is applied at the spike, the
 accumulation afterwards only adds. The one difference: a weight that is initially above `Wmax` is
-clamped by the dense rule at the first step and by this rule at the first materialisation (the
-recorded and forwarded weights are the clamped ones in both).
+clamped by the dense rule at the end of the first step (a spike in the first step is transmitted with the initial weight) and by this rule at the
+first materialisation of the synapse, which for a spike is before the transmission. The weights read with `plasticity_value(syn, :W)`, also the
+recorded ones, are the clamped ones in both from the end of the first step.
+
+# Switching the rule off
+While the rule is off in `train!` (`set_LTP!(syn, false)`) `syn.W` holds the current weights; ``x`` decays without the spikes of that time, and ``u``
+and ``v`` go on following the potential.
 
 # Reading the weights
 `syn.W` holds the weights as of the last materialisation of each synapse. The current weights are
@@ -179,7 +185,7 @@ vSTDPVariables
     pw::VDT = [1.0, 1.0]                  # q^steps, q^-steps
     steps::VIT = [0]                      # steps since the epoch start
     tick::VIT = [0]                       # steps since the start (counted at the end of plasticity!)
-    matstep::VIT = [-1]                   # tick at which the presynaptic spikes were materialised
+    matstep::VIT = [-1]                   # tick at which the presynaptic spikes were materialised (_EV_IDLE while the rule is off)
     cache::VDT = fill(NaN, 9)             # dt, τx, A_LTP, Wmax, epoch, q, dt*A_LTP, epoch steps, 1/q
     vbuf::VFT = zeros(0)                  # delayed potential (delay_uv): D slots of Npost values
     vslot::VIT = [1, 0]                   # next slot of vbuf, number of slots D it was filled for
@@ -205,6 +211,15 @@ function current_value(v::vSTDPVariables, param, key::Symbol, t::Real)
 end
 
 sync_weights!(c, v::vSTDPVariables) = (isnan(v.cache[1]) || _ev_rebase!(c, v); nothing)
+
+# done once, in the first step with the rule off: `matstep`, set in every step with the rule on, marks it
+const _EV_IDLE = -2
+function bring_weights_up_to_date!(c, v::vSTDPVariables)
+    (v.matstep[1] == _EV_IDLE || isnan(v.cache[1])) && return nothing
+    sync_weights!(c, v)
+    v.matstep[1] = _EV_IDLE
+    return nothing
+end
 
 # After a rewiring that has materialised the weights before (K = 0): nothing is pending, the snapshots of the `nnz` synapses that there are now are 0. They must
 # not wait for the next step: the weights can be read, or the synapse rewired or partitioned again, before it. No snapshots before the first step.
@@ -304,7 +319,8 @@ function _ev_check!(c, vars::vSTDPVariables, param::vSTDPParameter, dt::Abstract
         ca[1] = dt; ca[2] = param.τx; ca[3] = param.A_LTP; ca[4] = param.Wmax; ca[5] = param.epoch
         ca[6] = q
         ca[7] = Float64(dt) * Float64(param.A_LTP)
-        ca[8] = max(1.0, round(Float64(param.epoch) * τx / Float64(dt)))
+        # `epoch` times τx, or less if q^-n would exceed e^26 before (dt close to τx): the digits of K are then not enough
+        ca[8] = max(1.0, min(round(Float64(param.epoch) * τx / Float64(dt)), floor(-26 / log(q))))
         ca[9] = 1 / q
     end
     if length(vars.snap) != length(c.W)
@@ -465,6 +481,39 @@ function plasticity!(
     tick[1] += 1
     steps[1] += 1
     steps[1] >= cache[8] && _ev_rebase!(c, vars)
+    return nothing
+end
+
+# Rule switched off: the filters follow the potential, x_j = a_j q^n decays through q^n, K does not grow. The weights are up to date
+# (`bring_weights_up_to_date!`): K and the snapshots are 0.
+function idle_step!(c, param::vSTDPParameter, vars::vSTDPVariables, dt::AbstractFloat)
+    @unpack x, pw, steps, cache, initialized = vars
+    initialized[1] || return nothing
+    _ev_check!(c, vars, param, dt)
+    _idle_filters!(vars, param, c.v_post, dt)
+    pw[1] *= cache[6]
+    pw[2] *= cache[9]
+    steps[1] += 1
+    if steps[1] >= cache[8]              # new epoch: nothing to add to the weights
+        x .*= pw[1]
+        pw .= 1.0
+        steps[1] = 0
+    end
+    return nothing
+end
+
+# one step of the filters `u`, `v` of the potential, delayed by `delay_uv`, without the rest of the rule
+function _idle_filters!(vars, param, v_post, dt)
+    @unpack u, v = vars
+    @unpack τu, τv = param
+    D = _uv_delay_steps(param, dt)
+    off = D == 0 ? 0 : _uv_delay_slot!(vars, v_post, D)
+    @inbounds for i in eachindex(u)
+        Vd = D == 0 ? v_post[i] : vars.vbuf[off+i]
+        D == 0 || (vars.vbuf[off+i] = v_post[i])
+        u[i] += dt * (-u[i] + Vd) / τu
+        v[i] += dt * (-v[i] + Vd) / τv
+    end
     return nothing
 end
 
@@ -711,6 +760,16 @@ function _potentiate_all!(W, I, x, v, v_post, dtA_LTP, θ_LTD, θ_LTP, Wmax)
         W[s] = min(W[s] + dtA_LTP * x[s] * max(v[i] - θ_LTD, z) * max(v_post[i] - θ_LTP, z), Wmax)
     end
     return nothing
+end
+
+# rule switched off: the trace decays without spikes, the filters follow the potential
+function idle_step!(c, param::vSTDPDenseParameter, vars::vSTDPDenseVariables, dt::AbstractFloat)
+    vars.initialized[1] || return nothing
+    x, τx = vars.x, param.τx
+    @inbounds @simd for j in eachindex(x)
+        x[j] -= dt * x[j] / τx
+    end
+    return _filter_potential!(vars, param, c.v_post, dt)
 end
 
 export vSTDPDenseParameter, vSTDPDenseVariables

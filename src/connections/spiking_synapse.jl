@@ -13,7 +13,9 @@ struct SpikingSynapseParameter <: AbstractSpikingSynapseParameter end
 
 Parameter of a `SpikingSynapse` with per-synapse transmission delays (not exported; built by
 the `SpikingSynapse` constructor when `delay_dist` is given). Each delay is rounded up to whole
-steps, `ceil(delay / dt)`, at the first `forward!` and whenever `dt` changes. If a new `dt` changes the number of steps of any delay, the spikes in flight are
+steps, `ceil(delay / dt)`, at the first `forward!` and whenever `dt` changes; a delay that equals a whole number of steps up to the rounding error of `Float32` is
+that number of steps. To change the delays use [`set_delays!`](@ref): a write to `delaytime` after the first step has no effect until `dt` changes.
+If a new `dt` changes the number of steps of any delay, the spikes in flight are
 dropped; otherwise they arrive after the same number of steps. The delay of a removed synapse counts too, as long as an increment that it sent can be in `buffer`.
 
 One delay common to all synapses: the spike lists of the last steps wait in a ring, and the list that arrives is delivered with the
@@ -66,10 +68,13 @@ const SpikeRing = Vector{Vector{Int32}}   # spike lists of the last steps (arriv
     events::ArrivalEvents{VFT} = ArrivalEvents{typeof(delaytime)}()
 end
 
-# Delay in steps of `dt`, rounded up; 1e-4 steps of tolerance for the rounding error of the quotient. `Stored` is the type in which the steps are kept: a delay that
+# Delay in steps of `dt`, rounded up. A delay given as `k * dt` in Float32 is off by up to `k * eps(Float32)` steps (half of it from the delay, half from `dt`);
+# twice this is the tolerance, at least 1e-4 steps. Above 2^21 steps, where a Float32 delay does not resolve the steps any more, it stays at half a step. `Stored` is the type in which the steps are kept: a delay that
 # it cannot hold is an error, as the conversion would make another delay of it. The result is an `Int`, for the arithmetic of the ring slots.
 @inline function _delay_in_steps(::Type{Stored}, delay::Real, dt::AbstractFloat) where {Stored<:Integer}
-    steps = ceil(delay / dt - oftype(dt, 1e-4))
+    quotient = Float64(delay) / Float64(dt)
+    tolerance = clamp(2 * quotient * eps(Float32), 1e-4, 0.5)
+    steps = ceil(quotient - tolerance)
     # an `Int` limit: compared exactly with a float; the comparison is false for NaN
     steps <= Int(typemax(Stored)) || _refuse_long_delay(Stored, delay, dt, steps)
     return max(0, unsafe_trunc(Int, steps))
@@ -130,6 +135,14 @@ function _delay_steps!(param::SpikingSynapseDelayParameter, dt::AbstractFloat, N
     param.pos[1] = clamp(param.pos[1], 0, nslots - 1)
     param.dt[1] = dt
     return nothing
+end
+
+# Delays of the constructors: finite or not is checked with `dt` (`_delay_in_steps`), a negative one is an error here
+function _check_delay_values(delays)
+    k = findfirst(d -> !(d >= 0), delays)
+    isnothing(k) || throw(ArgumentError(
+        "synaptic delays must be non-negative: found $(delays[k]) ms. For a distribution with negative values use a truncated one, e.g. `truncated(Normal(1.0, 1.0), 0.0, Inf)`"))
+    return delays
 end
 
 @snn_kw mutable struct SpikingSynapse{
@@ -209,7 +222,8 @@ A rule of your own must read the arriving spikes, see [`sees_arrivals`](@ref), a
 - `conn`: either a `NamedTuple` of `sparse_matrix` options (`p` or `ρ`, `μ`, `σ`, `dist`, `rule`,
   `γ`, `kmin`) or an explicit `Npost x Npre` matrix (dense or sparse, any element type).
 - `delay_dist`: optional `Distribution`; one delay (ms) per synapse is drawn from it (stored once if all
-  drawn delays are equal, e.g. `Dirac(d)`). At most 65535 time steps.
+  drawn delays are equal, e.g. `Dirac(d)`). At most 65535 time steps. Negative delays are an `ArgumentError`. To give the delay of every pair, or to change the
+  delays later, use [`set_delays!`](@ref).
 - `dt`: unused (kept for backward compatibility).
 - `LTPParam`: long-term plasticity rule (`STDPGerstner`, `STDPTriplet`, `STDPWeightDependent`,
   `iSTDPRate`, `vSTDPParameter`, ...). Applied only when the network is run with `train!`;
@@ -349,7 +363,7 @@ function SpikingSynapse(
         param = SpikingSynapseParameter()
     else
         # delays have the precision of the synapse whatever the element type of `delay_dist`
-        delaytime = FT.(rand(delay_dist, length(W)))
+        delaytime = FT.(_check_delay_values(rand(delay_dist, length(W))))
         # a delay common to all synapses is stored once (a new vector: `resize!` would keep the memory)
         length(delaytime) > 1 && allequal(delaytime) && (delaytime = delaytime[1:1])
         param = SpikingSynapseDelayParameter(; delaytime, VFT = Vector{FT}, MFT = Matrix{FT})
@@ -742,7 +756,53 @@ end
 end
 
 
-export SpikingSynapse, update_plasticity!, with_plasticity, without_plasticity
+"""
+    set_delays!(c::SpikingSynapse, delays)
+
+Set the transmission delays (ms) of a synapse that has delays, before or between runs: one number for all synapses, or a vector with one
+delay per synapse in the CSC order of `c.W` (the order of `c.I`: by presynaptic, then postsynaptic neuron). This is the way to give every
+pair its own delay: build the synapse with any `delay_dist`, e.g. `Dirac(1.0)`, then set the delays.
+
+The spikes in flight are dropped; the new delays hold for the spikes from the next step on. Writing to
+`c.param.delaytime` instead has no effect after the first step.
+
+An `ArgumentError` is thrown for negative delays, for a vector of the wrong length, and for a synapse built without delays.
+
+# Example
+```julia
+using SpikingNeuralNetworks
+SNN.@load_units
+E = SNN.IF(N = 100)
+EE = SNN.SpikingSynapse(E, E, :ge; conn = (p = 0.2, μ = 1.0), delay_dist = SNN.SNNModels.Dirac(1ms))
+SNN.set_delays!(EE, 1ms .+ 2ms .* rand(length(EE.W)))
+```
+"""
+set_delays!(c::SpikingSynapse, delays) = _set_delays!(c, c.param, delays)
+
+_set_delays!(c, param::AbstractSpikingSynapseParameter, delays) = throw(ArgumentError(
+    "this synapse was built without transmission delays: build it with `delay_dist`, e.g. `delay_dist = Dirac(1.0)`"))
+
+function _set_delays!(c, param::SpikingSynapseDelayParameter, delays)
+    new = _new_delays(c, delays)
+    _drop_spikes_in_flight!(param)
+    param.drain[1] = 0
+    # one common delay is stored once, unless the rule has one trace per synapse, which stays so
+    param.delaytime = length(new) > 1 && allequal(new) && !param.pair_traces ? new[1:1] : new
+    _forget_delay_steps!(param)
+    param.dt[1] = NaN          # the steps are computed at the next `forward!`
+    return c
+end
+
+# one delay per synapse, in the precision of the synapse
+function _new_delays(c, delays)
+    n = length(c.W)
+    delays isa Real || length(delays) == n || throw(ArgumentError("set_delays!: $(length(delays)) delays for $n synapses"))
+    _check_delay_values(delays)
+    FT = eltype(c.param.delaytime)
+    return delays isa Real ? fill(FT(delays), n) : Vector{FT}(delays)
+end
+
+export SpikingSynapse, set_delays!, update_plasticity!, with_plasticity, without_plasticity
 
 
 # precision of a synapse onto `post`: the element type of the variable it writes into; it must be that of the membrane

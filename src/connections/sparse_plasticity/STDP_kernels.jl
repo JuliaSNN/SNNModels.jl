@@ -29,6 +29,10 @@ decay multiplies `scale` by the one-step factor; an increment of 1 adds `1/scale
 `sync_traces!` does this on demand; `trace_values` and `plasticity_value` read values without
 changing the state. The stored vectors (`syn.LTPVars.tpre`) are not the trace values.
 
+Precision of the decay: the factor `exp(-dt/τ)` has the precision of the synapse. In `Float32` it is off by up to 3e-8, so a trace of age `t`
+has a relative error of up to `3e-8 t / dt`, whatever its time constant: 1e-3 after 3 s and 1 % after 30 s at 0.1 ms. This matters only for a
+trace that is still large at that age, i.e. for `dt/τ` below about 1e-5; use a `Float64` synapse there.
+
 So in 1-2 every trace is read BEFORE the spikes of step n are added: the value read
 at t_n is  sum_{m < n} exp(-(t_n - t_m)/τ)  over the earlier spikes t_m of that
 neuron, the presynaptic ones at their arrival. A pre and a post spike in the same step do not interact with each other
@@ -51,6 +55,14 @@ const _SCALE_MIN = 1.0e-6
         y = x[k] * s
         x[k] = ifelse(abs(y) < fmin, zero(T), y)
     end
+end
+
+# Decay of all traces in one step of a rule that is switched off (`idle_step!`): traces[k], stored with scale[k], by factors[k].
+# A rule that has never made a step has no traces: its state stays as it was created.
+@inline _never_stepped(cache::Vector{Float64}) = isnan(cache[1])
+@inline function _decay_traces!(scale::Vector{Float64}, traces::NTuple{N,AbstractVector}, factors::NTuple{N,Real}) where {N}
+    ntuple(k -> _advance_scale!(scale, k, traces[k], factors[k]), Val(N))
+    return nothing
 end
 
 # Decay trace type `k` by one step: `scale[k] *= factor`, in Float64 so the product chain is not rounded to Float32
@@ -99,6 +111,8 @@ end
     if _decay_stale(cache, dt, τ...)
         cache[1] = dt
         for k in 1:N
+            dt <= τ[k] || throw(ArgumentError(
+                "the traces of this plasticity rule decay by the Euler factor 1 - dt/τ, which is negative for dt = $dt ms and the time constant τ = $(τ[k]) ms: use dt <= τ"))
             cache[1+k] = τ[k]
             cache[1+N+k] = 1 - Float64(dt) / Float64(τ[k])
         end

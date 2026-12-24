@@ -18,6 +18,25 @@
 - `vSTDPDenseParameter`: the filters `u` and `v` of the postsynaptic potential, with and without `delay_uv`, no longer use `@turbo` or `@fastmath`. These rounded the vectorised part of the loop and its remainder differently, so the last bit of a neuron depended on its position and on the size of the population. RESULTS CHANGE: at most one unit in the last place of `u` and `v` per step; it can propagate to weights and spikes. Test: `test/partition/vstdp_dense_slices.jl`.
 - `synaptic_turnover!` calls the sampling weight `p_new(post, pre)` only for the presynaptic neurons that have a synapse to rewire, in the course of the draws. RESULTS CHANGE for a `p_new` that draws random numbers or keeps a state between its calls; a `p_new` that always returns the same value for the same pair of neurons gives the same result as before.
 
+### Fixed (RESULTS CHANGE)
+
+- **`AggregateScaling`: the target sum `WT` grew without limit above `Wmax`, and fell without limit below the reachable sums** (changes results). The factor `1 - WT/Wmax` multiplied both directions of the change. It now bounds
+  the growth only, as `max(0, 1 - WT/Wmax)`; the decrease of a neuron above its target rate has no such factor, and `WT` stays at or above `n Wmin`, the smallest sum that the rescaling gives.
+  - *Who is affected*: every model with `AggregateScaling` whose neurons fire above their target rate at some time. The decrease is faster by the factor `1 / (1 - WT/Wmax)`: 1.1, 2 and 10 times at `WT` = 0.1, 0.5 and 0.9 `Wmax`
+    (at twice the target rate and `τe = 100ms`: -10 per second at any `WT`, before -9.2, -5.1 and -1.0). The growth below the target rate is bit-identical for `WT` between `n Wmin` and `Wmax`.
+    A rate estimate that fluctuates settles below the target rate, see the docstring of `AggregateScaling`.
+  - *How to recognise the error*: a neuron with an input sum above `Wmax` and a rate above its target received more and more input (from 500 to 1706 in 5 s with the defaults); after a period above the target
+    rate the input of a silent neuron did not grow for a long time (38 s after 5 s at ten times the target rate).
+- **`SynapseNormalization` and `AggregateScaling` with negative weights** (changes results). The sums are now sums of absolute values and no weight changes its sign. `MultiplicativeNorm` left neurons with a negative sum
+  unnormalized, and with mixed signs the factor could be negative or very large (weights 4 and -3.9 became -40 and 39). `AdditiveNorm` stops a weight at 0; a weight smaller than the offset became negative before.
+  Results are bit-identical for non-negative weights, except `AdditiveNorm` where a weight would cross 0.
+- **`set_LTP!(syn, false)` stopped the time of the rule** (changes results). After `set_LTP!(syn, true)` a spike before the pause was paired with one after it as if the pause had not taken place. The traces now decay during the
+  time that `train!` runs with the rule off, the spikes of that time leave no trace, and the filters of the potential (vSTDP, `iSTDPPotential`) go on following it. The same for `u` and `x` of `MarkramSTPParameterTimestep` with `set_STP!`.
+  `sim!` does not change the state of a rule, as before. No cost while a rule is on.
+- **`vSTDPParameter` switched off with `set_LTP!` in `train!`** (changes results): spikes were transmitted without the potentiation since the last presynaptic spike. The current weight is transmitted.
+- **Delays given as a whole number of steps arrived one step late** (changes results) for 26 % of the delays above 2054 steps at `dt` = 0.02, 0.01 and 0.005 ms (from 41.08, 20.54 and 10.27 ms). The tolerance of the
+  rounding now follows the precision of `Float32` at that number of steps. Same for multi-receptor synapses. Below 420 steps nothing changes.
+
 ### Improved
 
 - **No allocation per step** in networks with delayed synapses that are plastic or have one delay per synapse: 48 bytes per synapse and step before, in `sim!` and `train!`. The call of the delay kernel had more signatures than the compiler resolves in advance. Results unchanged.
@@ -29,6 +48,12 @@
 - **`vSTDPParameter`: memory error after a rewiring, also without delays.** After `update_sparse_matrix!` with more synapses, reading the weights (`plasticity_value(syn, :W)`, a monitor, `sync_traces!`) or rewiring again before the next step read and wrote past the end of the snapshot vector: a `BoundsError` with bounds checks, no message without them. The vectors now follow the rewiring. Test: `test/arrival/vstdp.jl`.
 - **Rewiring a synapse with delays lost or misplaced spikes in flight**: with one delay per pair when the longest delay changed or all remaining delays were equal, and with a common delay when all synapses were removed; a synapse added to a common delay could get a rounded one. The delays now stay one common value or one per pair, whatever the rewiring. A synapse created with one delay per pair gets the mean delay, 0 if none is left.
 - `plasticity!(c::AggregateScaling, param)` takes `Wmin` from `param` for the whole rescaling; it added the `Wmin` of `c.param` to the weights. `train!` passes `c.param`: its results are unchanged. Test: `test/syn/normalization_csc.jl`.
+- `MarkramSTPParameterEvent` and `MarkramSTPParameterHet` gave `NaN` for `τF = Inf` or `τD = Inf` (no relaxation).
+- `vSTDPParameter` with `dt` close to `τx`: the accumulator lost its digits within an epoch (weight change wrong by 67 % at `dt/τx` = 0.96 and `epoch = 25`). The epoch is shortened there; it is unchanged for `epoch = 10` and
+  `dt/τx` below 0.9.
+- Values that a component cannot use are an `ArgumentError` when it is built: `Wmin > Wmax` and time constants that are not positive in the plasticity rules, target rates that are not positive in `AggregateScalingParameter`
+  (weights became `NaN`), a number of target rates other than the number of neurons in `AggregateScaling`, vectors of the wrong length in `MarkramSTPParameterHet`, and negative delays. At the first step: `dt > τ` in the rules with
+  Euler-integrated traces.
 
 ### Added
 
@@ -57,6 +82,7 @@
 - **`shuffle_targets!(c::SpikingSynapse; rng)`**: permutes the postsynaptic targets of a synapse at random. Every synapse keeps its presynaptic neuron, weight, efficacy, delay and receptor, the in-degrees do not change, and no repeated pair or autapse is made if there was none.
   `shuffle!(c.I)` left `rowptr` and `index` with the old targets, so that a plasticity rule changed the weights of other synapses. Works with every delay, plasticity rule and multi-receptor synapse, also with spikes in flight, of which none is lost. A connection too dense to be shuffled is an `ArgumentError` and stays as it was. Tests: `test/syn/shuffle_targets.jl`, `test/partition/shuffle_targets.jl`.
 - `partition` refuses a `BalancedStimulus` whose `N` is smaller than its population (an `ArgumentError` that names it): the serial run drives only the first `N` neurons, which the partitions did not reproduce (`BoundsError` with `streams = :replay`, all neurons driven with `streams = :independent`). Not changed: `SynapseNormalization`, `AggregateScaling` and `MetaPlasticity` (turnover) cannot be built on a `RateSynapse` even in a serial model (`AssertionError` / `FieldError` in their constructors).
+- `set_delays!(syn, delays)` sets the transmission delays of a synapse, one for all or one per synapse, also between runs (the spikes in flight are dropped). A write to `syn.param.delaytime` after the first step has no effect; this is now said in the docstring.
 
 ## 2.6.4 - 2026-12-23
 

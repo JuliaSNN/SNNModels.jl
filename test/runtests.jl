@@ -163,6 +163,12 @@ end
     _ts("rate_connections",  "syn/rate_connections.jl")
     _ts("receptor_views",    "syn/receptor_views.jl")
     _ts("rate_precision_regression", "syn/rate_precision_regression.jl")
+    _ts("plasticity_pause", "syn/plasticity_pause.jl")
+    _ts("rule_checks", "syn/rule_checks.jl")
+    _ts("set_delays", "syn/set_delays.jl")
+    _ts("vstdp_rewire", "syn/vstdp_rewire.jl")
+    _ts("normalization_sign", "syn/normalization_sign.jl")
+    _ts("aggregate_scaling_bounds", "syn/aggregate_scaling_bounds.jl")
 end
 
 # ── Transmission delays and plasticity ────────────────────────────────────────
@@ -182,6 +188,7 @@ end
     _ts("arrival_failed_step", "arrival/failed_step.jl")
     _ts("arrival_delay_limit", "arrival/delay_limit.jl")
     _ts("no_delay_unchanged", "arrival/no_delay_unchanged.jl")
+    _ts("pause_and_intervals", "arrival/pause_and_intervals.jl")
 end
 
 # ── Analysis ──────────────────────────────────────────────────────────────────

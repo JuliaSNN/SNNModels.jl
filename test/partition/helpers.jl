@@ -333,7 +333,7 @@ function connection_differences(net, pm)
             note!(out, "$(c.name) W", c.W, merged_weights(pm, k))
         elseif c isa Union{SynapseNormalization,AggregateScaling}
             post = findfirst(p -> p.id == c.targets[:post], net.P)
-            for f in (c isa AggregateScaling ? (:Wt, :WT, :y, :μ) : (:W0, :W1, :μ))
+            for f in (c isa AggregateScaling ? (:Wt, :WT, :WTmin, :y, :μ) : (:W0, :W1, :μ))
                 note!(out, "$(nameof(typeof(c))) $f", getfield(c, f), stacked([getfield(part.C[k], f) for part in pm.parts], pm.slices[post]))
             end
         end

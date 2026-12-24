@@ -42,7 +42,7 @@ function model_differences(A, B)
         p.records[:meta][:last_call] == q.records[:meta][:last_call] || push!(out, "$(p.name) time of the last record")
     end
     for (c, d) in zip(A.C, B.C)
-        fields = c isa SpikingSynapse ? (:W, :I, :colptr, :ρ, :LTPVars, :STPVars) : c isa AggregateScaling ? (:Wt, :WT, :y, :μ) :
+        fields = c isa SpikingSynapse ? (:W, :I, :colptr, :ρ, :LTPVars, :STPVars) : c isa AggregateScaling ? (:Wt, :WT, :WTmin, :y, :μ) :
                  c isa SynapseNormalization ? (:W0, :W1, :μ) : (:p_values, :p_rewire)
         compare(string(nameof(typeof(c))), c, d, fields)
         # without the delays in steps: a turnover event at the last step leaves them to the next step in the serial run only

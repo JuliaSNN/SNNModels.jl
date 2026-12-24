@@ -67,12 +67,8 @@ _holds_unseen_spikes(c, param::SpikingSynapseDelayParameter) = _is_plastic(c) &&
 @inline function _start_drain!(param)
     buffer = param.buffer
     size(buffer, 1) > 0 && param.drain[1] == 0 || return nothing
-    nslots = length(param.spike_ring)
-    if nslots > 1
-        param.drain[1] = nslots - 1                       # the columns ahead of the present one
-    else
-        _release_buffer!(param, nslots)
-    end
+    # All columns: if the synapse with the longest delay has been removed, the buffer has been cut to the columns that hold increments, the last one included.
+    param.drain[1] = length(param.spike_ring)
     return nothing
 end
 

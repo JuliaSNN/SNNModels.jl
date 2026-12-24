@@ -246,6 +246,7 @@ function plasticity!(
     @unpack η, v0, τy, Wmax, Wmin = param
     @unpack tpre, tpost, initialized = plasticity
     if !initialized[1]
+        dt <= τy || throw(ArgumentError("iSTDPPotential integrates its traces with the Euler method: dt = $dt ms must not be above τy = $τy ms"))
         tpost .= v_post
         initialized[1] = true
     end
@@ -304,6 +305,35 @@ function plasticity!(
     end
     spre, storage = _read_scale(scale, 1, tpre), trace_storage(arrivals)
     _post_pass!(c, (w, i, j, s) -> η * seen_trace(storage, tpre, spre, j, s), postsynaptic_spikes(c), Wmin, Wmax)
+    return nothing
+end
+
+# Rule switched off: decay without spikes; the filter of the potential of `iSTDPPotential` goes on following it.
+function idle_step!(c, param::iSTDPRate, plasticity::iSTDPVariables, dt::AbstractFloat)
+    @unpack tpre, tpost, scale, decay = plasticity
+    _never_stepped(decay) && return nothing
+    _decay_stale(decay, dt, param.τy) && sync_traces!(plasticity)
+    (f,) = _euler_factors!(decay, dt, param.τy)
+    return _decay_traces!(scale, (tpre, tpost), (f, f))
+end
+
+function idle_step!(c, param::iSTDPPotential, plasticity::iSTDPVariables, dt::AbstractFloat)
+    @unpack tpre, tpost, initialized = plasticity
+    initialized[1] || return nothing
+    τy, v_post = param.τy, c.v_post
+    if _has_pair_traces(c)               # one trace per synapse: they decay lazily
+        @unpack scale, decay = plasticity
+        _decay_stale(decay, dt, τy) && sync_traces!(plasticity)
+        (f,) = _euler_factors!(decay, dt, τy)
+        _advance_scale!(scale, 1, tpre, f)
+    else
+        @inbounds @simd for j in eachindex(tpre)
+            tpre[j] -= dt * tpre[j] / τy
+        end
+    end
+    @inbounds @simd for i in eachindex(tpost)
+        tpost[i] -= dt * (tpost[i] - v_post[i]) / τy
+    end
     return nothing
 end
 
