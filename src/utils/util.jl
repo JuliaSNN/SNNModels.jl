@@ -192,7 +192,8 @@ Returns the `NamedTuple` `(pop = ..., syn = ..., stim = ..., name = name, time =
 
 Components are classified by type (`AbstractPopulation`, `AbstractConnection`,
 `AbstractStimulus` or `AbstractStimulusGroup`); a duplicated key is an `AssertionError` (to replace a synapse of an
-existing model use [`change_plasticity`](@ref)).
+existing model use [`change_plasticity`](@ref)). An argument that is neither a component nor a container, e.g. a number, and one
+object under two names (it would be simulated twice per step) are an `ArgumentError`. A connection or stimulus whose population is not in the model gives a warning.
 `pop` and `syn` are sorted by key, `stim` by the stimuli `name`.
 
 # Example
@@ -222,6 +223,7 @@ function compose(args...; name = randstring(10), silent = false, time = nothing,
         v isa Time && continue
         extract_items(k, v, pop = pop, syn = syn, stim = stim, time = time)
     end
+    _check_components(pop, syn, stim)
     pop = sorted_ntuple(pop)
     syn = sorted_ntuple(syn)
     stim = sorted_ntuple(stim, by = x -> stim[x].name)
@@ -251,7 +253,7 @@ function f2l(s, l = 10)
     if length(s) < l
         return s * repeat(" ", l - length(s))
     else
-        return s[1:l]
+        return first(s, l)     # characters, not bytes
     end
 end
 
@@ -362,6 +364,31 @@ function _dup_msg(kind, key, root)
     return "Duplicate $(kind) key `$(key)`: a $(kind) with this name was already collected before $(where).$(hint)"
 end
 
+# Checks of `compose` on the collected components
+function _check_components(pop, syn, stim)
+    # one object under two names would be integrated twice per step
+    names = IdDict{Any,Symbol}()
+    for components in (pop, syn, stim), (key, c) in components
+        haskey(names, c) && throw(ArgumentError(
+            "compose: `$(names[c])` and `$key` are the same $(nameof(typeof(c))) object, which would be simulated twice per step. " *
+            "Give it once, or use `deepcopy` for a second one."))
+        names[c] = key
+    end
+
+    # a population outside the model does not advance: its spikes never come, or its input is never used
+    isempty(pop) && return nothing      # part of a model, merged later
+    ids = Set(p.id for p in values(pop))
+    for (components, sides) in ((syn, (:fire => "presynaptic", :post => "postsynaptic")), (stim, (:post => "target",)))
+        for (key, c) in components, (side, label) in sides
+            c isa AbstractMetaPlasticity && continue
+            id = get(c.targets, side, nothing)
+            (isnothing(id) || id in ids) && continue
+            @warn "compose: the $label population of `$key` is not in the model; it is not simulated."
+        end
+    end
+    return nothing
+end
+
 """
     extract_items(root::Symbol, container; pop::Dict{Symbol,Any}, syn::Dict{Symbol,Any}, stim::Dict{Symbol,Any}, time::Time)
 
@@ -383,7 +410,8 @@ Recursively collect the components found in `container` into `pop`, `syn` and `s
 - If the type of the item in the container is `AbstractPopulation`, it is added to the `pop` dictionary.
 - If the type of the item in the container is `AbstractConnection`, it is added to the `syn` dictionary.
 - If the type of the item in the container is `AbstractStimulus`, it is added to the `stim` dictionary.
-- If the type of the item in the container is none of the above, the function is recursively called to extract items from the nested container.
+- If the item is a container (`NamedTuple`, `Dict`, vector or tuple), the function is recursively called to extract items from it.
+- Anything else is an `ArgumentError`.
 """
 function extract_items(
     root::Symbol,
@@ -409,6 +437,10 @@ function extract_items(
         push!(stim, root => v)
     elseif typeof(v) <: Time
         # update_time!(time, v)
+    elseif !(v isa Union{NamedTuple,AbstractDict,AbstractVector,Tuple})
+        where = isempty(String(root)) ? "a positional argument" : "`$root`"
+        throw(ArgumentError("compose: $where is $(repr(v; context = :limit => true)), a $(typeof(v)), not a population, connection, stimulus or a container of " *
+                            "them. Settings of a run, such as `dt`, are arguments of `sim!` and `train!`."))
     else
         for k in keys(container)
             k == :name && continue

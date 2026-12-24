@@ -6,11 +6,15 @@ sparse connection `c` to `μ`, creating the synapse if it does not exist, and re
 sparse storage with `update_sparse_matrix!(c, W)`.
 
 The per-synapse arrays are kept consistent (see `update_sparse_matrix!`): existing synapses keep
-their short-term efficacy `ρ` and delay, a new synapse gets `ρ = 1` and the mean delay.
+their short-term efficacy `ρ` and delay, a new synapse gets `ρ = 1` and the mean delay. A synapse of weight 0 is
+stored like any other.
 """
 function connect!(c, j, i, μ = randn(Float32))
+    _check_rewirable(c)
     W = matrix(c)
-    W[i, j] = μ
+    W[i, j] = 1                               # makes the entry (an assignment of 0 would not) ...
+    entry = findfirst(==(i), view(rowvals(W), nzrange(W, j)))
+    nonzeros(W)[nzrange(W, j)[entry]] = μ     # ... and this sets it
     update_sparse_matrix!(c, W)
     return nothing
 end
@@ -34,8 +38,15 @@ size(W)
 ```
 """
 function matrix(c::C) where {C<:AbstractConnection}
-    return sparse(c.I, _presyn_index(c), _current_W(c), length(c.rowptr) - 1, length(c.colptr) - 1)
+    return sparse(c.I, _presyn_index(c), _current_W(c), _n_postsynaptic(c), length(c.colptr) - 1)
 end
+
+# connections with a dense weight matrix
+matrix(c::Union{FLSynapse,PINningSynapse}) = sparse(c.W)
+
+# number of postsynaptic neurons (the connections without row pointers have the vector `g` of the target)
+_n_postsynaptic(c) = length(c.rowptr) - 1
+_n_postsynaptic(c::_FixedConnection) = length(c.g)
 
 # the weights as of the last step: through the accessor for the sparse synapses (a rule may defer the update of `W`)
 _current_W(c::AbstractSparseSynapse) = plasticity_value(c, :W)
@@ -43,7 +54,7 @@ _current_W(c) = c.W
 
 
 function matrix(c::C, sym::Symbol) where {C<:AbstractConnection}
-    return sparse(c.I, _presyn_index(c), _synapse_values(c, sym), length(c.rowptr) - 1, length(c.colptr) - 1)
+    return sparse(c.I, _presyn_index(c), _synapse_values(c, sym), _n_postsynaptic(c), length(c.colptr) - 1)
 end
 
 # per-synapse values of the field `sym` (the efficacy of a SpikingSynapse through `efficacy`: `ρ` may not be stored)
@@ -84,13 +95,13 @@ Sparse `N_post x N_pre` matrix of the interpolated record `W` (callable as
 `matrix_record`.
 """
 function matrix(c::C, W::AbstractArray, time::Number) where {C<:AbstractConnection}
-    return sparse(c.I, _presyn_index(c), W(axes(W, 1), time), length(c.rowptr) - 1, length(c.colptr) - 1)
+    return sparse(c.I, _presyn_index(c), W(axes(W, 1), time), _n_postsynaptic(c), length(c.colptr) - 1)
 end
 
 function matrix(c::C, W::AbstractArray, time::AbstractVector) where {C<:AbstractConnection}
     J = _presyn_index(c)
     return [
-        sparse(c.I, J, W(axes(W, 1), t), length(c.rowptr) - 1, length(c.colptr) - 1) for
+        sparse(c.I, J, W(axes(W, 1), t), _n_postsynaptic(c), length(c.colptr) - 1) for
         t in time
     ] |> x -> cat(x..., dims = 3)
 end
@@ -104,6 +115,7 @@ Set to `w` the weight of the existing synapse from presynaptic `j` to postsynapt
 form). Synapses that do not exist are not created (see `connect!`).
 """
 function update_weights!(c::C, j, i, w) where {C<:AbstractConnection}
+    _check_weights(w)
     sync_weights!(c)   # a pending (deferred) update must not be added to the new value
     @unpack colptr, I, W = c
     for s = colptr[j]:(colptr[j+1]-1)
@@ -120,6 +132,7 @@ function update_weights!(
     is::Vector,
     w::Real,
 ) where {C<:AbstractConnection}
+    _check_weights(w)
     sync_weights!(c)
     @unpack colptr, I, W = c
     for j in js
@@ -361,6 +374,7 @@ function sparse_matrix(
     @assert (isnothing(p) || isnothing(ρ)) && !(isnothing(p) && isnothing(ρ)) "Specify either p or ρ"
     ρ = isnothing(ρ) ? p : ρ
     @assert ρ >= 0 && ρ <= 1 "ρ must be in [0, 1]"
+    _check_weights((μ, σ))
     @debug "Constructing sparse matrix with $rule rule, $dist distribution, μ=$μ, σ=$σ, ρ=$ρ"
     syn_sign = μ ≈ 0 ? 1 : sign(μ)
     if syn_sign == -1
@@ -582,10 +596,16 @@ function sparse_matrix_dense_legacy(
 end
 
 # Convert any sparse/dense connectivity matrix to SparseMatrixCSC{Float32}.
-_float32_sparse(w::SparseMatrixCSC) = SparseMatrixCSC{Float32,Int}(w)
-_float32_sparse(w::AbstractMatrix) = SparseMatrixCSC{Float32,Int}(sparse(Float32.(w)))
-_float_sparse(w::SparseMatrixCSC, ::Type{FT}) where {FT} = SparseMatrixCSC{FT,Int}(w)
-_float_sparse(w::AbstractMatrix, ::Type{FT}) where {FT} = SparseMatrixCSC{FT,Int}(sparse(FT.(w)))
+_float32_sparse(w) = _float_sparse(w, Float32)
+_float_sparse(w::SparseMatrixCSC, ::Type{FT}) where {FT} = SparseMatrixCSC{FT,Int}(_check_weights(w))
+_float_sparse(w::AbstractMatrix, ::Type{FT}) where {FT} = SparseMatrixCSC{FT,Int}(sparse(FT.(_check_weights(w))))
+
+# one NaN weight makes the potential of its target NaN at the first spike, and then that of the whole network
+_check_weights(w::SparseMatrixCSC) = (_check_weights(nonzeros(w)); w)
+function _check_weights(w)
+    any(isnan, w) && throw(ArgumentError("a synaptic weight is NaN"))
+    return w
+end
 
 
 """
@@ -623,9 +643,13 @@ delay; in the second form every stored synapse keeps its values (its CSC positio
 The plasticity variables are per neuron and are not affected. For a `SpikingSynapse`, an efficacy
 `ρ` that is not stored stays not stored, `J`/`index` are rebuilt only if they were present or a
 rule needs them, and equal delays are stored once.
+
+An `ArgumentError` is thrown for a connection whose synapses are fixed at construction (the rate connections, the FORCE-type connections
+and the multi-receptor `SpikingSynapse`) and if a weight is `NaN`.
 """
 function update_sparse_matrix!(c::S, W::SparseMatrixCSC) where {S<:AbstractConnection}
     _check_rewirable(c)
+    _check_weights(W)
     sync_weights!(c)   # per-synapse deferred state (vSTDPParameter snapshots) is not reordered: materialise it first
     old_I, old_J = copy(c.I), (has_transpose(c) ? copy(c.J) : _presyn_index(c))
     colptr, I, V = _csc_int32(W)
@@ -812,6 +836,7 @@ has_transpose(c::AbstractConnection) = true
 
 # presynaptic index of every synapse without building it in `c` (a temporary for a SpikingSynapse without transpose)
 _presyn_index(c) = has_transpose(c) ? c.J : _column_index(c.colptr)
+_presyn_index(c::_FixedConnection) = _column_index(c.colptr)
 
 export dsparse,
     matrix,
