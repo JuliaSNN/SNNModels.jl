@@ -3,7 +3,9 @@
 # `glif_scenario(level, FT)` drives 40 neurons for 2000 steps of 0.1 ms with a constant current of 0.8 to 1.6 times the rheobase and
 # random spikes of weight +-20 pA on the four receptors, and returns the spike matrix and the final state as raw bit patterns.
 # `hetero_v240_reference.txt` holds the output of this function run with SNNModels 2.4.0
-# (regenerate with `write_glif_reference(path)` in a 2.4.0 environment).
+# (regenerate with `write_glif_reference(path)` in a 2.4.0 environment). The Float32 lines were written with the refractory period of 38 steps
+# (`refractory_steps`: 3.75 ms at 0.1 ms is 37.5 steps, rounded to 37 by the Float32 `dt` of 2.4.0), the only change to that code; the
+# Float64 lines, 38 steps in both, are those of the unchanged 2.4.0.
 using Random
 using SNNModels
 

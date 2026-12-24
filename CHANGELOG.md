@@ -1,5 +1,40 @@
 # SNNModels changelog
 
+## Unreleased
+
+### Fixed (changes results)
+
+- **Single-exponential synapses lost part of their charge.** `SingleExpSynapse` and `CurrentSynapse` let a new input decay by one Euler step before it was used: the time integral of the conductance (current) after an input ``w`` was `w (τ - dt)` instead of `w τ`.
+  The input now enters as the exact mean of its exponential over the step, and the decay is exact: the integral is `w τ` at any `dt`, also for `dt >= τ`, where the old update gave nothing or a negative conductance.
+  - *By how much* (at `dt = 0.125` ms, new / old charge): `SingleExpSynapse` defaults 1.02 for excitation (`τe` = 6 ms) and **1.33 for inhibition** (`τi` = 0.5 ms); `CurrentSynapse` defaults 1.02 and 1.07 (`τi` = 2 ms); at `dt = 0.1` ms 1.02, 1.25 and 1.05.
+  - *Who is affected*: every population with one of these two synapse models, in every release; `HetRec` uses `CurrentSynapse`.
+  - *Recorded variables*: `ge` and `gi` show the mean of the step: a unit input appears as `τ/dt (1 - e^{-dt/τ})` (0.99 for 6 ms, 0.88 for 0.5 ms at 0.125 ms).
+- **`IZ` and `ExtendedIF` lost the same part of the charge**: their conductances decayed before the membrane used them. They now decay after. New / old charge at `dt = 0.125` ms: `IZ` 1.026 (excitation, 5 ms) and 1.013 (inhibition, 10 ms), `ExtendedIF` 1.021 and 1.006.
+  The other models (`DoubleExpSynapse`, `DoubleExpCurrentSynapse`, `Confavreux2025Synapse`, the alpha synapses, `HH`, `MorrisLecar`) have the exact charge and are unchanged. The receptors (`ReceptorSynapse`, `MultiReceptorSynapse`) are unchanged: their conductance is exact on the grid, and its sum over the steps is within `dt²/12 (1/τr - 1/τd)` of the integral.
+- **`ReceptorSynapse` with a receptor list other than the four defaults.** The default index lists were `[1, 2]` and `[3, 4]` whatever the receptors: with fewer than four, the step wrote outside its arrays (memory corruption), and `[AMPA, GABA]` had its GABA receptor opened by glutamate; with other orders or more receptors some were driven by the wrong input or not at all.
+  The lists now follow the `target` of the receptors. *Unchanged*: lists given explicitly, and four receptors in the order AMPA, NMDA, GABAa, GABAb.
+- **`@update` left the computed fields at their old values.** `@update cfg rec.g0 = 5` or a new `τr`, `τd` of a `Receptor` changed the field shown but not `gsyn`, `α` and `1/τ`, which the model uses: parameter scans over these fields had no effect. The same for `syn` of a `MultiReceptorSynapse` (receptor groups), `ds` of the dendritic parameters (`type`, `geometry`) and `rate` of the turnover rules (`τ`). Computed fields are now computed again; a value given explicitly (e.g. `gsyn = 3`) is kept, except that a new `g0` always sets `gsyn` (see `rebuild_parameter`).
+- **`@update` of a `Float64` parameter object returned a `Float32` one**; it keeps the precision now, and so does `make_heterogeneous`, which always gave `Vector{Float32}`.
+- **A connection to a receptor group called `:he`, `:ge`, `:hi` or `:gi` of a `MultiReceptorSynapse` went to `:glu` or `:gaba`** when the synapse had both. The exact name is taken first; an alias that fits several groups is an error.
+- **`ΔT = 0` in `AdEx`, `Tripod`, `BallAndStick` and `Multipod`** gave `NaN` at the first threshold crossing. It is now the integrate-and-fire limit: no exponential current below the threshold, and a spike as soon as the potential exceeds it. A negative `ΔT` removes the exponential term in the dendritic models too, as in `AdEx`.
+- **Small `ΔT` in `Tripod`, `BallAndStick` and `Multipod`** (0.2 mV; in general a threshold more than about 106 `ΔT` below 0 mV) gave a `NaN` potential after some spikes, because the exponential overflowed in the first Heun stage. Its argument is limited to 64. All other results are bit-identical.
+- **`GLIF`: refractory period of a half number of steps in `Float32`.** The default `t_ref = 3.75` ms at `dt = 0.1` ms was 37 steps in `Float32` and 38 in `Float64`; it is 38 in both (the interspike intervals are 0.1 ms longer). All populations now convert the refractory period with the same rule, `refractory_steps`; the other populations are unchanged.
+- **The result of a neuron depended on the size of the population and on its place in it** (in the last bit), with `CurrentSynapse` in every population and `SingleExpSynapse` in `GLIF`, from 16 neurons on. Cause: `@fastmath` in the synapse loop, removed. Cost per step, single thread: within 5 % for 1000 neurons and more, 10 to 20 ns more per step for small populations (8 % for 100 neurons of `IF`).
+- `convert_precision` of a receptor that is not one of the predefined ones computes `gsyn`, `α` and `1/τ` in the new precision instead of copying their rounded values (relative change below 1e-6).
+
+### Fixed
+
+- **Errors at construction instead of `NaN` or silently wrong results**: a `Receptor` with `τr = 0`, `τd <= 0`, `τr = τd` or a negative `g0`; receptor index lists with an index outside `syn` or a receptor driven twice; capacitances, conductances and time constants that are not positive and negative refractory periods, in all neuron and synapse parameters
+  (`τw = 0` of `IFParameter` and `τabs = 0` keep their meaning: no adaptation, no refractory period); an unknown field name in `make_heterogeneous` (it was ignored); `BallAndStick` with two dendrite lengths (the second was ignored) and `Tripod` with one; a receptor name the target does not have (`IF`, `AdEx`, `GLIF`).
+- `norm_synapse` lost its digits for almost equal time constants (error 1e-7/δ for a relative difference δ in `Float32`); it is accurate below δ = 1 %, and unchanged above.
+- **Warning at the start of a run when `dt` is too large.** Short dendrites make the explicit scheme of `Tripod`, `BallAndStick` and `Multipod` unstable (human dendrite of 80 um or less at the default 0.125 ms): silent neurons fired, or became `NaN`. `sim!` and `train!` name the population, the dendrite, and the largest stable `dt` (function `largest_time_step`). They also warn when `dt` exceeds a time constant of a synapse model with forward Euler kinetics (`DoubleExpSynapse`, `DoubleExpCurrentSynapse`, `Confavreux2025Synapse`).
+- `BallAndStick` accepts synapse models with different receptors on soma and dendrite, as `Tripod`. A connection onto a dendrite uses the receptor names of the dendrite: `(:glu, :d1)` was refused when the soma had an alpha synapse. Files with a `BallAndStick` of earlier versions load.
+- `@update` works for `DoubleAlphaCurrentSynapse`, through the keywords of its constructor, and for heterogeneous parameters.
+
+### Documentation
+
+- `Tripod`: with synaptic input the scheme is of first order (it was described as second order), with the size of the error; the exponential of the soma is `(1 + x/256)^256`, with the size of its effect; the largest time step.
+
 ## 2.6.4 - 2026-12-23
 
 ### Fixed (RESULTS CHANGE)

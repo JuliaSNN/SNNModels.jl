@@ -7,7 +7,8 @@ Population of two-compartment neurons: an AdEx-like soma coupled to one passive 
 (`d`) through an axial conductance. Same equations, spike rule and Heun integration as `Tripod`
 with a single dendrite (during the backpropagation and refractory periods the soma is clamped and the dendrite is integrated
 in full, with leak and synaptic currents); the synaptic currents are
-clamped to ``\pm 1000`` pA and the external currents are `Is` (soma) and `Id` (dendrite). The dendrite diameter is
+clamped to ``\pm 1000`` pA. Accuracy, exponential of the soma and largest time step (short dendrites): see the Integration section of
+`Tripod`. The external currents are `Is` (soma) and `Id` (dendrite). The dendrite diameter is
 `param.d`. Connections select the compartment with the fourth
 argument of `SpikingSynapse`: targets `:s` and `:d`.
 
@@ -62,6 +63,7 @@ BallAndStick
     PST<:AbstractSpikeParameter,
     RECT<:NamedTuple,
     IT = Int32,
+    RECTS<:NamedTuple,
 } <: AbstractDendriteIF     ## These are compulsory parameters
 
     name::String = "BallAndStick"
@@ -90,7 +92,7 @@ BallAndStick
 
     # Receptors properties
     receptors_d::RECT = synaptic_receptors(dend_syn, N, eltype(VFT)) #! target
-    receptors_s::RECT = synaptic_receptors(soma_syn, N, eltype(VFT)) #! target
+    receptors_s::RECTS = synaptic_receptors(soma_syn, N, eltype(VFT)) #! target
 
     # Spike model and threshold
     fire::VBT = zeros(Bool, N)
@@ -119,8 +121,8 @@ function integrate!(p::BallAndStick, param::DendNeuronParameter, dt_::AbstractFl
     @unpack spike, soma_syn, dend_syn = p
     @unpack τabs, up = spike
     # refractory counters in steps; each period lasts at least one step
-    n_abs = max(1, round(Int, τabs / dt))
-    n_ref = max(1, round(Int, up / dt)) + n_abs
+    n_abs = max(1, refractory_steps(τabs, dt))
+    n_ref = max(1, refractory_steps(up, dt)) + n_abs
     _check_state_lengths(N, p.v_s, p.w_s, p.v_d, p.fire, p.θ, p.tabs, p.d.gax, p.d.C)
     (size(p.Δv, 1) >= N && size(p.Δv, 2) >= 3 && size(p.Δv_temp, 1) >= N && size(p.Δv_temp, 2) >= 3) ||
         throw(DimensionMismatch("Δv and Δv_temp must have N rows and 3 columns"))
@@ -254,6 +256,7 @@ end
     @unpack is, v_pred = p
     @unpack adex, soma_syn, dend_syn = p
     @unpack C, gl, El, ΔT, a, τw = adex
+    amp, width = exponential_term(ΔT)
     @unpack synvars_s, synvars_d = p
 
     # Heun stage: evaluate the derivatives at the predicted state x + dt * Δv
@@ -285,8 +288,8 @@ end
         ws = muladd(Δv[i, 3], dt, w_s[i])
         icd = (vs - vd) * dgax[i] # axial current soma -> d
         # soma: gl * (El - vs + ΔT * exp((vs - θ) / ΔT)) + Is - (axial current + adaptation + synapses)
-        e = exp256((vs - θ[i]) / ΔT)
-        Δv[i, 1] = muladd(gl, muladd(ΔT, e, El - vs), Is[i] - (icd + (ws + is[i, 1]))) / C
+        e = somatic_exp((vs - θ[i]) / width)
+        Δv[i, 1] = muladd(gl, muladd(amp, e, El - vs), Is[i] - (icd + (ws + is[i, 1]))) / C
         # dendrite: leak - synapses + axial + external
         Δv[i, 2] = ((muladd(dEl[i] - vd, dgm[i], -is[i, 2]) + icd) + Id[i]) / dC[i]
         Δv[i, 3] = muladd(a, vs - El, -ws) / τw
@@ -295,8 +298,8 @@ end
 
 # one precision per population (see `IF`); `param` holds the morphology only (precision-agnostic)
 function snn_kw_finalize(::Type{T}, f::NamedTuple) where {T<:BallAndStick}
-    length(f.param.ds) > 2 &&
-        throw(ArgumentError("BallAndStick has one dendrite, `param.ds` has $(length(f.param.ds)) entries; use `Multipod` for more dendrites"))
+    length(f.param.ds) == 1 || throw(ArgumentError(
+        "BallAndStick has one dendrite, `param.ds` has $(length(f.param.ds)) entries; use `Tripod` for two dendrites, `Multipod` for more"))
     _check_precision("BallAndStick", _state_float(T, :v_s), "adex" => f.adex, "soma_syn" => f.soma_syn, "dend_syn" => f.dend_syn,
                      "spike" => f.spike)
     return f

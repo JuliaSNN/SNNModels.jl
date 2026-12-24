@@ -66,7 +66,7 @@ end
 ) where {P<:AbstractGeneralizedIF,T<:AbstractDeltaParameter,RECT<:NamedTuple}
     @unpack N, ge, gi = synvars
     @unpack glu, gaba = receptors
-    @fastmath @inbounds for i ∈ 1:N
+    @inbounds @simd for i ∈ 1:N
         ge[i] += glu[i]
         gi[i] += gaba[i]
     end

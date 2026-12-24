@@ -33,9 +33,13 @@ end
     return convert(typeof(vd), vd + dt * (0.5 * (k1 + k2)))
 end
 
+# `exp32o` for the soma; the limit keeps both stages finite for a very small slope factor (the exponential is 3e30 there)
+@inline _paper_exp(x::T) where {T<:AbstractFloat} = exp32o(ifelse(x > T(256), T(256), x))
+
 # two-stage Heun step of the soma with `w` and the axial current fixed (`ΔvSoma2` of the original)
 @inline function _paper_soma(vs, wn, th, axial, gl, El, ΔT, Cinv, synapse, synvars, i, dt)
-    f(v) = (gl * (-v + El + ΔT * exp32o(inv(ΔT) * (v - th))) - wn - _receptor_current(synapse, synvars, v, i) - axial) * Cinv
+    amp, width = exponential_term(ΔT)
+    f(v) = (gl * (-v + El + amp * _paper_exp(inv(width) * (v - th))) - wn - _receptor_current(synapse, synvars, v, i) - axial) * Cinv
     k1 = f(vs)
     k2 = f(vs + k1 * dt)
     return convert(typeof(vs), vs + dt * (0.5 * (k1 + k2)))
