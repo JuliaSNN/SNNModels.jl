@@ -332,7 +332,7 @@ Average `activity` over the cells of a regular 2D grid and over time windows.
 
 # Returns
 - `spatial_avg::Array{Any,3}`: `nx x ny x n_windows`, mean activity of the neurons in each cell
-  and window (0 for empty cells).
+  and window (0 for empty cells). A cell contains its lower edges; the last one also contains the upper edge of the grid.
 - `x_range`, `y_range`: ranges spanning `grid_size.x` and `grid_size.y` with
   `max(nx, 2)` and `max(ny, 2)` points.
 
@@ -370,14 +370,20 @@ function spatial_activity(points, activity; T, L=nothing, N=nothing, grid_size =
         Nx, Ny = isa(N, Number) ? (N, N) : (N.x, N.y)
         Lx = (grid_size.x[2] - grid_size.x[1]) / Nx
         Ly = (grid_size.y[2] - grid_size.y[1]) / Ny
+        n_cells_x, n_cells_y = Nx, Ny
     else
         Lx, Ly = isa(L, Number) ? (L, L) : (L.x, L.y)
+        # cells that cover the grid; a length that divides it up to rounding gives no extra cell
+        n_cells(extent, len) = ceil(Int, extent / len - 1e-6)
+        n_cells_x = n_cells(grid_size.x[2] - grid_size.x[1], Lx)
+        n_cells_y = n_cells(grid_size.y[2] - grid_size.y[1], Ly)
     end
 
     # Define the grid size
     @unpack x, y = grid_size
-    x_range = ceil(Int, diff(collect(x))[1] / Lx)
-    y_range = ceil(Int, diff(collect(y))[1] / Ly)
+    x_range, y_range = n_cells_x, n_cells_y
+    in_cell(position, k, n, len, edges) =
+        (k - 1) * len <= position - edges[1] && (position - edges[1] < k * len || (k == n && position <= edges[2]))
 
     spatial_avg = Array{Any,3}(undef, x_range, y_range, length(time_indices))
     spatial_avg[:].=0
@@ -386,8 +392,8 @@ function spatial_activity(points, activity; T, L=nothing, N=nothing, grid_size =
         for j = 1:x_range
             for k = 1:y_range
                 # Find points within the current grid cell
-                indices_x = findall(_x -> ((j-1)*Lx <= _x-x[1] < j*Lx), xs) |> Set
-                indices_y = findall(_y -> ((k-1)*Ly <= _y-y[1] < k*Ly), ys) |> Set
+                indices_x = findall(_x -> in_cell(_x, j, n_cells_x, Lx, x), xs) |> Set
+                indices_y = findall(_y -> in_cell(_y, k, n_cells_y, Ly, y), ys) |> Set
                 indices = intersect(indices_x, indices_y) |> collect
                 isempty(indices) && continue
                 spatial_avg[j, k, t] = mean(activity[indices, interval])
