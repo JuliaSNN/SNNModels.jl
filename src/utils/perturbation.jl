@@ -609,7 +609,7 @@ trace where perturbed segments replace the baseline.
   `T = length(clipped interval)` where the interval is clipped to the recorded
   baseline range.
 - `:fire`: `(Spiketimes, interval)`: baseline spikes in each perturbation window
-  removed and replaced by the recorded perturbed spike times.
+  `[tstart, tend]` (first and last perturbed step) removed and replaced by the recorded perturbed spike times. As in `spiketimes`, only spikes strictly inside `interval` are returned.
 
 Returns unmodified baseline when no perturbation data exists for the condition.
 
@@ -688,17 +688,20 @@ function _perturbation_record_fire(obj, condition::String, interval::AbstractRan
     isnothing(cond_store) && return result, interval
     _check_not_legacy(obj, :fire, condition, cond_store)
 
+    lo, hi = _time_bound(Float64, first(interval)), _time_bound(Float64, last(interval))   # open bounds, as in `spiketimes`
     for k in _window_keys(cond_store)
         w = _window_at(cond_store, k)
         tstart, tend = w.tstart, w.tend
         neuron, times = w.data.neuron, w.data.times
+        # `tstart` and `tend` are the times of the first and the last recorded step: their spikes belong to the window
+        in_window(t) = tstart - _TIME_TOLERANCE <= t <= tend + _TIME_TOLERANCE
         i = 1
         nspk = length(times)
         @inbounds for n in eachindex(result)
-            filter!(t -> !(t > tstart && t < tend), result[n])
+            filter!(t -> !in_window(t), result[n])
             while i <= nspk && neuron[i] == n
                 t = times[i]
-                t > tstart && t < tend && push!(result[n], t)
+                in_window(t) && lo < t < hi && push!(result[n], t)
                 i += 1
             end
             sort!(result[n])
