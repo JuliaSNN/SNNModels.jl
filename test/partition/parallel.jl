@@ -30,7 +30,7 @@ function compare_runs(build, run; n = NPARALLEL, kwargs...)
         (; net, value, stream = copy(Random.default_rng()), numbers = rand(4))
     end
     A, B = outcomes
-    @test serial_differences(A.net, B.net) == String[]
+    @test full_differences(A.net, B.net) == String[]
     @test (A.stream, A.numbers) == (B.stream, B.numbers)
     return A, B
 end
@@ -162,7 +162,7 @@ end
     pm = partition(B.P, B.C, B.S, NPARALLEL; dt = PDT, streams = :independent)
     sim!(pm, 10.0f0; pin = false)
     gather!(pm)
-    @test serial_differences(A, B) == String[]
+    @test full_differences(A, B) == String[]
 end
 
 @testset "one partition, no step, and the number of steps" begin
@@ -253,6 +253,36 @@ end
     test_falls_back(common, ["the population A", "the population B"])
 end
 
+# What only the construction of the partitions, or the state of the model, shows.
+@testset "wiring, rules without their synapse, and exchange by blocks" begin
+    synapse(E; kwargs...) = SpikingSynapse(E, E, :ge; conn = (p = 0.1, μ = 1.0), name = "EE", kwargs...)
+    population() = (Random.seed!(1); IF(; N = 100, name = "E"))
+    replaced() = (E = population(); c = synapse(E); c.g = E.receptors.gaba; network([E], [c], [PoissonStimulus(E, :ge; param = PoissonFixed(rate = 2kHz))]))
+    test_falls_back(replaced, ["EE", "`g`"])
+    outside() = (E = population(); network([E], [SynapseNormalization([synapse(E)]; param = MultiplicativeNorm(τ = 1ms), name = "norm")]))
+    test_falls_back(outside, ["norm", "not in the model"])
+    test_falls_back(() -> ei_network(; delay = :none), ["EE", "zero delay"]; exchange = :block)
+    test_falls_back(() -> ei_network(; meta = EE -> [MetaPlasticity(RandomTurnover(τ = 1.0f0), EE)]), ["RandomTurnover"]; exchange = :block)
+
+    # the second call finds the spikes of the first one in flight
+    warnings = String[]
+    function twice(net; parallel, kwargs...)
+        clock = Time()
+        for _ in 1:2
+            append!(warnings, warnings_of(() -> sim!(net.P, net.C, net.S; dt = PDT, duration = Float32(80PDT), time = clock, parallel, kwargs...)))
+        end
+    end
+    compare_runs(() -> ei_network(; delay = 8), twice; exchange = :block)
+    @test occursin("spikes in flight", only(filter(contains("single thread"), warnings)))
+end
+
+@testset "a model without populations" begin
+    nobody = network([])
+    warnings = warnings_of(() -> @test get_time(sim!(nobody.P, nobody.C, nobody.S; duration = 1.0f0, parallel = 2)) == 1)
+    @test occursin("no population", only(warnings))
+    @test_throws "no population" partition(nobody.P, nobody.C, nobody.S, 2; dt = PDT)
+end
+
 # ---- errors ---------------------------------------------------------------------------------------------------------------------
 
 @testset "wrong keywords are errors, and nothing runs" begin
@@ -328,13 +358,13 @@ end
         before = deepcopy(model)
         Random.seed!(3)
         perturbed = perturbation_test(model, 15ms; trigger!, perturbation! = inhibit, train, parallel)
-        @test serial_differences(as_network(before), as_network(model)) == String[]
+        @test full_differences(as_network(before), as_network(model)) == String[]
         Random.seed!(3)
         @test perturbation_test(model, 15ms; trigger!, perturbation! = inhibit, train, parallel, add_records = "inhibited") === nothing
         (; model, perturbed)
     end
     A, B = results
-    @test serial_differences(as_network(A.perturbed), as_network(B.perturbed)) == String[]
+    @test full_differences(as_network(A.perturbed), as_network(B.perturbed)) == String[]
     @test get_time(A.perturbed.time) == get_time(B.perturbed.time) == 25
     for key in (:v, :fire)
         a, b = (only(perturbation_windows(r.model.pop.E, key, "inhibited")) for r in results)

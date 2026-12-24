@@ -30,28 +30,6 @@ function clock_network(start = 0.0; delay = :het, kwargs...)
 end
 as_model(net, clock) = (; pop = net.P, syn = net.C, stim = net.S, time = clock)
 
-# Everything that differs between two models which have both been written back: records, states, stored times, spike lists.
-function model_differences(A, B)
-    out = record_differences(A, B)
-    compare(name, x, y, fields) = foreach(fields) do f
-        PSM._same_value(getfield(x, f), getfield(y, f)) || push!(out, "$name.$f")
-    end
-    for (p, q) in zip(A.P, B.P)
-        compare(p.name, p, q, filter(f -> !(f in (:id, :records, :spikes)), fieldnames(typeof(p))))
-        get(p.records, :tabs, nothing) == get(q.records, :tabs, nothing) || push!(out, "$(p.name) record tabs")
-        p.records[:meta][:last_call] == q.records[:meta][:last_call] || push!(out, "$(p.name) time of the last record")
-    end
-    for (c, d) in zip(A.C, B.C)
-        fields = c isa SpikingSynapse ? (:W, :I, :colptr, :ρ, :LTPVars, :STPVars) : c isa AggregateScaling ? (:Wt, :WT, :y, :μ) :
-                 c isa SynapseNormalization ? (:W0, :W1, :μ) : (:p_values, :p_rewire)
-        compare(string(nameof(typeof(c))), c, d, fields)
-        # without the delays in steps: a turnover event at the last step leaves them to the next step in the serial run only
-        c isa SpikingSynapse && compare("$(c.name).param", c.param, d.param, (:delaytime, :buffer, :spike_ring, :pos, :drain))
-    end
-    foreach((s, r) -> s isa SpikeTimeStimulus && compare("SpikeTimeStimulus", s, r, (:next_spike, :next_index, :last_call, :fire)), A.S, B.S)
-    return out
-end
-
 # ---- start time ------------------------------------------------------------------------------------------------------------------
 
 @testset "a simulation that starts at $(start / 1000) s, dt = $dt ms" for dt in (PDT, OTHER_DT), start in (0.0, 600e3, 2100e3, 86_400e3)
@@ -69,7 +47,7 @@ end
             gather!(run_partitions!(B, nparts; plastic = true, chunks = [duration], time = clock, dt, assignment = assign(B, nparts, owners)))
         end
         run_serial!(B; plastic = true, chunks = [10.0], time = clock, dt)
-        @test model_differences(A, B) == String[] && clock.t[1] == start + 50
+        @test full_differences(A, B) == String[] && clock.t[1] == start + 50
     end
 end
 
@@ -108,7 +86,7 @@ off_grid_phases(scheme, dt, other) = scheme == :one_partition ? [(dt, [[21.3, 20
     end
     @test A.C[1].LTPVars.last_pre == B.C[1].LTPVars.last_pre && A.C[1].LTPVars.last_post == B.C[1].LTPVars.last_post
     @test A.C[1].LTPVars.last_post != zeros(300) && !isempty(fire_events(A.P[1])[1])
-    @test model_differences(A, B) == String[]
+    @test full_differences(A, B) == String[]
 end
 
 # ---- reset -----------------------------------------------------------------------------------------------------------------------
@@ -136,7 +114,7 @@ const RESETS = (; model = (net, clock) -> reset_time!(as_model(net, clock)), clo
         run_with_resets!(duration -> train!(pm, duration; workers = available_workers(3), pin = false, merge), () -> reset!(B, clock), chunks)
         merge_records!(pm)
         gather!(pm)
-        @test model_differences(A, B) == String[] && clock.t[1] == 15
+        @test full_differences(A, B) == String[] && clock.t[1] == 15
     end
 
     # written back, or merged, after the reset and before the next run
@@ -150,7 +128,7 @@ const RESETS = (; model = (net, clock) -> reset_time!(as_model(net, clock)), clo
     gather!(pm)
     @test clock.t[1] == 0
     run_serial!(B; plastic = true, chunks = [15.0], time = clock, dt)
-    @test model_differences(A, B) == String[]
+    @test full_differences(A, B) == String[]
 end
 
 @testset "a reset is not the same as going on" begin
@@ -158,7 +136,7 @@ end
     clock = Time()
     run_serial!(A; plastic = true, chunks = [30.0, 20.0])                    # a new clock for every call, as in a script without a model
     foreach(duration -> run_serial!(B; plastic = true, chunks = [duration], time = clock), (30.0, 20.0))
-    @test !isempty(model_differences(A, B))
+    @test !isempty(full_differences(A, B))
 end
 
 @testset "a model that has run on another clock" begin
@@ -168,7 +146,7 @@ end
     run_serial!(A; plastic = true, chunks = [20.0], time = Time())
     B = build()
     gather!(run_partitions!(B, 3; plastic = true, chunks = [20.0], time = Time()))
-    @test model_differences(A, B) == String[]
+    @test full_differences(A, B) == String[]
 end
 
 @testset "a reset between two samples" begin
@@ -180,7 +158,7 @@ end
     pm = partition(B..., 3; dt = PDT, time = clock)
     run_with_resets!(duration -> train!(pm, duration; workers = 1), () -> reset_time!(clock), chunks)
     gather!(pm)
-    @test model_differences(A, B) == String[]
+    @test full_differences(A, B) == String[]
 end
 
 # ---- other changes of the clock ------------------------------------------------------------------------------------------------
@@ -201,13 +179,11 @@ end
 
     clock.t[1] = 100
     @test occursin("the clock of the model is at 100.0 ms (step 100), but the partitions are at 10.0 ms (step 100)", run()) && occursin(moved, run())
+    @test occursin(moved, message_of(() -> gather!(pm)))
     clock.t[1] = 5                                                          # earlier, but not 0
     @test occursin(moved, run())
     clock.t[1] = 10
     @test run() == "no error"
-    run_serial!(B; plastic = true, chunks = [1.0], time = clock)             # the original model, or another partitioned model
-    @test occursin(moved, run())
-
     # what the message says: write back, set the clock, partition again
     serial, clock = clock_network(), Time()
     run_serial!(serial; plastic = true, chunks = [10.0], time = clock)
@@ -217,7 +193,7 @@ end
     pm = gather!(run_partitions!(B, 2; plastic = true, chunks = [10.0], time = clock))
     clock.t[1] = 40
     gather!(run_partitions!(B, 3; plastic = true, chunks = [10.0], time = clock))
-    @test model_differences(serial, B) == String[]
+    @test full_differences(serial, B) == String[]
 
     # one partition runs on the clock of the model
     clock = Time()
@@ -294,7 +270,7 @@ end
     B, clock = build(), late_clock(LATE)
     pm = run_partitions!(B, 3; plastic = true, chunks = [20.0, 10.0], time = clock)
     gather!(pm)
-    @test model_differences(A, B) == String[]
+    @test full_differences(A, B) == String[]
 
     # with an exchange period, without plasticity
     fixed() = (net = ei_network(; delay = 8); monitor!(net.P[2], [:v, :tabs]; sr = 1 / (3PDT), monitor_time = 200ms); net)

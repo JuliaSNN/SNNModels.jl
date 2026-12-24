@@ -24,7 +24,6 @@ would overflow during the run, and point the dense records of the slices to thei
 """
 function _open_records!(pm::PartitionedModel, nsteps::Int, duration)
     components = _recorded_components(pm)
-    foreach(component -> _check_same_monitors(component.original, component.settings), components)
     _drop_cleared_spikes!(pm)                            # a cleared record can be told until its buffer is allocated again
     clock = ClockReading(pm.parts[1].time)
     foreach(component -> _follow_records!(component.original, clock, get_time(pm.parts[1].time)), components)
@@ -203,12 +202,15 @@ end
     merge_records!(pm::PartitionedModel)
 
 Append the spikes logged by the partitions to the `:fire` records of the original populations, by ascending time and neuron as in a serial run,
-and empty the logs. A run does it at its end unless it is called with `merge = false`. The samples of the other variables are written into the
+and empty the logs. A run does it at its end unless it is called with `merge = false`, and `gather!` does it too. The samples of the other variables are written into the
 original records during the run and need no merge. Spikes whose record was cleared (`clear_records!` on the original population) are
-discarded, as the rest of the record.
+discarded, as the rest of the record. Spikes of partitions that are out of date or failed (see [`run_partitioned!`](@ref)) are an `ArgumentError`.
 """
 function merge_records!(pm::PartitionedModel)
-    pm.nparts > 1 && _is_reset(pm) ? _take_reset!(pm) : _merge_logs!(pm)
+    is_empty(part) = all(((_, log),) -> isempty(log.neurons), part.firelogs)
+    pm.status === :ready && all(is_empty, pm.parts) && return nothing
+    _check_is_current(pm, "merge_records!")
+    _is_reset(pm) ? _take_reset!(pm) : _merge_logs!(pm)
     return nothing
 end
 

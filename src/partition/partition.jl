@@ -31,7 +31,8 @@ draws of the serial step in the serial order, so the copies stay equal and the r
 for the populations that draw random numbers (`random_populations.jl`).
 =#
 
-include("barrier.jl")               # threads of the workers, spin barrier between them, pinning
+include("threads.jl")               # threads of the workers, and what an interrupt does
+include("barrier.jl")               # spin barrier between the workers, pinning
 include("neurons.jl")               # neurons of the partitions: contiguous slices and scattered lists
 include("merging.jl")               # spikes and per-synapse arrays of the partitions in the order of the whole
 include("exchange.jl")              # outboxes of the partitions and proxies of the source populations
@@ -66,6 +67,7 @@ include("checks/targets.jl")        # vectors of the populations that the connec
 include("model.jl")                 # `Partition`, `PartitionedModel`
 include("progress.jl")              # bar of a run, shown by one worker
 include("clock.jl")                 # clock of the partitions, and a reset of the clock of the model
+include("correspondence.jl")        # whether the partitions still belong to the state of the model
 include("records.jl")               # records of a run: rows of the original buffers, logs of the spikes, `merge_records!`
 include("build.jl")                 # `partition`: checks and construction
 include("perturbation/declaration.jl")         # `LocalPerturbation`
@@ -80,4 +82,6 @@ include("gather_block.jl")          # spikes in flight of an exchange period, pu
 include("parallel.jl")              # keyword `parallel` of `sim!` and `train!`
 include("perturbation/conditions.jl")          # `perturbation_tests`: several perturbations, one after the other or at the same time
 
-export gather!, merged_weights, partition, partition_layout, PartitionedModel, PartitionLayout, run_partitioned!, merge_records!, min_delay_steps
+export gather!, merged_weights, partition_layout, PartitionedModel, PartitionLayout, run_partitioned!, merge_records!, min_delay_steps
+# Not exported: packages that are used together with this one export the same name (`MLJ.partition`). Call `SNNModels.partition`.
+public partition

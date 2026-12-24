@@ -137,10 +137,14 @@ _is_updated_in_place(x::AbstractArray, y::AbstractArray) = typeof(x) === typeof(
     gather!(pm::PartitionedModel) -> pm
 
 Write the state of the partitions into the original model: neuron state, structure and weights of the synapses, spikes in flight,
-plasticity variables, state of the stimuli and of the random populations, clock, and the parameters that a `perturbation!` has changed. The model can then be
-continued with `sim!` / `train!`, saved, or partitioned again. Until `gather!` the original model holds the state at the start of the partitioned run, and
-`save_model` of it is an `ArgumentError`; after it the model is saved as a serial one, and a loaded model can be partitioned and continued
-(the file holds no random stream, in a serial run neither).
+plasticity variables, state of the stimuli and of the random populations, clock, the parameters that a `perturbation!` has changed, and the recorded spikes that still wait
+for [`merge_records!`](@ref). The model can then be
+continued with `sim!` / `train!`, saved, or partitioned again, or the partitions can go on and be gathered again. Until `gather!` the original model holds the state at the
+start of the partitioned run, and simulating, partitioning, copying (`modelcopy`) or saving it is an `ArgumentError`; after it the model is saved as a serial one, and a
+loaded model can be partitioned and continued (the file holds no random stream, in a serial run neither).
+
+Partitions that are out of date (the model has run without them), whose last run failed, or whose clock was moved by hand are an `ArgumentError`, see
+[`run_partitioned!`](@ref). If the partitions have made no step, only the random stream is set.
 
 The random stream of the caller is set to that of the model. With `streams = :replay` it is the stream of the serial run, and so are the
 results of a continuation. With `streams = :independent`, if the model has private noise, it is a new stream derived from all the streams
@@ -156,15 +160,15 @@ several delays, queues of synapses, with the spikes of the last period in it (`g
 With one partition the model already has this state: only the random stream is set.
 """
 function gather!(pm::PartitionedModel)
-    if pm.nparts == 1                                     # the runs act on the original objects
-        copy!(Random.default_rng(), only(pm.parts).rng)
+    _check_is_current(pm, "gather!")
+    if pm.nparts == 1 || !pm.has_run                      # the runs act on the original objects, or nothing has changed
+        copy!(Random.default_rng(), first(pm.parts).rng)
         return pm
     end
 
     _check_common_values(pm)
-    pm.interrupted && throw(ArgumentError(
-        "gather!: the last run was stopped by an error: the partitions are at different points of a step. Discard the partitioned model"))
     _take_reset!(pm)
+    _merge_logs!(pm)                                      # the spikes of runs with `merge = false`
     for (i, pop) in enumerate(pm.pops)
         _gather_fields!(pop, [part.P[i] for part in pm.parts], pm.layouts[i], Pieces(pop.N, pm.slices[i]))
         _reset_rebuilt_state!(pop)
@@ -182,6 +186,6 @@ function gather!(pm::PartitionedModel)
 
     update_time!(pm.time, pm.parts[1].time)
     copy!(Random.default_rng(), _stream_after(pm.parts))
-    _unmark_older_than_partitions!(pm.pops)
+    pm.time.is_in_partitions = false
     return pm
 end
