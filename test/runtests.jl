@@ -52,6 +52,8 @@ _suite_t0 = time()
     _ts("sparse_matrix",  "utils/sparse_matrix_test.jl")
     _ts("sparse_gen",     "utils/sparse_matrix_gen_test.jl")
     _ts("spatial",        "utils/spatial_test.jl")
+    _ts("spatial_connections", "utils/spatial_connections.jl")
+    _ts("weight_distributions", "utils/weight_distributions.jl")
 end
 
 # ── Clock ─────────────────────────────────────────────────────────────────────
@@ -119,6 +121,8 @@ end
     _ts("current_subset", "stim/current_subset_and_receptors.jl")
     _ts("timed",          "stim/timed.jl")
     _ts("balanced",       "stim/balanced.jl")
+    _ts("neuron_selection", "stim/neuron_selection.jl")
+    _ts("rate_checks",    "stim/rate_checks.jl")
 end
 
 # ── Synapses ──────────────────────────────────────────────────────────────────
@@ -154,6 +158,7 @@ end
     _ts("istdp_kernel",      "syn/istdp_kernel.jl")
     _ts("stp_mongillo",      "syn/stp_mongillo.jl")
     _ts("metaplasticity",    "syn/metaplasticity.jl")
+    _ts("turnover",          "syn/turnover.jl")
     _ts("normalization_csc", "syn/normalization_csc.jl")
     _ts("synapse_footprint", "syn/synapse_footprint.jl")
     _ts("plasticity_switch", "syn/plasticity_switch.jl")
@@ -168,11 +173,13 @@ end
     _ts("sttc",        "analysis/sttc.jl")
     _ts("spikes",      "analysis/spikes_test.jl")
     _ts("train_precision", "analysis/train_precision_test.jl")
+    _ts("spike_generators", "analysis/spike_generators.jl")
     _ts("populations", "analysis/populations_test.jl")
 end
 
 # ── Simulation control ────────────────────────────────────────────────────────
 _ts("sim_control", "sim/sim_control.jl")
+_ts("random_stream", "sim/random_stream.jl")
 _ts("sweep_fixes", "sim/sweep_fixes.jl")
 _ts("subnormals", "sim/subnormals.jl")
 _ts("allocations", "sim/allocations.jl")
