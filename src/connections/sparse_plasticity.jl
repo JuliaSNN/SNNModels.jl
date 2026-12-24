@@ -179,10 +179,14 @@ idle_step!(c, param::PlasticityParameter, variables::PlasticityVariables, dt::Ab
 """
     bring_weights_up_to_date!(c::AbstractSparseSynapse, variables::PlasticityVariables)
 
-Called by `train!` before `forward!` for a long-term rule that is switched off: write the weight changes that the rule deferred while it
+Called before `forward!` in a step of `train!` with the long-term rule switched off, and at the start of a run of `sim!`: write the weight changes that the rule deferred while it
 was on into `c.W`, which `forward!` delivers. The default does nothing; cheap when nothing is pending.
 """
 bring_weights_up_to_date!(c, variables::PlasticityVariables) = nothing
+
+# The same for any component, once at the start of a run of `sim!`, in which no rule acts.
+bring_weights_up_to_date!(c) = nothing
+bring_weights_up_to_date!(c::AbstractSparseSynapse) = hasfield(typeof(c), :LTPVars) ? bring_weights_up_to_date!(c, c.LTPVars) : nothing
 
 """
     update_traces!(c::AbstractSparseSynapse, param::AbstractSpikingSynapseParameter, dt::AbstractFloat, T::Time)

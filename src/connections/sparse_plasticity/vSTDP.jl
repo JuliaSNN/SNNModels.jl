@@ -83,6 +83,8 @@ and ``v`` go on following the potential.
 [`sync_traces!`](@ref)`(syn)` (materialises all synapses and restarts the epoch) before reading or modifying `syn.W`
 directly (`save_model` does this). The trace `x` is stored as the amplitude ``a_j``; read it with
 `plasticity_value(syn, :LTPVars, :x, t)`.
+A run of `sim!` materialises the weights at its start and delivers the current ones. Only the single step `sim!(P, C, S, dt, T)` does not: in a loop
+of your own call `sync_traces!(syn)` before it.
 
 # Fields
 - `A_LTD::FT = 8 * 10e-5pA / mV` (= 8e-4): LTD amplitude per mV.
@@ -179,7 +181,7 @@ vSTDPVariables
     pw::VDT = [1.0, 1.0]                  # q^steps, q^-steps
     steps::VIT = [0]                      # steps since the epoch start
     tick::VIT = [0]                       # steps since the start (counted at the end of plasticity!)
-    matstep::VIT = [-1]                   # tick at which the presynaptic spikes were materialised (_EV_IDLE while the rule is off)
+    matstep::VIT = [-1]                   # tick at which the presynaptic spikes were materialised (_EV_IDLE while the rule is off or in `sim!`)
     cache::VDT = fill(NaN, 9)             # dt, τx, A_LTP, Wmax, epoch, q, dt*A_LTP, epoch steps, 1/q
     vbuf::VFT = zeros(0)                  # delayed potential (delay_uv): D slots of Npost values
     vslot::VIT = [1, 0]                   # next slot of vbuf, number of slots D it was filled for
@@ -205,7 +207,7 @@ end
 
 sync_weights!(c, v::vSTDPVariables) = (isnan(v.cache[1]) || _ev_rebase!(c, v); nothing)
 
-# done once, in the first step with the rule off: `matstep`, set in every step with the rule on, marks it
+# done once, in the first step with the rule off or at the start of a run of `sim!`: `matstep`, set in every step with the rule on, marks it
 const _EV_IDLE = -2
 function bring_weights_up_to_date!(c, v::vSTDPVariables)
     (v.matstep[1] == _EV_IDLE || isnan(v.cache[1])) && return nothing

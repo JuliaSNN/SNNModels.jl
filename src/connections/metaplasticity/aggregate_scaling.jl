@@ -63,19 +63,16 @@ periodically rescaled so that their sum follows ``W^T_i``.
 ```math
 \tau_a \frac{dy_i}{dt} = -y_i + \sum_f \delta(t - t_i^f), \qquad
 \tau_e \frac{dW^T_i}{dt} = b_i \left(1 - \frac{y_i}{Y_i}\right), \qquad
-b_i = \begin{cases} \max\left(0,\; 1 - W^T_i / W_{max}\right) & y_i < Y_i \text{ (growth)}\\ 1 & y_i \ge Y_i \text{ (decrease)}\end{cases}, \qquad
+b_i = \begin{cases} 1 - W^T_i / W_{max} & W^T_i < W_{max}\\ 0 & W^T_i \ge W_{max},\; y_i < Y_i \text{ (no growth)}\\ 1 & W^T_i \ge W_{max},\; y_i \ge Y_i \text{ (decrease)}\end{cases}, \qquad
 W^T_i \ge n_i W_{min}
 ```
 ``y_i`` is an estimate of the firing rate of neuron ``i`` (1/ms; a spike increases it by
 ``1/\tau_a``), compared with the target rate ``Y_i``. ``W^T_i`` starts from the summed input
-weight at construction. Its growth is bounded softly by ``W_{max}``; a neuron above its target rate loses input at a speed that does not
-depend on ``W^T_i``, also from a sum above ``W_{max}``. The lower bound ``n_i W_{min}`` (``n_i`` incoming synapses) is the smallest sum that
-the rescaling can give.
-
-The mean rate of the neuron settles at ``Y_i`` if ``y_i`` is steady. If it fluctuates, the excursions above the target count more than those below
-it, by the factor ``1 / b_i``, and the rate settles below ``Y_i``. For Poisson firing and ``Y_i`` = 10 Hz the ratio of the two is 0.97, 0.82 and 0.47
-at ``W^T_i / W_{max}`` = 0.1, 0.5 and 0.9 with ``\tau_a`` = 100 ms, and 0.99, 0.94 and 0.80 with ``\tau_a`` = 1 s. A long ``\tau_a`` and a
-``W_{max}`` well above the needed input keep it close to the target.
+weight at construction. Below ``W_{max}`` the factor ``b_i`` is the same for growth and decrease, so that ``W^T_i`` has no mean drift when the
+mean of ``y_i`` is the target rate, also if ``y_i`` fluctuates. Near ``W_{max}`` the changes are therefore slow in both directions: take ``W_{max}``
+well above the input that the neuron needs. ``W^T_i`` is above ``W_{max}`` only if the weights start there or are set there. It then does not
+grow, and decreases at full speed while the neuron fires above its target rate, until it is below ``W_{max}``.
+The lower bound ``n_i W_{min}`` (``n_i`` incoming synapses) is the smallest sum that the rescaling can give.
 
 All sums are sums of absolute values: the weights keep their sign, and negative weights are scaled as positive ones (a stored weight of 0
 counts as positive).
@@ -232,10 +229,11 @@ function plasticity!(
     @unpack y, WT, WTmin = c
     @unpack Y, τe, Wmax, τ = param
     @inbounds @simd for i in eachindex(WT)
-        # positive below the target rate: growth, bounded softly by Wmax; the decrease has no such factor
+        # positive below the target rate (growth), negative above it (decrease)
         drive = 1 - y[i] / Y[i]
-        soft_bound = ifelse(drive > 0, max(1 - WT[i] / Wmax, 0.0), 1.0)
-        WT[i] = max(WT[i] + dt * soft_bound * drive / τe, WTmin[i])
+        # below Wmax one factor for both directions; from Wmax on no growth, and the decrease at full speed
+        bound = ifelse(WT[i] < Wmax, 1 - WT[i] / Wmax, ifelse(drive < 0, 1.0, 0.0))
+        WT[i] = max(WT[i] + dt * bound * drive / τe, WTmin[i])
     end
     if get_step(T) % max(1, round(Int, τ / dt)) == 0
         plasticity!(c, param)
