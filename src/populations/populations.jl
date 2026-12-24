@@ -166,6 +166,9 @@ include("multicompartment/ballandstick.jl")
 include("multicompartment/multipod.jl")
 include("multicompartment/multipod_paper.jl")
 
+## Largest time step of the explicit schemes, checked at the start of a run
+include("time_step_limits.jl")
+
 ## Spike lists owned by the integrate-and-fire family (see `spike_index`)
 # A population type not listed here falls back to a new list per connection (correct, slower).
 const _OWNED_LIST_POPULATIONS = Union{IF,AdEx,GLIF,ExtendedIF,HetRec,Tripod,BallAndStick,Multipod,HH,IZ,MorrisLecar}

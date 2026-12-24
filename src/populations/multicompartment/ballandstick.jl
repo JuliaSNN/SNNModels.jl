@@ -7,7 +7,8 @@ Population of two-compartment neurons: an AdEx-like soma coupled to one passive 
 (`d`) through an axial conductance. Same equations, spike rule and Heun integration as `Tripod`
 with a single dendrite (during the backpropagation and refractory periods the soma is clamped and the dendrite is integrated
 in full, with leak and synaptic currents); the synaptic currents are
-clamped to ``\pm 1000`` pA and the external currents are `Is` (soma) and `Id` (dendrite). The dendrite diameter is
+clamped to ``\pm 1000`` pA. Accuracy, exponential of the soma and largest time step (short dendrites): see the Integration section of
+`Tripod`. The external currents are `Is` (soma) and `Id` (dendrite). The dendrite diameter is
 `param.d`. Connections select the compartment with the fourth
 argument of `SpikingSynapse`: targets `:s` and `:d`.
 
@@ -62,8 +63,8 @@ BallAndStick
     PST<:AbstractSpikeParameter,
     RECT<:NamedTuple,
     IT = Int32,
-} <: AbstractDendriteIF     ## These are compulsory parameters
     RECTS<:NamedTuple,
+} <: AbstractDendriteIF     ## These are compulsory parameters
 
     name::String = "BallAndStick"
     id::String = randstring(12)
@@ -255,9 +256,9 @@ end
     @unpack is, v_pred = p
     @unpack adex, soma_syn, dend_syn = p
     @unpack C, gl, El, ΔT, a, τw = adex
+    amp, width = exponential_term(ΔT)
     @unpack synvars_s, synvars_d = p
 
-    amp, width = exponential_term(ΔT)
     # Heun stage: evaluate the derivatives at the predicted state x + dt * Δv
     # (Δv = 0 at the first stage, i.e. at the current state).
     N = p.N

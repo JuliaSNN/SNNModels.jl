@@ -108,12 +108,27 @@ advanced first, once per step, by `update_synapses!`. Then ``k_1 = f(x_n)`` is e
 current state (stored in `Δv_temp`) and ``k_2 = f(x_n + dt\,k_1)`` at the Euler-predicted state
 (stored in `Δv`); every term of ``f``, including the synaptic currents, the axial currents and
 the adaptation current in the somatic equation, is evaluated at the same stage state. The state
-is advanced by ``x_{n+1} = x_n + \frac{dt}{2}(k_1 + k_2)``. The scheme is second-order accurate
-between spikes. During the backpropagation and refractory periods the soma is set to its clamp value before the first stage
+is advanced by ``x_{n+1} = x_n + \frac{dt}{2}(k_1 + k_2)``. During the backpropagation and refractory periods the soma is set to its clamp value before the first stage
 and does not move in the Euler prediction of the second, and the dendrites follow the same Heun update.
 The synaptic currents are evaluated at the stage potentials (the Euler-predicted potentials at the second stage), and the
 conductances are advanced with the exact one-step update of the double exponential (see `ReceptorSynapse`; `PaperScheme` keeps
 the discrete update of the published code).
+
+Accuracy. Without synaptic conductances the scheme is second-order accurate between spikes. With synaptic input it is of first
+order: both stages use the conductances at the end of the step, ``g(t + dt)``. The error is
+proportional to `dt` and largest during the rise of the conductances: at `dt = 0.125` ms, for one input of weight 30 on a 150 um
+dendrite (dendritic EPSP of 25 mV, somatic EPSP of 6.5 mV), at most 2.1 mV in the dendrite and 0.19 mV in the soma.
+The exponential of the soma is evaluated as ``(1 + x/256)^{256}``, ``x = (V_s - \theta)/\Delta_T``, (`somatic_exp`), which is below
+the exact one by the factor ``\approx e^{-x^2/512}``: 0.8 % at ``x = 2``, 5 % at 5, 17 % at 10. This error does not vanish with
+`dt`: spikes come 0.004 to 0.035 ms late, each after the reset of the previous one, over 15 random parameter sets (`AdEx` uses the exact exponential).
+
+Largest time step. The scheme is explicit, and the axial current of a short dendrite is fast: the step is stable for
+``dt < 2/\lambda``, with ``\lambda`` the largest rate of the passive membrane equations (leak of every compartment and axial currents,
+without synaptic conductances, which add to it); for a dendrite much smaller than the soma
+``\lambda \approx (g_{ax} + g_m)/C_d``, so that ``dt < 8\,C_d R_i l^2/d``: a limit that decreases with the square of the length.
+With the default diameter and two equal dendrites the limit is 0.070 ms at 60 um, 0.123 ms at 80 um, 0.190 ms at 100 um and 0.417 ms at
+150 um for `human_dend`, and 0.131 ms at 60 um and 0.333 ms at 100 um for `mouse_dend`. `sim!` and `train!` compute the limit at the start of a run ([`largest_time_step`](@ref)) and give a warning when `dt` exceeds it; the
+potentials then oscillate, a silent neuron can fire, and they may become `NaN`.
 
 # Fields
 ## Population info
@@ -403,6 +418,7 @@ end
     @unpack is, v_pred = p
     @unpack adex, soma_syn, dend_syn = p
     @unpack C, gl, El, ΔT, a, τw = adex
+    amp, width = exponential_term(ΔT)
     @unpack synvars_s, synvars_d1, synvars_d2 = p
 
     # Heun stage: evaluate the derivatives at the predicted state x + dt * Δv
@@ -418,7 +434,6 @@ end
     @inbounds @simd ivdep for i ∈ rng
         v_pred[i, 1] = v_s[i] + Δv[i, 1] * dt
         v_pred[i, 2] = v_d1[i] + Δv[i, 2] * dt
-    amp, width = exponential_term(ΔT)
         v_pred[i, 3] = v_d2[i] + Δv[i, 3] * dt
     end
 
@@ -450,6 +465,12 @@ end
     end
 end
 
+function _check_tripod_lengths(param)
+    length(param.ds) == 2 || throw(ArgumentError(
+        "Tripod has two dendrites, `param.ds` has $(length(param.ds)) entries; use `BallAndStick` for one dendrite, `Multipod` for more"))
+    return param
+end
+
 # one precision per population (see `IF`); `param` holds the morphology only (precision-agnostic)
 function snn_kw_finalize(::Type{T}, f::NamedTuple) where {T<:Tripod}
     _check_tripod_lengths(f.param)
@@ -461,9 +482,3 @@ function snn_kw_finalize(::Type{T}, f::NamedTuple) where {T<:Tripod}
 end
 
 export Tripod
-function _check_tripod_lengths(param)
-    length(param.ds) == 2 || throw(ArgumentError(
-        "Tripod has two dendrites, `param.ds` has $(length(param.ds)) entries; use `BallAndStick` for one dendrite, `Multipod` for more"))
-    return param
-end
-

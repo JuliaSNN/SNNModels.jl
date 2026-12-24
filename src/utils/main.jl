@@ -85,6 +85,7 @@ function _run!(step!::F, P, C, S, dt::AbstractFloat, duration::Real, time::Time,
     nsteps = _step_count(duration, grid[1])
     _check_run(time, nsteps, grid...)             # step counter and clock can hold the run
     _check_float32_times(S, grid[1])              # spike lists and intervals given in Float32
+    foreach(p -> _check_time_step(p, grid[1]), P) # stability of the explicit schemes at this dt
     _allocate_records!(P, C, S, dt, duration)
     start_time = get_time(time)
     dtr = Ref(dt)
