@@ -63,6 +63,7 @@ BallAndStick
     RECT<:NamedTuple,
     IT = Int32,
 } <: AbstractDendriteIF     ## These are compulsory parameters
+    RECTS<:NamedTuple,
 
     name::String = "BallAndStick"
     id::String = randstring(12)
@@ -90,7 +91,7 @@ BallAndStick
 
     # Receptors properties
     receptors_d::RECT = synaptic_receptors(dend_syn, N, eltype(VFT)) #! target
-    receptors_s::RECT = synaptic_receptors(soma_syn, N, eltype(VFT)) #! target
+    receptors_s::RECTS = synaptic_receptors(soma_syn, N, eltype(VFT)) #! target
 
     # Spike model and threshold
     fire::VBT = zeros(Bool, N)
@@ -296,8 +297,8 @@ end
 
 # one precision per population (see `IF`); `param` holds the morphology only (precision-agnostic)
 function snn_kw_finalize(::Type{T}, f::NamedTuple) where {T<:BallAndStick}
-    length(f.param.ds) > 2 &&
-        throw(ArgumentError("BallAndStick has one dendrite, `param.ds` has $(length(f.param.ds)) entries; use `Multipod` for more dendrites"))
+    length(f.param.ds) == 1 || throw(ArgumentError(
+        "BallAndStick has one dendrite, `param.ds` has $(length(f.param.ds)) entries; use `Tripod` for two dendrites, `Multipod` for more"))
     _check_precision("BallAndStick", _state_float(T, :v_s), "adex" => f.adex, "soma_syn" => f.soma_syn, "dend_syn" => f.dend_syn,
                      "spike" => f.spike)
     return f

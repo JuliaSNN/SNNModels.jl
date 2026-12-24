@@ -197,7 +197,7 @@ Tripod
     Vspike::Float32 = 0mV
     scheme::SCH = HeunScheme()
     d1::VDT = create_dendrite(N, param.ds[1]; El = _dend_El(param, adex), FT = eltype(VFT), physiology = param.physiology, d = param.d)
-    d2::VDT = create_dendrite(N, param.ds[2]; El = _dend_El(param, adex), FT = eltype(VFT), physiology = param.physiology, d = param.d)
+    d2::VDT = create_dendrite(N, _check_tripod_lengths(param).ds[2]; El = _dend_El(param, adex), FT = eltype(VFT), physiology = param.physiology, d = param.d)
 
     # Membrane potential and adaptation
     v_s::VFT = rand_value(N, adex.Vt, adex.Vr)
@@ -452,8 +452,7 @@ end
 
 # one precision per population (see `IF`); `param` holds the morphology only (precision-agnostic)
 function snn_kw_finalize(::Type{T}, f::NamedTuple) where {T<:Tripod}
-    length(f.param.ds) > 2 &&
-        throw(ArgumentError("Tripod has two dendrites, `param.ds` has $(length(f.param.ds)) entries; use `Multipod` for more dendrites"))
+    _check_tripod_lengths(f.param)
     _check_precision("Tripod", _state_float(T, :v_s), "adex" => f.adex, "soma_syn" => f.soma_syn, "dend_syn" => f.dend_syn,
                      "spike" => f.spike)
     f.scheme isa PaperScheme && !(f.soma_syn isa ReceptorSynapse && f.dend_syn isa ReceptorSynapse) &&
@@ -462,3 +461,9 @@ function snn_kw_finalize(::Type{T}, f::NamedTuple) where {T<:Tripod}
 end
 
 export Tripod
+function _check_tripod_lengths(param)
+    length(param.ds) == 2 || throw(ArgumentError(
+        "Tripod has two dendrites, `param.ds` has $(length(param.ds)) entries; use `BallAndStick` for one dendrite, `Multipod` for more"))
+    return param
+end
+

@@ -179,7 +179,7 @@ end
 
 Target the receptor buffer `post.receptors_<target>.<sym>` of compartment `target` (`:s`,
 `:d1`, `:d2` for `Tripod`; `:s`, `:d` for `BallAndStick`; `:s`, `:d1`, ..., `:dN` for `Multipod`); `sym` is mapped with
-`get_synapse_symbol` (`:ge`/`:he` -> `:glu`, `:gi`/`:hi` -> `:gaba`). Returns the buffer and
+`get_synapse_symbol` of the synapse model of that compartment (`:ge`/`:he` -> `:glu`, `:gi`/`:hi` -> `:gaba`). Returns the buffer and
 `post.v_<target>`. Records `:sym => "<sym>_<target>"` in `targets`. An unknown `target`, or a receptor input that the synapse
 model of that compartment does not have (e.g. `:AMPA` with a `ReceptorSynapse`), raises an `ArgumentError`. A dendrite of
 length 0 (disconnected, see `set_dendrite_length!`) in some or all neurons gives a warning: the inputs of these neurons on that
@@ -197,11 +197,8 @@ function synaptic_target(
         comps = [Symbol(string(f)[3:end]) for f in fieldnames(typeof(post)) if startswith(string(f), "v_")]
         throw(ArgumentError("unknown compartment `$target` for $(nameof(typeof(post))); valid targets: $(comps)"))
     end
-    sym = get_synapse_symbol(post.soma_syn, sym)
-    buffers = getfield(post, receps)
-    hasproperty(buffers, sym) ||
-        throw(ArgumentError("compartment `$target` of $(nameof(typeof(post))) has no receptor input `$sym`; inputs: $(keys(buffers))"))
-    g = getfield(buffers, sym)
+    synapse = target === :s ? post.soma_syn : post.dend_syn     # the two may have different receptors
+    sym, g = _receptor_input(post, synapse, getfield(post, receps), sym, "compartment `$target` of $(nameof(typeof(post)))")
     v_post = getfield(post, v)
     _warn_disconnected(post, target)
     push!(targets, :sym => "$(sym)_$target")
