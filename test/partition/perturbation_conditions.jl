@@ -131,9 +131,9 @@ end
     seen = zeros(Bool, 5)
     look(k) = (; perturbation! = (; kwargs...) -> (seen[k] = get_zero_subnormals(); yield()))
     for mode in modes()
-        fill!(seen, !flush)
+        fill!(seen, true)
         results = perturbation_tests(model, 300ms, ["$k" => look(k) for k in 1:5]; dt = 0.1f0, flush_subnormals = flush, mode..., distribute = :conditions)
-        @test all(==(flush), seen)
+        @test !any(seen)                                    # flushed within the steps only: the function runs in the mode of the caller
         @test all(m -> any(issubnormal, m.pop.X.x) == !flush, results)
         # every thread is as before
         modes_after = fill(true, Threads.nthreads())

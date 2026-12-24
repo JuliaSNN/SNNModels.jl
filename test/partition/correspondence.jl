@@ -199,6 +199,13 @@ end
     PSM.clear_monitor!(B.P[2])
     monitor!(B.P[2], :fire; RATE_SIZE...)
 
+    # a record whose variable has another size now
+    size_of = B.C[1].records[:meta][:snapshot_size]
+    size_of[:W], B.C[1].records[:start_time][:W] = (3,), 0.0
+    @test occursin("holds samples of size", refused_with(() -> train_one!(pm, 1.0)))
+    size_of[:W] = size(B.C[1].W)
+    delete!(B.C[1].records[:start_time], :W)
+
     @test pm.status === :ready && !clock.is_in_partitions && clock.nruns == 0
     train_one!(pm, 10.0)
     gather!(pm)

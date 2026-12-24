@@ -64,14 +64,16 @@ function _shift_log!(log::FireLog, shift::Float64)
     return nothing
 end
 
-# Append the spikes of the population `p`, the slice of the log, at the time `T`. `first_sample`: the sample before the first step, which is not taken twice
-# after a reset (see `_record_keys!`).
+# Append the spikes of the population `p`, the slice of the log, at the time `T`. `first_sample`: the sample before the first step, which starts the
+# record and holds no spikes; it is not taken twice after a reset (see `_record_keys!`).
 function _log_spikes!(log::FireLog, p::AbstractPopulation, T::Time, first_sample::Bool)
     time = get_time(T)
     first_sample && abs(log.end_time - time) <= _TIME_TOLERANCE && return nothing
     isnan(log.start_time) && (log.start_time = time)
     log.end_time = time
 
+    # the flags `fire` are those of the last step of an earlier run, whose spikes belong to that step
+    first_sample && return nothing
     n = length(log.neurons)
     _append_fired!(log.neurons, spike_list!(p.spikes, p.fire), log.slice, log.subset)
     length(log.neurons) == n && return nothing

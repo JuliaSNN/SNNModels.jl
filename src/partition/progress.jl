@@ -15,7 +15,8 @@ without the bar pays one test per step and partition.
     RunProgress
 
 State of the bar of a run. `populations` are the positions of the populations that record `:fire`, `counts[b][p][k]` the number of spikes of the `k`-th of them in
-partition `p`, in the step whose buffer is `b`; `rates` their running rates (Hz) after `steps` steps. `state` is the state of the iteration of `bar` (the step of the serial loop that the bar has reached).
+partition `p`, in the step whose buffer is `b`; `rates` their running rates (Hz) after `steps` steps. `subnormals`: whether the caller
+flushes subnormal numbers. `state` is the state of the iteration of `bar` (the step of the serial loop that the bar has reached).
 """
 mutable struct RunProgress{FT<:AbstractFloat,B}
     const bar::B
@@ -25,6 +26,7 @@ mutable struct RunProgress{FT<:AbstractFloat,B}
     const populations::Vector{Int}
     const counts::Vector{Vector{Vector{Int}}}
     const dt::FT
+    const subnormals::Bool
 end
 
 # The bar at its first step.
@@ -32,7 +34,7 @@ function _start_progress(pm::PartitionedModel, nsteps::Int)
     populations = [i for (i, p) in enumerate(pm.pops) if haskey(p.records, :fire)]
     counts = [[zeros(Int, length(populations)) for _ in pm.parts] for _ in 1:2]
     bar = ProgressBar(0:(nsteps-1), printing_delay = 0.1)
-    return RunProgress(bar, iterate(bar), zeros(length(populations)), 0, populations, counts, pm.dt)
+    return RunProgress(bar, iterate(bar), zeros(length(populations)), 0, populations, counts, pm.dt, get_zero_subnormals())
 end
 
 # Spikes of the slices of `part` in the step just integrated, into the buffer `b`.

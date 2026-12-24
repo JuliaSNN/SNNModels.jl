@@ -157,7 +157,7 @@ function _loop_in_step!(pm::PartitionedModel, mine, nsteps::Int, barrier::Partit
             progress === nothing || _count_fires!(progress, pm.parts[p], b)
         end
         barrier_wait!(barrier)
-        reporting && _report_step!(progress, pm, b)
+        reporting && _in_subnormal_mode(() -> _report_step!(progress, pm, b), progress.subnormals)     # writing to the terminal may let another task run
         for p in mine
             _feed_proxies!(pm.parts[p], pm, b, 1)
             _receive_values!(pm.parts[p], b, plastic)
@@ -237,11 +237,14 @@ function _check_request(pm::PartitionedModel, nsteps::Int, plastic, workers, pin
     Threads.nthreads() >= workers || throw(ArgumentError(
         "run_partitioned!: $workers workers need as many Julia threads (have $(Threads.nthreads()))"))
 
-    # the limits of the clock and of the times given in Float32, as in the serial simulation
+    # the checks of a run of the serial simulation
     grid = _time_grid(pm.dt)
     _check_run(pm.time, nsteps, grid...)
+    pm.nparts == 1 && _check_run_components(pm.pops, pm.conns, pm.stims)
     _check_float32_times(pm.stims, grid[1])
+    _check_step_and_rates(pm.pops, pm.stims, grid[1])
     pm.nparts == 1 || foreach(component -> _check_same_monitors(component.original, component.settings), _recorded_components(pm))
+    foreach(_check_record_sizes!, Iterators.flatten((pm.pops, pm.conns, pm.stims)))
     return nothing
 end
 
@@ -319,7 +322,6 @@ function run_partitioned!(pm::PartitionedModel, nsteps::Integer; plastic::Bool =
     _check_request(pm, nsteps, plastic, workers, pin, perturbation!, pbar, neurons_per_thread)
     seed === nothing || foreach(part -> _seed_streams!(part, Int(seed)), pm.parts)
     nsteps == 0 && return 0.0
-    _check_step_and_rates(pm.pops, pm.stims, _time_grid(pm.dt)[1])
 
     # the stimuli run on the streams of the partitions: the stream of the caller is put back at the end
     caller_rng = copy(Random.default_rng())

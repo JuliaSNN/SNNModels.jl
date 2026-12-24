@@ -24,6 +24,17 @@ property of the thread. `sim!` and `train!` run each step in it (keyword `flush_
     end
 end
 
+# Run `f()` with the flush mode `flush`, on or off: what the workers of a partitioned run do between two steps in the mode of the caller.
+function _in_subnormal_mode(f::F, flush::Bool) where {F}
+    old = get_zero_subnormals()
+    set_zero_subnormals(flush)
+    try
+        return f()
+    finally
+        set_zero_subnormals(old)
+    end
+end
+
 # Chunk of a parallel loop started in the flush mode (`foreach_chunk`). Without `try`: an error in a chunk ends the run.
 @inline function _flushed_chunk(f::F, args::Vararg{Any,K}) where {F,K}
     old = get_zero_subnormals()

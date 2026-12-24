@@ -50,8 +50,7 @@ function _number_of_partitions(parallel, neurons_per_thread)
     parallel <= Threads.nthreads() || throw(ArgumentError(
         "parallel = $parallel needs as many Julia threads, but there are $(Threads.nthreads()): start Julia with `julia -t $parallel`"))
 
-    chunk = neurons_per_thread === nothing ? _BPC[] : neurons_per_thread
-    0 < chunk < Inf && throw(ArgumentError(
+    _bpc_value(neurons_per_thread) > 0 && throw(ArgumentError(
         "parallel = $parallel cannot be used together with neurons_per_thread > 0: the partitions replace the threaded loops. Use one of them " *
         "(`neurons_per_thread = 0` switches the threaded loops off for this run)"))
     return Int(parallel)

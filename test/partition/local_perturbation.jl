@@ -415,3 +415,15 @@ end
         @test_throws "sets the delays of the synapse EE again" sim!(partition(C.P, C.C, C.S, 2; dt = PDT), 1.0f0; workers = 1, perturbation! = again)
     end
 end
+
+@testset "the function runs in the subnormal mode of the caller, as in the serial loop" begin
+    # a value that the function itself brings into the subnormal numbers, between two steps that flush them
+    decay = LocalPerturbation((; P, kwargs...) -> (P[1].I .*= 0.5f0))
+    build() = (Random.seed!(1); E = IF(; N = 64, name = "E"); E.I .= range(1.0f0, 2.0f0; length = 64); network([E]))
+    A = serial_with(build(), decay; plastic = false, chunks = [14.0f0])         # 2^-140
+    B = build()
+    pm = partition(B..., 2; dt = PDT)
+    sim!(pm, 14.0f0; workers = 1, perturbation! = decay)
+    gather!(pm)
+    @test all(issubnormal, A.P[1].I) && full_differences(A, B) == String[]
+end

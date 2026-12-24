@@ -492,6 +492,14 @@ function _check_record_size!(@nospecialize(obj), records, meta, key::Symbol)
     return nothing
 end
 
+# The check of the sizes alone, for a partitioned run that can still be refused.
+function _check_record_sizes!(@nospecialize(obj))
+    records = getfield(obj, :records)
+    haskey(records, :data) && haskey(records, :meta) && haskey(records[:meta], :mode) || return nothing
+    foreach(key -> key === :fire || _check_record_size!(obj, records, records[:meta], key), records[:data])
+    return nothing
+end
+
 # The samples are taken every `period` steps: with another time step they are not evenly spaced any more. The record starts again.
 function _check_record_dt!(@nospecialize(obj), records, dts::Dict{Symbol,Float32}, key::Symbol, dt::Float32)
     get(dts, key, NaN32) == dt && return nothing

@@ -60,14 +60,14 @@ end
     run_partitions!(B, 3; chunks = [10.0f0], time = Time(5.0f0))
     @test isempty(record_differences(A, B)) && A.P[1].records[:start_time][:v] > 5
 
-    # spikes of the previous simulation are still flagged when the clock is set back to 0: they are recorded at time 0
+    # spikes of the previous simulation are still flagged when the clock is set back to 0: they belong to its last step, and are not recorded at time 0
     build() = begin
         net = recorded_network((E, I) -> monitor!(E, [:v, :fire]; sr = 1kHz))
         net.P[1].fire[[3, 150, 151, 290]] .= true
         net
     end
     A = test_records(build; chunks = ([20.0f0],))
-    @test count(==(0), first(fire_events(A.P[1]))) == 4
+    @test !any(==(0), first(fire_events(A.P[1]))) && A.P[1].records[:start_time][:fire] == 0
 end
 
 @testset "variables of struct fields, matrices" begin
