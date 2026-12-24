@@ -181,8 +181,7 @@ function Population(param::GLIFParameter; synapse::AbstractSynapseParameter = Al
 end
 
 function synaptic_target(targets::Dict, post::T, sym::Symbol, target = nothing) where {T<:GLIF}
-    sym = Symbol(get_synapse_symbol(post.synapse, sym))
-    g = getfield(post.receptors, sym)
+    sym, g = _receptor_input(post, post.synapse, post.receptors, sym)
     push!(targets, :sym => sym)
     return g, getfield(post, :v)
 end

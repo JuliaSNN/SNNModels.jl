@@ -43,6 +43,7 @@ carries the morphology only; the somatic parameters are in the population field 
 - `geometry::GT`: connectivity of the compartments, `[(:s=>:d1), (:s=>:d2)]` for one or two dendrites and the star
   `[(:s=>:d1), ..., (:s=>:dN)]` for more. Stored for bookkeeping; the populations hard-code the soma-dendrite coupling
   (all dendrites attached to the soma).
+  With `@update`, `geometry` and `type` follow a new number of dendrites in `ds`.
 - `type::NT`: `BallAndStickNeuron()` if `length(ds) == 1`, `TripodNeuron()` if `length(ds) == 2`, `MultipodNeuron()` if
   `3 <= length(ds) <= $(MULTIPOD_MAX_DENDRITES)` (`MultipodParameter` sets `MultipodNeuron()` for any number of dendrites);
   other lengths raise an error.
@@ -94,6 +95,9 @@ _dend_length(l::Tuple) = l
 _dend_length(l::Pair) = _dend_length(l.first) => Float32(l.second)
 _dend_length(l) = Float32(l)
 snn_kw_finalize(::Type{<:DendNeuronParameter}, f::NamedTuple) = (; f..., ds = DendLength[_dend_length(l) for l in f.ds])
+
+# `rebuild_parameter`: another number of dendrites is another neuron type and geometry
+_always_computed(x::DendNeuronParameter, f::Symbol, changes::NamedTuple) = haskey(changes, :ds) && length(changes.ds) != length(x.ds)
 
 # Star topology of `n` dendrites: every dendrite attached to the soma.
 _star_geometry(n::Integer) = Pair{Symbol,Symbol}[(:s => Symbol(:d, k)) for k in 1:n]

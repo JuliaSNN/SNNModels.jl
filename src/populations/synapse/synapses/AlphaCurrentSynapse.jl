@@ -497,6 +497,9 @@ end
 
 _chunk_synapse(::AbstractAlphaSynapse) = true
 
+# `rebuild_parameter`: the constructor takes the fields and the precision through `VFT`
+_type_keywords(x::AbstractAlphaSynapse, stale = ()) = (; VFT = Vector{float_type(x)}), (;)
+
 # the same synapse in another precision
 convert_precision(x::AlphaCurrentSynapse, ::Type{T}) where {T<:AbstractFloat} = float_type(x) === T ? x :
     AlphaCurrentSynapse{Vector{T},typeof(_alpha_precision(T, x.τ)),typeof(x.names)}(_alpha_precision(T, x.τ), x.names, x.polarity)

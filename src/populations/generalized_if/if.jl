@@ -177,9 +177,7 @@ function synaptic_target(
     sym::Symbol,
     target = nothing,
 ) where {T<:IF}
-    syn = get_synapse_symbol(post.synapse, sym)
-    sym = Symbol(syn)
-    g = getfield(post.receptors, sym)
+    sym, g = _receptor_input(post, post.synapse, post.receptors, sym)
     v_post = getfield(post, :v)
     push!(targets, :sym => sym)
     return g, v_post

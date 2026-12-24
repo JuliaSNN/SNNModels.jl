@@ -169,9 +169,7 @@ end
 
 
 function synaptic_target(targets::Dict, post::T, sym::Symbol, target) where {T<:AdEx}
-    syn = get_synapse_symbol(post.synapse, sym)
-    sym = Symbol(syn)
-    g = getfield(post.receptors, sym)
+    sym, g = _receptor_input(post, post.synapse, post.receptors, sym)
     v_post = getfield(post, :v)
     push!(targets, :sym => sym)
     return g, v_post
@@ -256,9 +254,9 @@ function update_neuron!(
         ti = tabs[i] - 1
         act = ti <= 0
         wi = w[i]
-        amp, width = exponential_term(Ti)
         thi = θ[i]
         Ti = ΔT[i]
+        amp, width = exponential_term(Ti)
 
         w1 = wi + dt * (a[i] * (vi - El[i]) - wi) / τw[i]
         ex = ifelse(Ti < zero(FT), zero(FT), amp * @inline(exp((vi - thi) / width)))
