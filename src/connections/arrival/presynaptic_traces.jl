@@ -94,5 +94,9 @@ end
 # the presynaptic traces of `c` stored per synapse, which move with the synapses when these are reordered; empty otherwise
 _traces_per_synapse(c) = ()
 _traces_per_synapse(c::SpikingSynapse) = _has_pair_traces(c.param) ? map(name -> getfield(c.LTPVars, name), _presynaptic_traces(c.LTPVars)) : ()
+# those that the rule reads: they are resized with the synapses, the others are not stored
+_used_traces_per_synapse(c) = _traces_per_synapse(c)
+_used_traces_per_synapse(c::SpikingSynapse) = _has_pair_traces(c.param) ?
+    [getfield(c.LTPVars, name) for name in _presynaptic_traces(c.LTPVars) if _uses_trace(c.LTPParam, name)] : ()
 _has_pair_traces(param) = false
 _has_pair_traces(param::SpikingSynapseDelayParameter) = param.pair_traces

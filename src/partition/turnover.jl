@@ -165,7 +165,7 @@ function _assemble!(whole::SpikingSynapse, synapses, neurons)
     if whole.param isa SpikingSynapseDelayParameter
         delays = whole.param.delaytime
         common = findfirst(c -> length(c.param.delaytime) == 1, synapses)      # one entry: the delay of all synapses
-        common === nothing ? _merge_columns!(delays, synapses, [c.param.delaytime for c in synapses], order) :
+        common === nothing ? _mark_pair_delays!(_merge_columns!(delays, synapses, [c.param.delaytime for c in synapses], order)) :
                              _assign!(delays, synapses[common].param.delaytime)
     end
     for (x, parts) in zip(_traces_per_synapse(whole), zip((_traces_per_synapse(c) for c in synapses)...))
@@ -221,8 +221,7 @@ end
 function _cut_delays!(dest, colptr, whole, r::NeuronList, x, n::Int)
     length(x) <= 1 && return _assign!(dest, x)
     _cut_columns!(resize!(dest, n), colptr, whole, r, x)
-    n == 1 && push!(dest, dest[1])
-    return dest
+    return _mark_pair_delays!(dest)
 end
 
 # State per synapse of a rule after a rewiring: the weights have just been synchronised, nothing is deferred.

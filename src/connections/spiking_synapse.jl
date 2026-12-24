@@ -21,12 +21,14 @@ weight ``W_{ij}`` and the efficacy ``\rho_{ij}`` of the arrival step; the plasti
 One delay per pair: a spike is put in the queue of the arrival step of each of its synapses, delivered with the weight of this step and with the efficacy
 computed at its emission; the plasticity rules read the same queues (`arrival/arrival_events.jl`). Without plasticity rule, and if no normalisation, scaling or
 turnover acts on the synapse, the weights are taken as constant while a spike is in flight: the increments ``W_{ij}\,\rho_{ij}``, evaluated at emission, wait in a
-ring buffer indexed by arrival step. For weights that you change yourself during a run, call `SNNModels.expect_weight_changes!(c)`.
+ring buffer indexed by arrival step. If such a synapse is rewired (`update_sparse_matrix!`), they still arrive at their old targets.
+For weights that you change yourself during a run, call `SNNModels.expect_weight_changes!(c)`.
 
 # Fields
 - `delaytime::Vector{FT}`: delay of each synapse (ms) in the CSC order of `W`, or one value common to all synapses.
 - `delaysteps::Vector{Int32}`: the same in steps of the `dt` of the last `forward!`; empty after a rewiring, until the next `forward!`.
-- `buffer::Matrix{FT}`: `Npost x (max(delaysteps) + 1)` ring of pending increments, indexed from `pos` (one delay per pair and constant weights).
+- `buffer::Matrix{FT}`: `Npost x (max(delaysteps) + 1)` ring of pending increments, indexed from `pos` (one delay per pair and constant weights). It keeps more
+  columns if increments with a longer delay were pending when the synapse was rewired; so does `spike_ring`.
 - `dt::Vector{FT}`: the step `delaysteps` was computed for (`NaN` before the first `forward!`).
 - `pos::Vector{Int}`: ring slot (0-based) of the current step.
 - `spike_ring::Vector{Vector{Int32}}`: spike lists of the last `max(delaysteps) + 1` steps (not if the increments wait in `buffer`).
@@ -96,9 +98,13 @@ function _delay_steps!(param::SpikingSynapseDelayParameter, dt::AbstractFloat, N
         delaysteps[s] = _delay_in_steps(delaytime[s], dt)
     end
     nslots = Int(isempty(delaysteps) ? 0 : maximum(delaysteps)) + 1
-    size(param.buffer, 2) == nslots || (param.buffer = zeros(eltype(param.buffer), 0, nslots))   # rows: _delay_buffer!
-    # another longest delay, after a rewiring: the lists of the spikes that are still in flight move to a ring of the new size
-    length(delaytime) > 1 && !isempty(param.spike_ring) && length(param.spike_ring) != nslots && _keep_recent_lists!(param, nslots)
+    # another longest delay, after a rewiring: what is in flight moves to rings of the new size
+    if _has_pair_delays(param)
+        nslots = max(nslots, _columns_in_flight(param))
+        size(param.buffer, 2) == nslots && length(param.spike_ring) in (0, nslots) || _move_in_flight!(param, nslots)
+    elseif size(param.buffer, 2) != nslots
+        param.buffer = zeros(eltype(param.buffer), 0, nslots)                                     # rows: _delay_buffer!
+    end
     param.events.valid = false
     param.pos[1] = clamp(param.pos[1], 0, nslots - 1)
     param.dt[1] = dt

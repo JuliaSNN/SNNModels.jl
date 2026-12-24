@@ -53,7 +53,7 @@ end
     c = mk(_DUD.Dirac(0.8))
     _DU.forward!(c, c.param, 0.1f0, Time()); @test _DU._dconst(c.param) == 8
     _DU.update_sparse_matrix!(c, SparseArrays.sparse([1, 2, 3], [1, 2, 3], ones(Float32, 3), 4, 3))
-    @test length(c.param.delaytime) == 1                 # stored once again
+    @test length(c.param.delaytime) == 1                 # still stored once
     c.param.delaytime = Float32[0.3, 0.8, 0.8]
     _DU.forward!(c, c.param, 0.1f0, Time()); @test _DU._dconst(c.param) == -1 && c.param.delaysteps[1] == 3
 end

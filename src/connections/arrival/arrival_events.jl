@@ -200,19 +200,43 @@ function _with_new_rule(param::T; long_term, short_term) where {T<:SpikingSynaps
     return new
 end
 
-# The number of slots changes because the synapses were rewired: the most recent spike lists are kept, in a ring whose slot 0 is that of the next step.
-function _keep_recent_lists!(param, nslots::Int)
-    for ring in (param.spike_ring, param.efficacy_ring)
-        isempty(ring) && continue
-        old, last = copy(ring), length(ring)
-        for slot in 0:(nslots-1)
-            age = nslots - slot
-            kept = age < last
-            list = kept ? old[mod(param.pos[1] - age, last)+1] : empty(old[1])
-            slot < last ? (ring[slot+1] = list) : push!(ring, list)
-        end
-        resize!(ring, nslots)
-    end
+# The number of slots changes because the synapses were rewired: the spike lists, their efficacies and the pending increments move to rings of `nslots` slots,
+# whose slot 0 is that of the next step.
+function _move_in_flight!(param, nslots::Int)
+    isempty(param.spike_ring) || _keep_recent!(param.spike_ring, param.pos[1], nslots)
+    isempty(param.efficacy_ring) || _keep_recent!(param.efficacy_ring, param.pos[1], nslots)
+    _keep_increments!(param, nslots)
     param.pos[1] = 0
+    return nothing
+end
+
+# the most recent lists of a ring with present slot `pos`; the lists of the steps before the oldest one are empty
+function _keep_recent!(ring, pos, nslots::Int)
+    old, last = copy(ring), length(ring)
+    resize!(ring, nslots)
+    for slot in 0:(nslots-1)
+        age = nslots - slot
+        ring[slot+1] = age < last ? old[mod(pos - age, last)+1] : empty(old[1])
+    end
+    return nothing
+end
+
+# Columns of the buffer up to the last one that holds an increment, counted from the present step. The synapse that sent it may be gone, and with it the longest delay.
+function _columns_in_flight(param)
+    buffer, ncols = param.buffer, size(param.buffer, 2)
+    size(buffer, 1) == 0 && return 0
+    last = findlast(ahead -> any(!iszero, view(buffer, :, mod(param.pos[1] + ahead, ncols) + 1)), 0:(ncols-1))
+    return something(last, 0)
+end
+
+function _keep_increments!(param, nslots::Int)
+    old, ncols = param.buffer, size(param.buffer, 2)
+    new = zeros(eltype(old), size(old, 1), nslots)
+    if size(old, 1) > 0
+        for ahead in 0:(min(ncols, nslots)-1)
+            copyto!(view(new, :, ahead + 1), view(old, :, mod(param.pos[1] + ahead, ncols) + 1))
+        end
+    end
+    param.buffer = new
     return nothing
 end

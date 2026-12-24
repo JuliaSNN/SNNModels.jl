@@ -167,6 +167,37 @@ end
     @test allequal(size(part.C[1].param.buffer, 2) for part in pm.parts)
 end
 
+# A model rewired with spikes in flight, then partitioned: one pair left, pairs with equal delays, or none. How the delays are stored does not change, neither in the
+# partitions nor at `gather!`, and the turnover of the partitions gives what the serial one gives.
+@testset "partitioned after a rewiring: $what, $name" for (name, rules) in (PLASTIC[1], "no rule" => (NoLTP(), NoSTP(), NoLTP())), turns in (false, true),
+    (what, delay, kept) in (("one pair", :het, 1), ("equal delays", :het, 200), ("no pair", :het, 0), ("no pair, common delay", 8, 0))
+
+    turnover(EE) = turns ? [MetaPlasticity(RandomTurnover(; τ = 2.0f0, threshold = 0.5f0, μ = 1.0f0), EE)] : ()
+    build() = begin
+        net = plastic_network(rules, delay; meta = turnover)
+        EE = net.C[1]
+        # the first `kept` pairs have the same delay, the others longer ones
+        delay === :het && (EE.param.delaytime .= [s <= kept ? 0.7f0 : 1.0f0 + 0.1f0 * (s % 5) for s in eachindex(EE.W)])
+        net
+    end
+    rewire!(net, clock) = begin
+        run_serial!(net; chunks = in_ms((90,), PDT), plastic = true, dt = PDT, time = clock)
+        EE = net.C[1]
+        @test sum(length, EE.param.spike_ring; init = 0) + count(!iszero, EE.param.buffer) > 0         # spikes in flight
+        PSM.update_sparse_matrix!(EE, PSM.sparse(EE.I[1:kept], PSM._presyn_index(EE)[1:kept], EE.W[1:kept], 300, 300))
+    end
+    # both serial runs first: a new network restarts the random stream that the gathered model continues
+    end_of_whole = serial_run(build, (120, 60); dt = PDT, prepare! = rewire!)
+    A = serial_run(build, (120,); dt = PDT, prepare! = rewire!)
+    @test length(A.C[1].W) == kept && length(A.C[1].param.delaytime) == (delay === :het ? (kept == 1 ? 2 : kept) : 1)
+    for nparts in (2, 5)
+        net, clock = gathered_run(build, nparts, nothing; dt = PDT, steps = (70, 50), prepare! = rewire!)
+        @test (nparts, full_differences(A, net)) == (nparts, String[])
+        run_serial!(net; chunks = in_ms((60,), PDT), plastic = true, dt = PDT, time = clock)
+        @test (nparts, full_differences(end_of_whole, net)) == (nparts, String[])
+    end
+end
+
 @testset "threaded = serial: $name, delay $delay" for (name, rules) in PLASTIC, delay in (8, :het)
     delay === :het && rules[1] isa vSTDPParameter && continue
     build() = plastic_network(rules, delay)

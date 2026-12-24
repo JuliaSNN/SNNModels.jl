@@ -227,7 +227,7 @@ end
     @test _alldelays(a.C[1]) == _alldelays(b.C[1])
     update_sparse_matrix!(a.C[2]); update_sparse_matrix!(b.C[2])
     @test length(a.C[2].param.delaytime) == 1 && _alldelays(a.C[2]) == _alldelays(b.C[2])
-    @test length(b.C[2].param.delaytime) == 1          # equal delays are stored once after a rebuild
+    @test length(b.C[2].param.delaytime) == length(b.C[2].W)          # a rebuild does not change how the delays are stored
     sim!(a.P, a.C; duration = 20ms); sim!(b.P, b.C; duration = 20ms)
     @test _fp_state(a) == _fp_state(b)
     # (c) plastic net: rules at construction (eager) vs with_plasticity on a lazy synapse
