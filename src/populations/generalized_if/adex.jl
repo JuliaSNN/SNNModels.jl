@@ -29,9 +29,10 @@ keeps `C` (changes `τm`). See [`resolve_membrane`](@ref) and [`membrane_update`
 - `El::FT = -70.6mV`: leak reversal potential (mV).
 - `τm::FT`: membrane time constant (ms), `C / gl`, 7.025 ms with the defaults.
 - `R::FT`: membrane resistance (GΩ), `1nS / gl`, 0.025 GΩ with the defaults.
-- `ΔT::FT = 2mV`: slope factor of the exponential term (mV). In `AdEx` a negative value removes
-  the exponential term. `Tripod`, `BallAndStick` and `Multipod` always evaluate it, so `ΔT` must be
-  positive there.
+- `ΔT::FT = 2mV`: slope factor of the exponential term (mV), in `AdEx`, `Tripod`, `BallAndStick` and `Multipod`. `ΔT = 0` is the
+  integrate-and-fire limit: no exponential current below the threshold ``θ`` and a spike as soon as ``v`` exceeds it (it is computed
+  as a slope factor of 1 μV). A negative value removes the exponential term, so that the neuron fires only when ``v`` reaches the
+  spike-detection threshold (0 mV).
 - `τw::FT = 144ms`: adaptation time constant (ms).
 - `a::FT = 4nS`: subthreshold adaptation conductance (nS).
 - `b::FT = 80.5pA`: spike-triggered adaptation increment (pA).
@@ -93,7 +94,7 @@ Forward Euler, per neuron and per step (`update_neuron!`):
    updated (so ``v`` stays at ``V_r`` and ``w``, ``θ`` are frozen);
 3. `w += dt * (a * (v - El) - w) / τw` (with the old ``v``);
 4. `v += dt * (-(v - El) + ΔT * exp((v - θ) / ΔT) - R * syn_curr - R * w + R * I) / τm`
-   (exponential term omitted if `ΔT < 0`, a feature of `AdEx` only);
+   (no exponential term if `ΔT < 0`, sharp threshold at ``θ`` if `ΔT = 0`);
 5. `θ += dt * (Vt - θ) / τA`;
 6. if `v >= 0mV`: `fire = true`, `v = 20mV`, `w += b`, `θ += At`,
    `tabs = refractory_steps(τabs, dt)`.
@@ -216,7 +217,7 @@ function update_neuron!(
         thi = θ[i]
 
         w1 = wi + dt * (a * (vi - El) - wi) / τw
-        ex = ifelse(useexp, ΔT * @inline(exp((vi - thi) / ΔT)), zero(FT))
+        ex = ifelse(useexp, amp * @inline(exp((vi - thi) / width)), zero(FT))
         v1 = vi +
              dt * (
             -(vi - El)  # leakage
@@ -255,11 +256,12 @@ function update_neuron!(
         ti = tabs[i] - 1
         act = ti <= 0
         wi = w[i]
+        amp, width = exponential_term(Ti)
         thi = θ[i]
         Ti = ΔT[i]
 
         w1 = wi + dt * (a[i] * (vi - El[i]) - wi) / τw[i]
-        ex = ifelse(Ti < zero(FT), zero(FT), Ti * @inline(exp((vi - thi) / Ti)))
+        ex = ifelse(Ti < zero(FT), zero(FT), amp * @inline(exp((vi - thi) / width)))
         v1 = vi +
              dt * (
             -(vi - El[i])  # leakage

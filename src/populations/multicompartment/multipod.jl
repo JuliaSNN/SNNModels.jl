@@ -496,6 +496,7 @@ end
     return quote
         @unpack v_s, I_d, I, w_s, θ, is, v_pred, adex = p
         @unpack C, gl, El, ΔT, a, τw = adex
+        amp, width = exponential_term(ΔT)
         dends = _dendrites(p)
         gax = $(cable(:gax))
         gm = $(cable(:gm))
@@ -507,8 +508,8 @@ end
             ws = muladd(Δv[i, $(D + 2)], dt, w_s[i])
             $(dendrite_blocks...)
             # soma: gl * (El - vs + ΔT * exp((vs - θ) / ΔT)) + I - (adaptation + synapses + axial currents)
-            e = exp256((vs - θ[i]) / ΔT)
-            Δv[i, 1] = muladd(gl, muladd(ΔT, e, El - vs), I[i] - $outgoing) / C
+            e = somatic_exp((vs - θ[i]) / width)
+            Δv[i, 1] = muladd(gl, muladd(amp, e, El - vs), I[i] - $outgoing) / C
             Δv[i, $(D + 2)] = muladd(a, vs - El, -ws) / τw
         end
     end

@@ -256,6 +256,7 @@ end
     @unpack C, gl, El, ΔT, a, τw = adex
     @unpack synvars_s, synvars_d = p
 
+    amp, width = exponential_term(ΔT)
     # Heun stage: evaluate the derivatives at the predicted state x + dt * Δv
     # (Δv = 0 at the first stage, i.e. at the current state).
     N = p.N
@@ -285,8 +286,8 @@ end
         ws = muladd(Δv[i, 3], dt, w_s[i])
         icd = (vs - vd) * dgax[i] # axial current soma -> d
         # soma: gl * (El - vs + ΔT * exp((vs - θ) / ΔT)) + Is - (axial current + adaptation + synapses)
-        e = exp256((vs - θ[i]) / ΔT)
-        Δv[i, 1] = muladd(gl, muladd(ΔT, e, El - vs), Is[i] - (icd + (ws + is[i, 1]))) / C
+        e = somatic_exp((vs - θ[i]) / width)
+        Δv[i, 1] = muladd(gl, muladd(amp, e, El - vs), Is[i] - (icd + (ws + is[i, 1]))) / C
         # dendrite: leak - synapses + axial + external
         Δv[i, 2] = ((muladd(dEl[i] - vd, dgm[i], -is[i, 2]) + icd) + Id[i]) / dC[i]
         Δv[i, 3] = muladd(a, vs - El, -ws) / τw

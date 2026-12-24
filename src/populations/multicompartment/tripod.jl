@@ -122,7 +122,8 @@ the discrete update of the published code).
 ## Parameters
 - `param::DendNeuronParameter = TripodParameter()`: morphology (`ds`, `physiology`, diameter `d`).
 - `adex::SOMAT = AdExParameter()`: somatic parameters; uses `C`, `gl`, `El`, `ΔT`, `Vt`
-  (resting value of the threshold ``\theta``), `Vr`, `a`, `b`, `τw`. The exponential term is always evaluated, so `ΔT > 0`.
+  (resting value of the threshold ``\theta``), `Vr`, `a`, `b`, `τw`. `ΔT = 0` is a sharp threshold at ``\theta``, a negative `ΔT` removes
+  the exponential term (see `AdExParameter`).
 - `soma_syn::SYNS = TripodSomaSynapse`, `dend_syn::SYND = TripodDendSynapse`: synapse models.
 - `spike::PST = PostSpike()`: `AP_membrane`, `up`, `τabs`, `At`, `τA`.
 - `d1::VDT`, `d2::VDT`: `Dendrite`s built with `create_dendrite(N, param.ds[k]; El = _dend_El(param, adex), FT = eltype(VFT), physiology = param.physiology, d = param.d)`, where `_dend_El(param, adex)` is `param.El_dend` if not `nothing`, else `adex.El`.
@@ -417,6 +418,7 @@ end
     @inbounds @simd ivdep for i ∈ rng
         v_pred[i, 1] = v_s[i] + Δv[i, 1] * dt
         v_pred[i, 2] = v_d1[i] + Δv[i, 2] * dt
+    amp, width = exponential_term(ΔT)
         v_pred[i, 3] = v_d2[i] + Δv[i, 3] * dt
     end
 
@@ -442,8 +444,8 @@ end
         Δv[i, 2] = ((muladd(d1El[i] - vd1, d1gm[i], -is[i, 2]) + ic1) + I_d[i]) / d1C[i]
         Δv[i, 3] = ((muladd(d2El[i] - vd2, d2gm[i], -is[i, 3]) + ic2) + I_d[i]) / d2C[i]
         # soma: gl * (El - vs + ΔT * exp((vs - θ) / ΔT)) + I - (adaptation + synapses + axial currents)
-        e = exp256((vs - θ[i]) / ΔT)
-        Δv[i, 1] = muladd(gl, muladd(ΔT, e, El - vs), I[i] - (((ws + is[i, 1]) + ic1) + ic2)) / C
+        e = somatic_exp((vs - θ[i]) / width)
+        Δv[i, 1] = muladd(gl, muladd(amp, e, El - vs), I[i] - (((ws + is[i, 1]) + ic1) + ic2)) / C
         Δv[i, 4] = muladd(a, vs - El, -ws) / τw
     end
 end
