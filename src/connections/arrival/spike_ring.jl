@@ -70,7 +70,8 @@ end
 @inline _use_spike_ring(c::SpikingSynapse) = _dconst(c.param) >= 0
 
 # Start of a step (`prepare_spikes!`): nothing is stored yet. The flag is still set only if the last step was stopped by an error before the delivery; its
-# spikes are then overwritten, as if that step had not taken place.
+# spikes are then overwritten, so that the later arrivals are those of the completed steps. Only the arrivals are repaired: what the rules had changed until the
+# error (`u`, `x`, the traces and weights of `vSTDPParameter`) is not taken back.
 _open_step!(::AbstractSpikingSynapseParameter) = nothing
 @inline function _open_step!(param::SpikingSynapseDelayParameter)
     param.stored = false

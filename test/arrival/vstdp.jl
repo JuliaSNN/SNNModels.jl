@@ -21,8 +21,9 @@ long_protocol(dt) = test_protocol(dt; steps = LONG_RUN, delay = LONGEST_DELAY)
 current_weights_of(c) = copy(plasticity_value(c, :W))
 
 # The deferred potentiation is a difference of two values of an accumulator, times an amplitude: at the end of an epoch of `n` time constants the accumulator is
-# larger than what it adds by up to exp(n), and loses as many digits. In Float64, with the default epoch, exp(10) * eps() = 5e-12, the limit here. The largest
-# error found is 4e-13 against the reference, and 2e-12 against the clock-driven rule with weights that go from one bound to the other.
+# larger than what it adds by up to exp(n), and loses as many digits. In Float64, with the default epoch, exp(10) * eps() = 5e-12, the limit here. The error also
+# grows with the potentiation, so this limit holds for the protocols of this file, not in general. The largest error found is 4e-13 against the reference, and 2e-12
+# against the clock-driven rule with weights that go from one bound to the other.
 const DEFERRED_TOLERANCE = Dict(Float64 => (W = 5e-12, ρ = 1e-13, g = 5e-12), Float32 => REFERENCE_TOLERANCE[Float32])
 
 # ---- several epochs ------------------------------------------------------------------------------------------------------------------
@@ -242,8 +243,34 @@ end
     @test c.LTPVars.x == marks()
 end
 
-# The rule puts the spikes of the step in the queues before the delivery. A step that an error stops in between does not count (failed_step.jl): the next one must not
-# find its spikes there.
+# A synapse that gets another presynaptic neuron: `c.J` is changed, `update_sparse_matrix!(c)` puts the synapses in the new order. The clock-driven rule, whose weights
+# are never pending, goes through the same changes.
+@testset "synapses that change their presynaptic neuron, delay $what" for (what, delays) in ("none" => nothing, "common" => 20, "per pair" => mixed_delays())
+    p, clocks = test_protocol(0.1; delay = LONGEST_DELAY), (Time(), Time())
+    keep = [(i, j) for j in 1:NPRE for i in 1:NPOST if isodd(i + j)]
+    W0 = initial_weights()
+    event, dense = map((event_rule(; epoch = 1.0), dense_rule())) do rule
+        c = make_synapse(Float64, W0, delays, 0.1; ltp = rule)
+        ASM.update_sparse_matrix!(c, SA.sparse(first.(keep), last.(keep), [c.W[(j-1)*NPOST+i] for (i, j) in keep], NPOST, NPRE))
+        c
+    end
+    for (steps, moved) in ((1:330, 1), (331:400, 4), (401:nsteps(p), nothing))
+        inputs = map((c, clock) -> drive!(c, p; steps, clock), (event, dense), clocks)
+        @test maximum(abs.(inputs[1] .- inputs[2])) <= 1e-9
+        @test maximum(abs.(current_weights_of(event) .- dense.W)) <= 1e-9 * (WMAX - WMIN)
+        moved === nothing && continue
+        for c in (event, dense)
+            ASM.ensure_transpose!(c)
+            free = first(j for j in 1:NPRE if !((c.I[moved], j) in zip(c.I, c.J)))
+            c.J[moved] = free
+            ASM.update_sparse_matrix!(c)
+        end
+        @test (event.I, event.J) == (dense.I, dense.J)
+    end
+end
+
+# The rule puts the spikes of the step in the queues before the delivery. A step that an error stops in between does not count for the arrivals (failed_step.jl): the
+# next one must not find its spikes there. The amplitudes are 0 because only the arrivals are repaired, not what the rule had changed before the error.
 @testset "a step that stops before the delivery" begin
     quiet = vSTDPParameter(A_LTD = 0.0, A_LTP = 0.0, Wmax = 100.0)
     function stopped_step(c)

@@ -57,7 +57,7 @@ _has_delays(c::SpikingSynapse) = c.param isa SpikingSynapseDelayParameter ||
 function _delay_steps_of(c::SpikingSynapse, dt::AbstractFloat)
     _has_delays(c) || return Int[]
     step = _step_dt(c, dt)
-    return [Int(_delay_in_steps(d, step)) for d in c.param.delaytime]
+    return [_delay_in_steps(_steps_type(c.param), d, step) for d in c.param.delaytime]
 end
 
 """

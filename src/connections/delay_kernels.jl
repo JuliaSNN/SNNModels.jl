@@ -102,7 +102,7 @@ end
 function _remember_removed_delays!(param, delays)
     dt = param.dt[1]
     for delay in unique(delays)
-        steps = _delay_in_steps(delay, dt)                        # a spike of the last step arrives in the `steps`-th step from now
+        steps = _delay_in_steps(Int, delay, dt)                   # a spike of the last step arrives in the `steps`-th step from now
         steps > 0 || continue
         push!(param.removed_delays, delay)
         push!(param.removed_steps, steps)

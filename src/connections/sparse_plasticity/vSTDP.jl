@@ -82,6 +82,7 @@ recorded and forwarded weights are the clamped ones in both).
 [`sync_traces!`](@ref)`(syn)` (materialises all synapses and restarts the epoch) before reading or modifying `syn.W`
 directly (`save_model` does this). The trace `x` is stored as the amplitude ``a_j``; read it with
 `plasticity_value(syn, :LTPVars, :x, t)`.
+`sim!` delivers `syn.W` as it is stored, without the pending potentiation: call `sync_traces!(syn)` between `train!` and `sim!`.
 
 # Fields
 - `A_LTD::FT = 8 * 10e-5pA / mV` (= 8e-4): LTD amplitude per mV.

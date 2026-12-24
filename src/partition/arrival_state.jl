@@ -21,8 +21,8 @@ In the frame of a slice every emission is `D` steps later than in the serial run
 # one step longer. All slices have the ring slots of the longest delay of the whole synapse.
 function _shortened_delays(c::SpikingSynapse, delaysteps, D::Int, dt)
     (; delaytime, weights_change, pair_traces) = c.param
-    FT, ahead = eltype(delaytime), Int32.(delaysteps .- D)
-    return _delay_parameter(FT[d * dt for d in ahead]; delaysteps = ahead, dt = FT[dt], buffer = zeros(FT, 0, maximum(ahead; init = 0) + 1),
+    FT, ahead = eltype(delaytime), delaysteps .- D                  # `Int`: no delay is shorter than `D`, and all of them fit before the subtraction
+    return _delay_parameter(FT[d * dt for d in ahead]; delaysteps = _steps_type(c.param).(ahead), dt = FT[dt], buffer = zeros(FT, 0, maximum(ahead; init = 0) + 1),
                             weights_change, pair_traces, idle = _efficacy_travels(c) ? D : 0)
 end
 

@@ -66,7 +66,8 @@ function _upgrade_target(path::String, params::Vector)
     elseif path == "SNNModels.Time" && length(params) == 1
         return Time{params[1]}
     elseif path == "SNNModels.SpikingSynapseDelayParameter" && length(params) == 4
-        return SpikingSynapseDelayParameter{params...}   # same type parameters; files of 2.6.3 and earlier lack the last fields
+        # files of 2.6.3 and earlier lack the last fields and store the delays in steps as Int32
+        return SpikingSynapseDelayParameter{params[1],Vector{UInt16},params[3],params[4]}
     elseif path in keys(_EXTENDED_VARIABLES)
         return _EXTENDED_VARIABLES[path]{params...}
     elseif path == "SNNModels.GLIFParameter" && length(params) == 2 && params[2] isa Type
@@ -121,9 +122,13 @@ JLD2.rconvert(::Type{T}, nt::NamedTuple) where {T<:Union{SpikingSynapse,PoissonS
 # components that keep the time of their last step: not in files of 2.6.2 and earlier, `SNNload` sets it to the time of the clock in the file
 JLD2.rconvert(::Type{T}, nt::NamedTuple) where {T<:Union{SpikeTimeStimulus,MarkramSTPVariables,STDPVariables,STDPTripletVariables}} =
     haskey(nt, :last_call) ? T(values(nt)...) : T(values(nt)..., [-Inf])
-# delays: fields added after 2.6.3 take their defaults
-JLD2.rconvert(::Type{T}, nt::NamedTuple) where {VFT,VIT,MFT,VPT,T<:SpikingSynapseDelayParameter{VFT,VIT,MFT,VPT}} =
-    SpikingSynapseDelayParameter(; VFT, VIT, MFT, VPT, nt...)
+# delays: fields added after 2.6.3 take their defaults, and the delays in steps, 4 bytes until then, are converted if they fit in 2 bytes
+function JLD2.rconvert(::Type{T}, nt::NamedTuple) where {VFT,VST,MFT,VPT,T<:SpikingSynapseDelayParameter{VFT,VST,MFT,VPT}}
+    Stored = eltype(VST)
+    too_long = findfirst(>(typemax(Stored)), nt.delaysteps)
+    too_long === nothing || _refuse_long_delay(Stored, nt.delaytime[too_long], nt.dt[1], nt.delaysteps[too_long])
+    return SpikingSynapseDelayParameter(; VFT, VST, MFT, VPT, nt..., delaysteps = VST(nt.delaysteps))
+end
 # the queues follow from the spike lists and the chunks of the session: made again at the first step
 JLD2.rconvert(::Type{T}, ::NamedTuple) where {T<:ArrivalEvents} = T()
 function JLD2.rconvert(::Type{T}, nt::NamedTuple) where {T<:GLIF}

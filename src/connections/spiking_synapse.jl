@@ -26,7 +26,8 @@ For weights that you change yourself during a run, call `SNNModels.expect_weight
 
 # Fields
 - `delaytime::Vector{FT}`: delay of each synapse (ms) in the CSC order of `W`, or one value common to all synapses.
-- `delaysteps::Vector{Int32}`: the same in steps of the `dt` of the last `forward!`; empty after a rewiring, until the next `forward!`.
+- `delaysteps::Vector{UInt16}`: the same in steps of the `dt` of the last `forward!`; empty after a rewiring, until the next `forward!`. The longest delay is 65535
+  steps (6.5 s at `dt` = 0.1 ms, 655 ms at 0.01 ms); a longer one is an `ArgumentError` at the step that would use it.
 - `buffer::Matrix{FT}`: `Npost x nslots` ring of pending increments, indexed from `pos` (one delay per pair and constant weights; no rows otherwise). `nslots` is
   `max(delaysteps) + 1`, or more if increments with a longer delay were pending when the synapse was rewired. It then stays so until the next rewiring or new `dt`.
 - `dt::Vector{FT}`: the step `delaysteps` was computed for (`NaN` before the first `forward!`).
@@ -39,16 +40,16 @@ For weights that you change yourself during a run, call `SNNModels.expect_weight
 - `weights_change::Bool`: whether something else than a plasticity rule changes the weights (`expect_weight_changes!`).
 - `pair_traces::Bool`: whether the long-term rule has one presynaptic trace per synapse (one delay per pair).
 - `idle::Int`: steps in which the short-term state does not advance yet, in a partition that gets the spikes late (`src/partition/arrival_state.jl`); 0 otherwise.
-- `removed_delays::Vector{FT}`, `removed_steps::Vector{Int32}`: delays (ms) of removed synapses whose increments can still be in `buffer`, and the number of steps
+- `removed_delays::Vector{FT}`, `removed_steps::Vector{Int}`: delays (ms) of removed synapses whose increments can still be in `buffer`, and the number of steps
   until the last of them has arrived.
 - `events::ArrivalEvents`: queues of the spikes in flight, which follow from the other fields (made again when a model is loaded).
 """
 SpikingSynapseDelayParameter
 
 const SpikeRing = Vector{Vector{Int32}}   # spike lists of the last steps (arrival/spike_ring.jl)
-@snn_kw mutable struct SpikingSynapseDelayParameter{VFT = Vector{Float32}, VIT = Vector{Int32}, MFT = Matrix{Float32}, VPT = Vector{Int}} <: AbstractSpikingSynapseParameter
+@snn_kw mutable struct SpikingSynapseDelayParameter{VFT = Vector{Float32}, VST = Vector{UInt16}, MFT = Matrix{Float32}, VPT = Vector{Int}} <: AbstractSpikingSynapseParameter
     delaytime::VFT
-    delaysteps::VIT = Int32[]
+    delaysteps::VST = UInt16[]
     buffer::MFT = zeros(eltype(delaytime), 0, 1)
     dt::VFT = [eltype(delaytime)(NaN)]
     pos::VPT = [0]
@@ -61,17 +62,28 @@ const SpikeRing = Vector{Vector{Int32}}   # spike lists of the last steps (arriv
     pair_traces::Bool = false
     idle::Int = 0
     removed_delays::VFT = similar(delaytime, 0)
-    removed_steps::VIT = Int32[]
+    removed_steps::VPT = Int[]
     events::ArrivalEvents{VFT} = ArrivalEvents{typeof(delaytime)}()
 end
 
-# Delay in steps of `dt`, rounded up; 1e-4 steps of tolerance for the rounding error of the quotient. Stored as Int32.
-@inline function _delay_in_steps(delay::Real, dt::AbstractFloat)
+# Delay in steps of `dt`, rounded up; 1e-4 steps of tolerance for the rounding error of the quotient. `Stored` is the type in which the steps are kept: a delay that
+# it cannot hold is an error, as the conversion would make another delay of it. The result is an `Int`, for the arithmetic of the ring slots.
+@inline function _delay_in_steps(::Type{Stored}, delay::Real, dt::AbstractFloat) where {Stored<:Integer}
     steps = ceil(delay / dt - oftype(dt, 1e-4))
-    steps < typemax(Int32) || throw(ArgumentError(
-        "a synaptic delay of $delay ms is $steps steps of $dt ms: the delays are stored as Int32 steps, less than $(typemax(Int32))"))
-    return max(Int32(0), unsafe_trunc(Int32, steps))
+    # an `Int` limit: compared exactly with a float; the comparison is false for NaN
+    steps <= Int(typemax(Stored)) || _refuse_long_delay(Stored, delay, dt, steps)
+    return max(0, unsafe_trunc(Int, steps))
 end
+_delay_in_steps(delay::Real, dt::AbstractFloat) = _delay_in_steps(Int32, delay, dt)     # multi-receptor synapses
+
+@noinline function _refuse_long_delay(::Type{Stored}, delay, dt, steps) where {Stored}
+    count = isfinite(steps) && steps < typemax(Int) ? Int(steps) : steps
+    throw(ArgumentError("a synaptic delay of $delay ms is $count steps of $dt ms: a delay has at most $(Int(typemax(Stored))) steps. Use a shorter delay or a longer time step."))
+end
+
+# type in which a synapse keeps its delays in steps
+_steps_type(param::SpikingSynapseDelayParameter) = eltype(param.delaysteps)
+_steps_type(param) = Int32
 
 # A new time step that changes the delay in steps of a synapse: the arrival steps of the spikes in flight no longer exist.
 function _drop_spikes_in_flight!(param::SpikingSynapseDelayParameter)
@@ -87,7 +99,7 @@ end
 function _keeps_delay_steps(param::SpikingSynapseDelayParameter, dt::AbstractFloat)
     last_dt = param.dt[1]
     (isnan(last_dt) || last_dt == dt) && return true              # `NaN`: no step yet
-    same_steps(delay) = _delay_in_steps(delay, last_dt) == _delay_in_steps(delay, dt)
+    same_steps(delay) = _delay_in_steps(Int, delay, last_dt) == _delay_in_steps(Int, delay, dt)
     return all(same_steps, param.delaytime) && all(same_steps, param.removed_delays)
 end
 
@@ -98,10 +110,13 @@ _forget_delay_steps!(param::SpikingSynapseDelayParameter) = (empty!(param.delays
 function _delay_steps!(param::SpikingSynapseDelayParameter, dt::AbstractFloat, Npost::Int)
     @unpack delaytime, delaysteps = param
     (param.dt[1] == dt && length(delaysteps) == length(delaytime)) && return nothing
+    Stored = _steps_type(param)
+    # before anything changes: a delay that does not fit leaves the synapse, with its spikes in flight, as it is
+    isempty(delaytime) || _delay_in_steps(Stored, maximum(delaytime), dt)
     _keeps_delay_steps(param, dt) || _drop_spikes_in_flight!(param)
     resize!(delaysteps, length(delaytime))
     for s in eachindex(delaytime)
-        delaysteps[s] = _delay_in_steps(delaytime[s], dt)
+        delaysteps[s] = _delay_in_steps(Stored, delaytime[s], dt)
     end
     nslots = Int(isempty(delaysteps) ? 0 : maximum(delaysteps)) + 1
     # another longest delay, after a rewiring: what is in flight moves to rings of the new size
@@ -194,7 +209,7 @@ A rule of your own must read the arriving spikes, see [`sees_arrivals`](@ref), a
 - `conn`: either a `NamedTuple` of `sparse_matrix` options (`p` or `ρ`, `μ`, `σ`, `dist`, `rule`,
   `γ`, `kmin`) or an explicit `Npost x Npre` matrix (dense or sparse, any element type).
 - `delay_dist`: optional `Distribution`; one delay (ms) per synapse is drawn from it (stored once if all
-  drawn delays are equal, e.g. `Dirac(d)`).
+  drawn delays are equal, e.g. `Dirac(d)`). At most 65535 time steps.
 - `dt`: unused (kept for backward compatibility).
 - `LTPParam`: long-term plasticity rule (`STDPGerstner`, `STDPTriplet`, `STDPWeightDependent`,
   `iSTDPRate`, `vSTDPParameter`, ...). Applied only when the network is run with `train!`;
@@ -610,7 +625,7 @@ end
 @inline _wρ_fast(W, ρ::AbstractVector, s) = @inbounds @fastmath W[s] * ρ[s]
 @inline _wρ_fast(W, ::Nothing, s) = @inbounds W[s]
 # delay (steps) of synapse `s`
-@inline _dstep(d::AbstractVector, s) = @inbounds d[s]
+@inline _dstep(d::AbstractVector, s) = @inbounds Int(d[s])
 _efficacy_or_nothing(c) = isempty(c.ρ) ? nothing : c.ρ
 
 _chunkptr(c::SpikingSynapse) = c.chunkptr

@@ -84,7 +84,7 @@ a^{post}_i \leftarrow a^{post}_i + \frac{-a^{post}_i\,dt + \delta_i}{\tau_{post}
 
 # Fields
 - `param::TurnoverParam`; `synapse`: the rewired connection.
-- `pre`, `post::Vector{Float32}`: activity traces.
+- `pre`, `post::Vector{Float32}`: activity traces of the neurons, from the spikes that they emit (a transmission delay does not count).
 - `p::Matrix{Float32}`: `N_post x N_pre` sampling weights of new targets (all ones).
 - `p_rewire::Vector{Float32}`: current rewiring threshold (1 element).
 - `p_values::Vector{Float32}`: co-activity of every synapse.
