@@ -38,6 +38,8 @@ IZParameter
     Ei::FT = -80mV
 end
 
+snn_kw_finalize(::Type{<:IZParameter}, f::NamedTuple) = _require_positive("IZParameter", f, :τe, :τi)
+
 @doc raw"""
     IZ(; N = 100, param = IZParameter(), name = "IZ", kwargs...)
 

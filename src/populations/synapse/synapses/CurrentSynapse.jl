@@ -52,6 +52,8 @@ end
 State variables of `CurrentSynapse`, created by `synaptic_variables(::CurrentSynapse, N)`.
 
 # Fields
+snn_kw_finalize(::Type{<:CurrentSynapse}, f::NamedTuple) = _require_positive("CurrentSynapse", f, :τe, :τi)
+
 - `N::Int = 100`: number of neurons.
 - `ge::VFT`: excitatory synaptic current (pA), one entry per neuron.
 - `gi::VFT`: inhibitory synaptic current (pA), one entry per neuron.

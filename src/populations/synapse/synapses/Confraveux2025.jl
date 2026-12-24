@@ -62,6 +62,8 @@ Confavreux2025Synapse
 end
 
 """
+snn_kw_finalize(::Type{<:Confavreux2025Synapse}, f::NamedTuple) = _require_positive("Confavreux2025Synapse", f, :τAMPA, :τNMDA, :τGABA)
+
     Confavreux2025SynapseVars{VFT} <: AbstractSynapseVariable
 
 State variables of `Confavreux2025Synapse`.

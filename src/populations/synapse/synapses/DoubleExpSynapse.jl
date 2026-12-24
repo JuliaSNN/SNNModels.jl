@@ -59,6 +59,8 @@ DoubleExpSynapse
 end
 
 """
+snn_kw_finalize(::Type{<:DoubleExpSynapse}, f::NamedTuple) = _require_positive("DoubleExpSynapse", f, :τre, :τde, :τri, :τdi)
+
     DoubleExpSynapseVars{VFT} <: AbstractSynapseVariable
 
 State variables of `DoubleExpSynapse`, created by `synaptic_variables(::DoubleExpSynapse, N)`.

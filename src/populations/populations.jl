@@ -77,6 +77,7 @@ Supertype of the spike parameters stored in the `spike` field of generalized int
 populations. The only concrete subtype is `PostSpike`.
 """
 abstract type AbstractSpikeParameter end
+include("step_rules.jl")
 include("spike/postspike.jl")
 
 ## Spike index lists, shared by populations and connections
@@ -213,11 +214,13 @@ Population(; param, kwargs...) = Population(param; kwargs...)
 """
     make_heterogeneous(param::AbstractGeneralizedIFParameter, N::Int; kwargs...)
 
-Return a copy of `param` in which every field is a `Vector{Float32}` of length `N`.
+Return a copy of `param` in which every field is a vector of length `N` in the precision of `param` (`Vector{Float32}` or
+`Vector{Float64}`).
 For each field name passed as keyword argument, the values are drawn with
 `rand(kwargs[field], N)` (the argument can be a `Distribution` or any collection accepted by
 `rand`); the other fields are filled with the value they have in `param`. The result is built
-by calling the constructor of the same parameter type with `FT = Vector{Float32}`.
+by calling the constructor of the same parameter type with `FT = Vector{Float32}` (or `Vector{Float64}`), which checks the drawn
+values. A keyword that is not a field of `param` is an `ArgumentError`.
 
 Only models whose `update_neuron!` indexes the parameters per neuron accept the result, for
 example `AdEx` (method for `AdExParameter{Vector{Float32}}`). `IF` does not support
@@ -237,15 +240,15 @@ function make_heterogeneous(
     N::Int;
     kwargs...,
 ) where {T<:AbstractGeneralizedIFParameter}
-    # ξ_het = ones(Float32, N)
-    _type = typeof(param)
-    het_dict = Dict{Symbol,Vector{Float32}}()
-    for fields in fieldnames(_type)
-        if haskey(kwargs, fields)
-            het_dict[fields] = rand(kwargs[fields], N)
-        else
-            het_dict[fields] = fill(getfield(param, fields), N)
-        end
+    unknown = setdiff(keys(kwargs), fieldnames(T))
+    isempty(unknown) || throw(ArgumentError(
+        "make_heterogeneous: $(nameof(T)) has no field $(join(unknown, ", ")); fields: $(join(fieldnames(T), ", "))"))
+    FT = float_type(param)
+    het_dict = Dict{Symbol,Vector{FT}}()
+    for field in fieldnames(T)
+        value = getfield(param, field)
+        het_dict[field] = haskey(kwargs, field) ? rand(kwargs[field], N) :
+                          value isa AbstractVector ? _per_neuron(value, N, field) : fill(value, N)
     end
     # Sampled membrane parameters follow the pair rule (see `membrane_update`): the others are
     # recomputed per neuron instead of being copied from `param`.
@@ -259,7 +262,17 @@ function make_heterogeneous(
             end
         end
     end
-    return getfield(SNNModels, nameof(_type))(; het_dict..., FT = Vector{Float32})
+    return Base.typename(T).wrapper(; het_dict..., FT = Vector{FT})
+end
+# a field that is already per neuron is kept
+_per_neuron(value::AbstractVector, N::Int, field::Symbol) = length(value) == N ? copy(value) :
+    throw(ArgumentError("make_heterogeneous: `$field` has $(length(value)) values for N = $N"))
+
+# `rebuild_parameter`: a number given for a per-neuron field applies to every neuron
+function _match_field(x::P, f::Symbol, value::Real) where {P<:AbstractGeneralizedIFParameter}
+    old = hasfield(P, f) ? getfield(x, f) : nothing
+    old isa AbstractVector{<:AbstractFloat} && return fill(convert(eltype(old), value), length(old))
+    return invoke(_match_field, Tuple{Any,Symbol,Any}, x, f, value)
 end
 
 

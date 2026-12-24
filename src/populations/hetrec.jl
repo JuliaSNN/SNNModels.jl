@@ -37,6 +37,9 @@ HetRecParameter
     τrate ::Float32 = 100ms ## time constant for firing rate adaptation
 end
 
+snn_kw_finalize(::Type{<:HetRecParameter}, f::NamedTuple) =
+    _require_nonnegative("HetRecParameter", _require_positive("HetRecParameter", f, :τm, :τrate), :τabs)
+
 
 @doc raw"""
     Population(param::HetRecParameter; N = 100)

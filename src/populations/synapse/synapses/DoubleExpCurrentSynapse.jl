@@ -44,6 +44,8 @@ DoubleExpCurrentSynapse
 end
 
 """
+snn_kw_finalize(::Type{<:DoubleExpCurrentSynapse}, f::NamedTuple) = _require_positive("DoubleExpCurrentSynapse", f, :τre, :τde, :τri, :τdi)
+
     DoubleExpCurrentSynapseVars{VFT} <: AbstractSynapseVariable
 
 State variables of `DoubleExpCurrentSynapse`.

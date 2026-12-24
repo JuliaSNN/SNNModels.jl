@@ -39,6 +39,9 @@ ExtendedIFParameter
     α::FT = 0.0 # Dendritic interaction term
 end
 
+snn_kw_finalize(::Type{<:ExtendedIFParameter}, f::NamedTuple) =
+    _require_nonnegative("ExtendedIFParameter", _require_positive("ExtendedIFParameter", f, :Cm, :τe, :τi), :τabs)
+
 @doc raw"""
     ExtendedIF(; N = 100, param = ExtendedIFParameter(), name = "ExtendedIF", kwargs...)
 

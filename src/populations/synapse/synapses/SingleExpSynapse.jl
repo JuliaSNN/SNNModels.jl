@@ -55,6 +55,8 @@ end
 State variables of `SingleExpSynapse`, created by `synaptic_variables(::SingleExpSynapse, N)`.
 
 # Fields
+snn_kw_finalize(::Type{<:SingleExpSynapse}, f::NamedTuple) = _require_positive("SingleExpSynapse", f, :τe, :τi)
+
 - `N::Int = 100`: number of neurons.
 - `ge::VFT`: excitatory conductance (nS).
 - `gi::VFT`: inhibitory conductance (nS).

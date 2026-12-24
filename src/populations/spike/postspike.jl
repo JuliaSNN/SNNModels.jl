@@ -37,6 +37,10 @@ PostSpike
     up::FT = 1ms
 end
 
+# `τabs = 0` and `up = 0` are allowed: no refractory period
+snn_kw_finalize(::Type{<:PostSpike}, f::NamedTuple) =
+    _require_nonnegative("PostSpike", _require_positive("PostSpike", f, :τA), :τabs, :up)
+
 convert_precision(x::PostSpike, ::Type{T}) where {T<:AbstractFloat} = _convert_float_struct(x, T)
 
 export PostSpike
