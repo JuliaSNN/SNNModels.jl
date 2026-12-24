@@ -92,9 +92,11 @@ end
 @testset "Saving over a model with another configuration gives a warning" begin
     dir = mktempdir()
     save(config) = _quiet(() -> save_model(; model = _neuron(1), path = dir, name = "n", info = (a = 1,), config))
-    @test_logs min_level = SNNModels.Logging.Warn save((b = 1,))
-    @test_logs min_level = SNNModels.Logging.Warn save((b = 1,))
-    @test_logs (:warn, r"overwritten") min_level = SNNModels.Logging.Warn save((b = 2,))
+    # only this warning is counted: outside a git repository, saving gives another one
+    overwrites(config) = count(log -> occursin("overwritten", string(log.message)), first(Test.collect_test_logs(() -> save(config))))
+    @test overwrites((b = 1,)) == 0
+    @test overwrites((b = 1,)) == 0
+    @test overwrites((b = 2,)) == 1
 end
 
 @testset "config.jl is valid Julia and gives the values back" begin
