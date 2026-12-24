@@ -14,6 +14,11 @@ The file also holds what `DoubleAlphaCurrentSynapse` (DoubleAlphaCurrentSynapse.
 =#
 
 # supertype of the alpha-function synapses: `AlphaCurrentSynapse` and `DoubleAlphaCurrentSynapse`
+"""
+    AbstractAlphaSynapse <: AbstractSynapseParameter
+
+Current synapses with alpha kernels and a matrix of receptors: `AlphaCurrentSynapse` and `DoubleAlphaCurrentSynapse`.
+"""
 abstract type AbstractAlphaSynapse <: AbstractSynapseParameter end
 
 @doc raw"""
