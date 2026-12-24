@@ -13,11 +13,12 @@ target firing rate).
 - `Y::Vector{Float32}`: target firing rate of each postsynaptic neuron, in library units
   (1/ms; write it with the `Hz` unit, e.g. `5Hz`). The positional constructor fills it with
   `rate` (default `10Hz`).
-- `Wmin::Float32 = 0.5pF`: offset added to every weight after rescaling. The `pF` unit in the
+- `Wmin::Float32 = 0.5pF`: offset added to the absolute value of every weight after rescaling. The `pF` unit in the
   code is a numerical factor (1); the weight unit is that of the synapse target.
-- `Wmax::Float32 = 250pF`: soft upper bound of `WT`.
+- `Wmax::Float32 = 250pF`: soft upper bound of `WT`: its growth stops there. Take it above `n Wmin` for a neuron with `n` inputs.
 
 The positional form builds the vector `Y` for `N` neurons and takes the same keywords as the keyword form (`Wmax` included).
+Target rates and time constants that are not positive, and `Wmin > Wmax`, are an `ArgumentError`.
 """
 AggregateScalingParameter
 
@@ -28,6 +29,13 @@ AggregateScalingParameter
     Y::VFT
     Wmin::FT = 0.5pF
     Wmax::FT = 250pF
+end
+
+function snn_kw_finalize(::Type{<:AggregateScalingParameter}, f::NamedTuple)
+    _check_rule_values("AggregateScalingParameter", f)
+    all(>(0), f.Y) || throw(ArgumentError(
+        "AggregateScalingParameter: the target rates Y must be positive (found $(minimum(f.Y)) per ms): the activity is measured relative to them"))
+    return f
 end
 
 function AggregateScalingParameter(
@@ -47,27 +55,39 @@ end
 @doc raw"""
     AggregateScaling{VFT, VST} <: AbstractNormalization
 
-Homeostatic aggregate scaling of the excitatory input of each postsynaptic neuron: a rate
+Homeostatic aggregate scaling of the input of each postsynaptic neuron: a rate
 estimate ``y_i`` drives a target total weight ``W^T_i``, and the incoming weights are
 periodically rescaled so that their sum follows ``W^T_i``.
 
 # Equations
 ```math
 \tau_a \frac{dy_i}{dt} = -y_i + \sum_f \delta(t - t_i^f), \qquad
-\tau_e \frac{dW^T_i}{dt} = \left(1 - \frac{W^T_i}{W_{max}}\right)\left(1 - \frac{y_i}{Y_i}\right)
+\tau_e \frac{dW^T_i}{dt} = b_i \left(1 - \frac{y_i}{Y_i}\right), \qquad
+b_i = \begin{cases} \max\left(0,\; 1 - W^T_i / W_{max}\right) & y_i < Y_i \text{ (growth)}\\ 1 & y_i \ge Y_i \text{ (decrease)}\end{cases}, \qquad
+W^T_i \ge n_i W_{min}
 ```
 ``y_i`` is an estimate of the firing rate of neuron ``i`` (1/ms; a spike increases it by
 ``1/\tau_a``), compared with the target rate ``Y_i``. ``W^T_i`` starts from the summed input
-weight at construction.
+weight at construction. Its growth is bounded softly by ``W_{max}``; a neuron above its target rate loses input at a speed that does not
+depend on ``W^T_i``, also from a sum above ``W_{max}``. The lower bound ``n_i W_{min}`` (``n_i`` incoming synapses) is the smallest sum that
+the rescaling can give.
+
+The mean rate of the neuron settles at ``Y_i`` if ``y_i`` is steady. If it fluctuates, the excursions above the target count more than those below
+it, by the factor ``1 / b_i``, and the rate settles below ``Y_i``. For Poisson firing and ``Y_i`` = 10 Hz the ratio of the two is 0.97, 0.82 and 0.47
+at ``W^T_i / W_{max}`` = 0.1, 0.5 and 0.9 with ``\tau_a`` = 100 ms, and 0.99, 0.94 and 0.80 with ``\tau_a`` = 1 s. A long ``\tau_a`` and a
+``W_{max}`` well above the needed input keep it close to the target.
+
+All sums are sums of absolute values: the weights keep their sign, and negative weights are scaled as positive ones (a stored weight of 0
+counts as positive).
 
 # Update
 - `forward!` (every step of `sim!` and `train!`): forward Euler step of ``y``.
 - `plasticity!` (every step of `train!` only): forward Euler step of ``W^T``; every
-  `max(1, round(Int, τ / dt))` steps, with ``W^t_i`` the current summed input weight,
+  `max(1, round(Int, τ / dt))` steps, with ``W^t_i = \sum_s |W_s|`` the current summed input weight,
 ```math
-\mu_i = \frac{\max(W^T_i - n_i W_{min}, 0)}{W^t_i}, \qquad W_s \leftarrow W_s\,\mu_i + W_{min}
+\mu_i = \frac{\max(W^T_i - n_i W_{min}, 0)}{W^t_i}, \qquad |W_s| \leftarrow |W_s|\,\mu_i + W_{min}
 ```
-  for every synapse ``s`` onto neuron ``i`` (``n_i`` incoming synapses), so that the summed
+  for every synapse ``s`` onto neuron ``i``, so that the summed
   weight equals ``W^T_i`` (neurons with no input weight are skipped).
 
 # Fields
@@ -76,6 +96,7 @@ weight at construction.
 - `Wt::Vector{Float32}`: summed input weight at the last rescaling.
 - `WT::Vector{Float64}`: target summed input weight. `Float64` for every precision of the synapses: its increment per step does not decrease
   with `WT`, so in `Float32` the slow changes (long `τe`, or `y` close to `Y`) would be rounded away. Recorded in the precision of the synapses.
+- `WTmin::Vector{Float64}`: lower bound ``n_i W_{min}`` of `WT`, updated at every rescaling.
 - `y::Vector{Float32}`: rate estimate (1/ms); `μ::Vector{Float32}`: last scaling factors.
 - `fire`: reference to the postsynaptic `fire` vector.
 - `N::Int32`: number of postsynaptic neurons.
@@ -107,6 +128,7 @@ AggregateScaling
     μ::VFT = zeros(Float32, N)
     targets::Dict = Dict()
     records::Dict = Dict()
+    WTmin::AccumulatorVector = zeros(N)
 end
 
 _recorded_in_model_precision(::AggregateScaling, sym::Symbol) = sym === :WT
@@ -142,6 +164,7 @@ function AggregateScaling(N, synapses; param::AggregateScalingParameter, kwargs.
     if !isa(N, Int)
         @unpack N = N
     end
+    length(param.Y) == N || throw(ArgumentError("AggregateScaling: $(length(param.Y)) target rates Y for $N postsynaptic neurons"))
     FT = eltype(synapses[1].W)       # the precision of the synapses (see `float_type`)
     param = convert_precision(param, FT)
     WT = zeros(N)      # Float64, see the field
@@ -159,14 +182,25 @@ function AggregateScaling(N, synapses; param::AggregateScalingParameter, kwargs.
         @assert length(Is) == N
         for i in eachindex(Is)
             @simd for j ∈ rowptr[i]:(rowptr[i+1]-1) # all presynaptic neurons connected to neuron 
-                WT[i] += W[index[j]]
+                WT[i] += abs(W[index[j]])
             end
         end
     end
-    AggregateScaling(; VFT = Vector{FT}, N = Int32(N), @symdict(param, Wt, WT, y, μ, fire, synapses)..., targets, kwargs...)
+    WTmin = _lowest_sums!(zeros(N), synapses, param.Wmin)
+    n_stuck = count(>=(param.Wmax), WTmin)
+    n_stuck == 0 || @warn "AggregateScaling: for $n_stuck of $N neurons the lowest summed input weight n Wmin is at least Wmax = $(param.Wmax): their input cannot grow"
+    AggregateScaling(; VFT = Vector{FT}, N = Int32(N), @symdict(param, Wt, WT, WTmin, y, μ, fire, synapses)..., targets, kwargs...)
 end
 
-
+# Lower bound of the target sum of every neuron: number of inputs times `Wmin`
+function _lowest_sums!(WTmin, synapses, Wmin)
+    fill!(WTmin, 0.0)
+    for syn in synapses
+        _count_inputs!(WTmin, syn.rowptr)
+    end
+    WTmin .*= Wmin
+    return WTmin
+end
 
 """
     forward!(c::AggregateScaling, param::AggregateScalingParameter, dt::AbstractFloat, T::Time)
@@ -195,10 +229,13 @@ function plasticity!(
     dt::AbstractFloat,
     T::Time,
 )
-    @unpack y, WT = c
+    @unpack y, WT, WTmin = c
     @unpack Y, τe, Wmax, τ = param
     @inbounds @simd for i in eachindex(WT)
-        WT[i] += dt * (1 - WT[i] / Wmax) * (1 - y[i] / Y[i]) / τe
+        # positive below the target rate: growth, bounded softly by Wmax; the decrease has no such factor
+        drive = 1 - y[i] / Y[i]
+        soft_bound = ifelse(drive > 0, max(1 - WT[i] / Wmax, 0.0), 1.0)
+        WT[i] = max(WT[i] + dt * soft_bound * drive / τe, WTmin[i])
     end
     if get_step(T) % max(1, round(Int, τ / dt)) == 0
         plasticity!(c, param)
@@ -208,13 +245,13 @@ end
 """
     plasticity!(c::AggregateScaling, param::AggregateScalingParameter)
 
-Rescale the incoming weights immediately: `W ← W μ + Wmin` with
+Rescale the incoming weights immediately: `|W| ← |W| μ + Wmin` with
 `μ = max(WT - n Wmin, 0) / Wt` (`n` incoming synapses), so that the summed weight becomes `WT`
 (or `n Wmin` if `WT < n Wmin`). Neurons whose summed input weight `Wt` is 0 are left unchanged.
 """
 function plasticity!(c::AggregateScaling, param::AggregateScalingParameter)
-    @unpack Wt, WT, μ, synapses, y = c
-    @unpack τe, Y, Wmin = param
+    @unpack Wt, WT, WTmin, μ, synapses = c
+    @unpack Wmin = param
     foreach(sync_weights!, synapses)   # the rescaling acts on the current weights (deferred updates are materialised)
     fill!(Wt, zero(eltype(Wt)))
     # `c.synapses` has an abstract element type: the loops run in kernels behind a function barrier
@@ -223,6 +260,7 @@ function plasticity!(c::AggregateScaling, param::AggregateScalingParameter)
     for syn in synapses
         _count_inputs!(nsyn, syn.rowptr)
     end
+    WTmin .= nsyn .* Wmin          # the number of inputs changes with a turnover
     for syn in synapses
         _sum_inputs!(Wt, syn.W, syn.I, nothing)
     end
@@ -242,7 +280,9 @@ end
 function _apply_scaling!(W, I, μ, Wt, Wmin)
     @inbounds for s in eachindex(W)
         i = I[s]
-        Wt[i] > 0 && (W[s] = W[s] * μ[i] + Wmin)
+        Wt[i] > 0 || continue
+        magnitude = abs(W[s]) * μ[i] + Wmin
+        W[s] = signbit(W[s]) ? -magnitude : magnitude
     end
     return W
 end

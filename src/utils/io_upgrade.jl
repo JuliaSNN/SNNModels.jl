@@ -53,9 +53,9 @@ function upgrade_typemap(f::JLD2.JLDFile, path::String, params::Vector)
     return t === nothing ? JLD2.default_typemap(f, path, params) : JLD2.Upgrade(t)
 end
 
-# types that have the field `last_call` (time of the last step), with the same type parameters as before it was added
+# types with a field that older files lack (`last_call`: time of the last step; `WTmin` of `AggregateScaling`), and the same type parameters as before it was added
 const _EXTENDED_VARIABLES = Dict("SNNModels.MarkramSTPVariables" => MarkramSTPVariables, "SNNModels.STDPVariables" => STDPVariables,
-    "SNNModels.STDPTripletVariables" => STDPTripletVariables)
+    "SNNModels.STDPTripletVariables" => STDPTripletVariables, "SNNModels.AggregateScaling" => AggregateScaling)
 
 # the current type for a stored type (`path`, `params`), or nothing if the stored type is not an old one
 function _upgrade_target(path::String, params::Vector)
@@ -117,6 +117,8 @@ JLD2.rconvert(::Type{T}, nt::NamedTuple) where {T<:Union{SpikingSynapse,PoissonS
 # components that keep the time of their last step: not in files of 2.6.2 and earlier, `SNNload` sets it to the time of the clock in the file
 JLD2.rconvert(::Type{T}, nt::NamedTuple) where {T<:Union{SpikeTimeStimulus,MarkramSTPVariables,STDPVariables,STDPTripletVariables}} =
     haskey(nt, :last_call) ? T(values(nt)...) : T(values(nt)..., [-Inf])
+# the lower bound of `WT`: not in files of 2.6.4 and earlier, computed again at every rescaling
+JLD2.rconvert(::Type{T}, nt::NamedTuple) where {T<:AggregateScaling} = haskey(nt, :WTmin) ? T(values(nt)...) : T(values(nt)..., zeros(nt.N))
 function JLD2.rconvert(::Type{T}, nt::NamedTuple) where {T<:GLIF}
     haskey(nt, :param) && !haskey(nt, :coefs) || throw(MethodError(JLD2.rconvert, (T, nt)))
     return GLIF(; VFT = typeof(nt.v), MFT = typeof(nt.asc), IT = typeof(nt.N), nt...,
