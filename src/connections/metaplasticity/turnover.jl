@@ -237,9 +237,11 @@ Move the `round(Int, param.fraction * n)` least co-active of the `n` synapses, g
 function plasticity!(c::Turnover, param::ActivityDependentTurnover)
     @unpack synapse, p, p_values, p_rewire = c
     n_moved = clamp(round(Int, Float64(param.fraction) * length(p_values)), 0, length(p_values))
-    n_moved == 0 && return nothing
-    p_rewire[1] = partialsort(p_values, n_moved)
-    selected = _lowest_values(p_values, n_moved, p_rewire[1])
+    selected = Int[]
+    if n_moved > 0
+        p_rewire[1] = partialsort(p_values, n_moved)
+        selected = _lowest_values(p_values, n_moved, p_rewire[1])
+    end
     _rewire!(synapse, selected, p_values; p_new = (post, pre) -> p[post, pre], μ = param.μ)
     return nothing
 end
@@ -298,13 +300,14 @@ function synaptic_turnover!(
     return _rewire!(C, findall(<=(p_rewire), p_values), p_values; p_new, μ)
 end
 
-# Move the synapses `selected` (positions in `C.W`) to new targets, with new weights.
+# Move the synapses `selected` (positions in `C.W`) to new targets, with new weights. An event brings the deferred weight updates (`vSTDPParameter`) up to date also
+# if no synapse moves: the partitions do it before they know what the event selects, and the rounding of the later updates depends on it.
 function _rewire!(C::AbstractConnection, selected::Vector{Int}, p_values; p_new, μ)
     _check_rewirable(C)
     lowest, highest = _weight_bounds(C)
-    isempty(selected) && return nothing
     _check_traces_can_move(C)
-    sync_weights!(C)   # deferred weight updates (vSTDPParameter) are materialised before the synapses move
+    sync_weights!(C)
+    isempty(selected) && return nothing
     expect_weight_changes!(C)
     synapses, targets = _draw_new_targets(C.I, C.colptr, length(C.fireI), selected, p_values, p_new; autapses = !_built_without_autapses(C))
     _move_synapses!(C, synapses, targets, truncated(Normal(μ, sqrt(μ)), lowest, highest))

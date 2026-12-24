@@ -459,7 +459,7 @@ const TRAIN_SIM_TRAIN = ((120, true), (120, false), (120, true))
         return net
     end
     serial = serial_phases(; by_hand = false)
-    @test serial_differences(serial, serial_phases(; by_hand = true)) == String[]
+    @test full_differences(serial, serial_phases(; by_hand = true)) == String[]
 
     period = exchange_periods(delay, dt)[2]
     for nparts in (1, 3), exchange in ((;), (; exchange = :block, D = period))
