@@ -194,7 +194,7 @@ Infer concrete types for type parameters from field definitions.
 - Dictionary mapping type parameters to inferred concrete types
 """
 function snn_kw_get_concrete_types(x)
-    my_dict = Dict{Symbol,Any}()
+    my_dict = Dict{Any,Any}()          # a field type may be an expression, e.g. `Vector{VFT}`; only the type parameters are looked up
     for field in x
         if length(field) == 3
             my_dict[field[2]] = :(typeof($(field[1])))

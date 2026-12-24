@@ -137,6 +137,7 @@ function AggregateScaling(N, synapses; param::AggregateScalingParameter, kwargs.
     @assert length(unique(posts)) == 1
     targets[:post] = unique(posts)[1]
     targets[:synapses] = [syn.id for syn in synapses]
+    foreach(expect_weight_changes!, synapses)
 
     # retrierbr 
     if !isa(N, Int)

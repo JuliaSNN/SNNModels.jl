@@ -13,7 +13,7 @@ So at the end of a run:
   - nothing else is in flight.
 The serial state is made from both: the buffers of the slices are copied to the whole buffer, and the spikes of the last period are added after them,
 step by step and by ascending neuron, which is the order of the serial run, so that the sums of the increments have the same rounding. The queues are
-put together in the same way.
+put together in the same way. Increments are kept only for constant weights; the spike lists are delivered with the weight at the arrival.
 
 The state of a synapse is of the kind that its own delays ask for, not those of a slice: a slice can have one delay, or no synapse, in a synapse that has
 several.
@@ -40,12 +40,10 @@ function _emitted_before_end(pm::PartitionedModel, source::Int, m::Int)
     return _emitted_in_step(pm, source, b, pm.D - k)
 end
 
-# First partition whose slice of the connection has a delay, or `nothing` if all its delays are the period (the slices have none).
+# Delay parameter of the slice with the longest spike lists (that with the longest delay), or `nothing` if all delays are the period (the slices have none).
 function _delayed_slice(pm::PartitionedModel, k::Int)
-    for part in pm.parts
-        part.C[k].param isa SpikingSynapseDelayParameter && return part.C[k].param
-    end
-    return nothing
+    params = [part.C[k].param for part in pm.parts if part.C[k].param isa SpikingSynapseDelayParameter]
+    return isempty(params) ? nothing : argmax(param -> length(param.spike_ring), params)
 end
 
 # Spike lists of the last `nslots` steps, the most recent first: those of the last period come from the outboxes, the older ones from the rings of the
@@ -53,15 +51,14 @@ end
 function _spike_history(pm::PartitionedModel, source::Int, slice, nslots::Int)
     lists = Vector{Vector{Int32}}(undef, nslots)
     for m in 0:(nslots-1)
-        lists[m+1] = m < pm.D || slice === nothing ? _emitted_before_end(pm, source, m) : _slice_ring_list(slice, m - pm.D)
+        lists[m+1] = m < pm.D || slice === nothing ? _emitted_before_end(pm, source, m) : _slice_ring_list(slice, slice.spike_ring, m - pm.D)
     end
     return lists
 end
 
-# Spikes of `back` steps before the end of the run in the ring of a slice, whose current slot is `pos`.
-function _slice_ring_list(slice, back::Int)
-    ring = slice.spike_ring
-    length(ring) > back || return Int32[]               # the slice has not run: nothing in flight
+# Entry of `back` steps before the end of the run in a ring of a slice (spike lists, or their efficacies), whose current slot is `pos`.
+function _slice_ring_list(slice, ring, back::Int)
+    length(ring) > back || return eltype(ring)()        # the slice has not run: nothing in flight
     return copy(ring[mod(first(slice.pos) - 1 - back, length(ring))+1])         # `pos` is a number or a vector with one
 end
 
@@ -86,9 +83,12 @@ function _deliver_synapse!(pm::PartitionedModel, c::SpikingSynapse, k::Int, para
     param.pos[1], param.drain[1] = 0, 0
 
     source, slice = _source_of(pm, c), _delayed_slice(pm, k)
-    if _use_spike_ring(c)
-        _store_spike_ring!(param.spike_ring, _spike_history(pm, source, slice, nslots))
+    if _use_spike_ring(c) || _uses_arrival_events(c, param)
+        lists = _spike_history(pm, source, slice, nslots)
+        _store_spike_ring!(param.spike_ring, lists)
         param.buffer = zeros(eltype(param.buffer), 0, nslots)
+        param.events.valid = false
+        _advance_emissions!(pm, c, slice, lists)            # short-term rule with one delay per pair (`arrival_state.jl`)
     else
         _store_delay_buffer!(pm, c, k, source, slice, nslots)
     end
@@ -120,6 +120,7 @@ function _store_delay_buffer!(pm::PartitionedModel, c::SpikingSynapse, k::Int, s
         end
     end
     _add_last_period!(buffer, pm, c, source)
+    _forget_removed_delays!(param)                          # all increments were sent by the synapses of the slices
 
     param.buffer = buffer
     empty!(param.spike_ring)

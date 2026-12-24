@@ -32,10 +32,10 @@ when the degrees leave few other arrangements; it depends on the draws, so that 
 
 # Spikes in flight
 None is lost. Where they arrive depends on how the synapse stores them:
-- one delay common to all synapses without plasticity, and every multi-receptor synapse: the spikes, or the synapses that they have reached, are
-  stored, and the input arrives at the new targets;
-- a delay per synapse, or a plasticity rule: the increments are stored by postsynaptic neuron, with the weights at emission, and arrive at the
-  old targets. The spikes emitted after the call go to the new ones.
+- one delay common to all synapses, a delay per synapse with a plasticity rule or with weights that something else changes
+  (`expect_weight_changes!`), and every multi-receptor synapse: the spikes are stored, and the input arrives at the new targets;
+- a delay per synapse and constant weights: the increments are stored by postsynaptic neuron and arrive at the old targets. The spikes emitted
+  after the call go to the new ones.
 
 # What does not follow
 - The records of the variables of `c` (`monitor!(c, [:W])`) are by position in the storage: a row belongs to another synapse after the call.
@@ -92,10 +92,12 @@ _reorder_synapses!(x::AbstractVector, order) = length(x) == length(order) ? copy
 _reorder_transmission!(::SpikingSynapseParameter, order) = nothing
 
 # The delays in steps move with the delays, so that the tables stay valid and `forward!` does not make them again, which would empty the buffer. The
-# spike lists hold presynaptic neurons and the buffer postsynaptic ones: neither depends on the positions of the synapses.
+# spike lists hold presynaptic neurons and the buffer postsynaptic ones: neither depends on the positions of the synapses. The queues hold positions: they
+# are made again from the spike lists.
 function _reorder_transmission!(param::SpikingSynapseDelayParameter, order)
     _reorder_synapses!(param.delaytime, order)
     _reorder_synapses!(param.delaysteps, order)
+    param.events.valid = false
     return nothing
 end
 
@@ -123,15 +125,16 @@ end
 
 # ---- state of the rules ---------------------------------------------------------------------------------------------------------
 
-# Vectors with one value per synapse in the parameters and the state of the rules. Those of the library hold values per neuron, or common ones, and the
+# Vectors with one value per synapse in the parameters and the state of the rules. Those of the library are the presynaptic traces with one delay per pair, and the
 # snapshots of vSTDPParameter, which `sync_weights!` clears; a rule of a user declares its own.
 function _per_synapse_values_of_rules(c::SpikingSynapse)
-    values = AbstractVector[]
+    traces = _traces_per_synapse(c)
+    values = collect(AbstractVector, traces)
     for owner in (c.LTPParam, c.STPParam, c.LTPVars, c.STPVars)
         roles = partition_layout(owner).roles
         for f in fieldnames(typeof(owner))
             x, role = getfield(owner, f), get(roles, f, nothing)
-            x isa AbstractVector && length(x) == length(c.W) > 1 || continue
+            x isa AbstractVector && length(x) == length(c.W) > 1 && !any(trace -> trace === x, traces) || continue
             role isa Union{PerSynapse,PerSynapseOrCommon} && push!(values, x)
             role === nothing && _refuse_unknown_values(c, owner, f)
         end

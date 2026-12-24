@@ -270,33 +270,30 @@ input_of(c, spikes; steps = nothing, at = nothing) = (g = zeros(Float32, 40);
         (steps === nothing || steps[s] == at) && (g[c.I[s]] += c.W[s])
     end; g)
 
-@testset "in flight as spike lists: they arrive at the new targets" begin
-    c, E = hand_driven(; delays = 4)
-    @test all(iszero, step_by_hand!(c, E, [1, 3], 0.125f0))
+# Input of step `n` after the shuffle for spikes of the neurons 1 and 2 in the step before it and of 2 and 3 in the first step after it.
+steps_of(c) = length(c.param.delaytime) == 1 ? fill(4, 6) : round.(Int, c.param.delaytime ./ 0.125)
+expected_input(c_before, c, n) = input_of(c_before, [1, 2]; steps = steps_of(c_before), at = n) .+ input_of(c, [2, 3]; steps = steps_of(c), at = n - 1)
+const UNEQUAL_DELAYS = [2, 3, 4, 2, 3, 4]
+
+@testset "in flight as spike lists: they arrive at the new targets, delays $delays, $(nameof(typeof(rule)))" for (delays, rule) in
+        ((4, NoLTP()), (4, STDPGerstner()), (UNEQUAL_DELAYS, STDPGerstner()))
+    c, E = hand_driven(; delays, LTPParam = rule)
+    step_by_hand!(c, E, [1, 2], 0.125f0)
     @test any(!isempty, c.param.spike_ring)
-    old = input_of(c, [1, 3])
+    old = copy(c.I)
     shuffle_targets!(c; rng = Xoshiro(1))
-    arrivals = [step_by_hand!(c, E, Int[], 0.125f0) for _ in 1:4]
-    @test all(iszero, vcat(arrivals[1:3]...))
-    @test arrivals[4] == input_of(c, [1, 3]) != old
+    @test c.I != old
+    @test all(n -> step_by_hand!(c, E, n == 1 ? [2, 3] : Int[], 0.125f0) == expected_input(c, c, n), 1:6)
 end
 
 @testset "in flight as increments: they arrive at the old targets, later spikes at the new ones" begin
-    for delays in ([2, 3, 4, 2, 3, 4], 4)
-        c, E = hand_driven(; delays, LTPParam = STDPGerstner())
-        step_by_hand!(c, E, [1, 2], 0.125f0)
-        @test any(!iszero, c.param.buffer)
-        steps_of(c) = length(c.param.delaytime) == 1 ? fill(4, 6) : round.(Int, c.param.delaytime ./ 0.125)
-        old, steps = deepcopy(c), steps_of(c)
-        shuffle_targets!(c; rng = Xoshiro(1))
-        steps_new = steps_of(c)
-        for n in 1:6
-            # one spike after the shuffle, in step 1
-            arrived = step_by_hand!(c, E, n == 1 ? [2, 3] : Int[], 0.125f0)
-            @test arrived == input_of(old, [1, 2]; steps, at = n) .+ input_of(c, [2, 3]; steps = steps_new, at = n - 1)
-        end
-        @test c.I != old.I
-    end
+    c, E = hand_driven(; delays = UNEQUAL_DELAYS)
+    step_by_hand!(c, E, [1, 2], 0.125f0)
+    @test any(!iszero, c.param.buffer)
+    old = deepcopy(c)
+    shuffle_targets!(c; rng = Xoshiro(1))
+    @test c.I != old.I
+    @test all(n -> step_by_hand!(c, E, n == 1 ? [2, 3] : Int[], 0.125f0) == expected_input(old, c, n), 1:6)
 end
 
 @testset "in flight in a multi-receptor synapse: they arrive at the new targets, receptor $delay" for delay in (4, :het)

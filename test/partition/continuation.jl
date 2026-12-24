@@ -75,6 +75,23 @@ end
     end
 end
 
+# What the serial run has left in the synapses (the queues of the spikes in flight) is out of date after the partitions have run.
+@testset "serial, partitioned, serial again: $name" for (name, options) in (
+    "one trace per synapse" => (; ltp = STDPTriplet(A3_minus = 1.0f-3), stp = MarkramSTPParameterEvent(), ltpI = iSTDPRate(), meta = normalised),
+    "traces that move" => (; ltp = STDPGerstner(), stp = MarkramSTPParameterEvent(),
+                           meta = EE -> [MetaPlasticity(RandomTurnover(τ = 7.0f0, threshold = 0.2f0, μ = 1.0f0), EE)]),
+    "no rule, normalised" => (; meta = normalised))
+
+    build() = ei_network(; delay = :het, options...)
+    A = run_serial!(build(); chunks = [30.0f0, 40.0f0, 30.0f0], plastic = true)
+    B, clock = build(), Time()
+    run_serial!(B; chunks = [30.0f0], plastic = true, time = clock)
+    gather!(run_partitions!(B, 3; chunks = [40.0f0], plastic = true, time = clock))
+    run_serial!(B; chunks = [30.0f0], plastic = true, time = clock)
+    @test isempty(serial_differences(A, B))
+    @test A.C[1].W == B.C[1].W && isequal(PSM._traces_per_synapse(A.C[1]), PSM._traces_per_synapse(B.C[1]))
+end
+
 @testset "a partition with an exchange period does not take spikes in flight" begin
     net, clock = ei_network(; delay = 8), Time()
     run_serial!(net; chunks = [40.0f0], time = clock)

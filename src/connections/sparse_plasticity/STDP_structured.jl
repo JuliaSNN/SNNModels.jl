@@ -142,7 +142,7 @@ end
 
 Traces of `STDPSymmetric` / `STDPAntiSymmetric`: `to_x`, `to_y` are postsynaptic traces
 (length `Npost`, time constants `τ_x`, `τ_y`), `tr_x`, `tr_y` presynaptic traces (length
-`Npre`). `STDPAntiSymmetric` uses only `tr_x` and `to_y`. `initialized` marks the one-off
+`Npre`; with one transmission delay per pair one entry per synapse, `tr_y` empty for `STDPAntiSymmetric`). `STDPAntiSymmetric` uses only `tr_x` and `to_y`. `initialized` marks the one-off
 clamp of all weights; `active` enables the rule.
 
 !!! warning "The stored traces are not the trace values"
@@ -186,6 +186,8 @@ function trace_values(v::STDPStructuredVariables, key::Symbol)
 end
 
 lazy_variables(::STDPStructuredVariables) = (:to_x, :to_y, :tr_x, :tr_y)
+_presynaptic_traces(::STDPStructuredVariables) = (:tr_x, :tr_y)
+_uses_trace(::STDPAntiSymmetric, name::Symbol) = name === :tr_x
 
 current_value(v::STDPStructuredVariables, param, key::Symbol, t::Real) = trace_values(v, key)
 
@@ -197,21 +199,18 @@ current_value(v::STDPStructuredVariables, param, key::Symbol, t::Real) = trace_v
     return _euler_factors!(plasticity.decay, dt, τ_x, τ_y)
 end
 
-# `traces`: tuple of (stored trace, index in `scale`, spike list, one-step factor)
-@inline function _structured_step!(c, plasticity::STDPStructuredVariables, f_pre, f_post, traces::Tuple, Wmin, Wmax)
+# `traces`: tuple of (stored trace, index in `scale`, spikes or arrivals, one-step factor)
+@inline function _structured_step!(c, plasticity::STDPStructuredVariables, arrivals, f_pre, f_post, traces::Tuple, Wmin, Wmax)
     @unpack rowptr, colptr, I, J, index, W = c
     @unpack initialized, scale = plasticity
-    spikes_pre, spikes_post = presynaptic_spikes(c), postsynaptic_spikes(c)
+    spikes_post = postsynaptic_spikes(c)
     _initial_clamp!(W, initialized, Wmin, Wmax)
     # weight passes on the traces of the previous step; the clamp does not read the traces, so it is done with the passes
-    _add_passes!(c, f_pre, f_post, spikes_pre, spikes_post, Wmin, Wmax)
+    _add_passes!(c, f_pre, f_post, arrivals, spikes_post, Wmin, Wmax)
     # decay, then +1 for this step's spikes
-    for (x, k, spikes, f) in traces
+    foreach(traces) do (x, k, spikes, f)
         _advance_scale!(scale, k, x, f)
-        a = _write_inc(scale, k, x)
-        @inbounds for n in spikes
-            x[n] += a
-        end
+        _increment_traces!(x, spikes, _write_inc(scale, k, x))
     end
     return nothing
 end
@@ -221,6 +220,7 @@ function plasticity!(
     c::PT,
     param::STDPAntiSymmetric,
     plasticity::STDPStructuredVariables,
+    arrivals,
     dt::AbstractFloat,
     T::Time,
 ) where {PT<:AbstractSparseSynapse}
@@ -228,16 +228,18 @@ function plasticity!(
     @unpack A_x, A_y, τ_x, τ_y, Wmax, Wmin, αpre, αpost = param
     fx, fy = _structured_prepare!(plasticity, dt, τ_x, τ_y)
     s_toy, s_trx = _read_scale(scale, 2, to_y), _read_scale(scale, 3, tr_x)
-    f_pre = (w, i, j) -> αpre - A_y / τ_y * (to_y[i] * s_toy)       # pre spike
-    f_post = (w, i, j) -> αpost + A_x / τ_x * (tr_x[j] * s_trx)     # post spike
-    sp, sq = presynaptic_spikes(c), postsynaptic_spikes(c)
-    _structured_step!(c, plasticity, f_pre, f_post, ((tr_x, 3, sp, fx), (to_y, 2, sq, fy)), Wmin, Wmax)
+    f_pre = (w, i, j, s) -> αpre - A_y / τ_y * (to_y[i] * s_toy)       # pre spike
+    storage = trace_storage(arrivals)
+    f_post = (w, i, j, s) -> αpost + A_x / τ_x * seen_trace(storage, tr_x, s_trx, j, s)     # post spike
+    sq = postsynaptic_spikes(c)
+    _structured_step!(c, plasticity, arrivals, f_pre, f_post, ((tr_x, 3, arrivals, fx), (to_y, 2, sq, fy)), Wmin, Wmax)
 end
 
 function plasticity!(
     c::PT,
     param::STDPSymmetric,
     plasticity::STDPStructuredVariables,
+    arrivals,
     dt::AbstractFloat,
     T::Time,
 ) where {PT<:AbstractSparseSynapse}
@@ -245,11 +247,12 @@ function plasticity!(
     @unpack A_x, A_y, τ_x, τ_y, Wmax, Wmin, αpre, αpost = param
     fx, fy = _structured_prepare!(plasticity, dt, τ_x, τ_y)
     s_tox, s_toy, s_trx, s_try = _read_scale(scale, 1, to_x), _read_scale(scale, 2, to_y), _read_scale(scale, 3, tr_x), _read_scale(scale, 4, tr_y)
-    f_pre = (w, i, j) -> αpre + (A_x / 2τ_x * (to_x[i] * s_tox) - A_y / 2τ_y * (to_y[i] * s_toy))      # pre spike
-    f_post = (w, i, j) -> αpost + (A_x / 2τ_x * (tr_x[j] * s_trx) - A_y / 2τ_y * (tr_y[j] * s_try))    # post spike
-    sp, sq = presynaptic_spikes(c), postsynaptic_spikes(c)
-    _structured_step!(c, plasticity, f_pre, f_post,
-                      ((tr_x, 3, sp, fx), (tr_y, 4, sp, fy), (to_x, 1, sq, fx), (to_y, 2, sq, fy)), Wmin, Wmax)
+    f_pre = (w, i, j, s) -> αpre + (A_x / 2τ_x * (to_x[i] * s_tox) - A_y / 2τ_y * (to_y[i] * s_toy))      # pre spike
+    storage = trace_storage(arrivals)
+    f_post = (w, i, j, s) -> αpost + (A_x / 2τ_x * seen_trace(storage, tr_x, s_trx, j, s) - A_y / 2τ_y * seen_trace(storage, tr_y, s_try, j, s))    # post spike
+    sq = postsynaptic_spikes(c)
+    _structured_step!(c, plasticity, arrivals, f_pre, f_post,
+                      ((tr_x, 3, arrivals, fx), (tr_y, 4, arrivals, fy), (to_x, 1, sq, fx), (to_y, 2, sq, fy)), Wmin, Wmax)
 end
 
 export STDPSymmetric, STDPAntiSymmetric

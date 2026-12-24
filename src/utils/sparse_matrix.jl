@@ -619,13 +619,18 @@ change). The second form rebuilds it from the current `c.I`, presynaptic indices
 The per-synapse arrays are resized and reordered with the synapses: the short-term efficacy
 `ρ` and, for delayed synapses, the delays `param.delaytime`. In the first form a synapse
 `(i, j)` that already existed keeps its values and a new synapse gets `ρ = 1` and the mean
-delay; in the second form every stored synapse keeps its values (its CSC position may change).
-The plasticity variables are per neuron and are not affected. For a `SpikingSynapse`, an efficacy
-`ρ` that is not stored stays not stored, `J`/`index` are rebuilt only if they were present or a
-rule needs them, and equal delays are stored once.
+delay (0 if there was no synapse; the common delay of a synapse that has one is kept, even without connections);
+in the second form every stored synapse keeps its values (its CSC position may change).
+The plasticity variables are per neuron and are not affected, except the presynaptic traces of a synapse with a long-term rule and one delay per pair, which
+are per synapse and move with it (0 for a new synapse). Spikes in flight arrive through the new connectivity, except those of a synapse with one delay per pair,
+no rule and constant weights (see `SpikingSynapseDelayParameter`), which arrive where and as they were sent.
+If the time step changes while spikes are in flight, before or after the rewiring, they
+follow the rule for a new `dt` of the same docstring. For a `SpikingSynapse`, an efficacy `ρ` that is not stored stays not stored, `J`/`index` are rebuilt only if they were present or a
+rule needs them. A synapse with one delay per pair keeps one per pair, even if all of them are now equal.
 """
 function update_sparse_matrix!(c::S, W::SparseMatrixCSC) where {S<:AbstractConnection}
     _check_rewirable(c)
+    _check_traces_can_move(c)
     sync_weights!(c)   # per-synapse deferred state (vSTDPParameter snapshots) is not reordered: materialise it first
     old_I, old_J = copy(c.I), (has_transpose(c) ? copy(c.J) : _presyn_index(c))
     colptr, I, V = _csc_int32(W)
@@ -648,6 +653,7 @@ end
 
 function update_sparse_matrix!(c::S) where {S<:AbstractConnection}
     _check_rewirable(c)
+    _check_traces_can_move(c)
     sync_weights!(c)
     _columns_unchanged(c) && return _sort_columns!(c)
     Npost, Npre = length(c.rowptr) - 1, length(c.colptr) - 1
@@ -686,6 +692,8 @@ function _sort_columns!(c)
     # per-synapse arrays that move with the synapses (see `_remap_synapse_state!`)
     delays = hasfield(typeof(c), :param) && hasfield(typeof(c.param), :delaytime) ? c.param.delaytime : nothing
     ρ = hasfield(typeof(c), :ρ) ? c.ρ : nothing
+    traces = _traces_per_synapse(c)
+    trace_values = map(x -> similar(x, longest), traces)       # in the precision of each trace, which may be higher than that of `W`
     for j in 1:(length(colptr)-1)
         rows = Int(colptr[j]):(Int(colptr[j+1])-1)
         _is_sorted_column(I, rows) && continue
@@ -694,13 +702,14 @@ function _sort_columns!(c)
         _permute_column!(c.W, rows, perm, values)
         _permute_column!(ρ, rows, perm, values)
         _permute_column!(delays, rows, perm, values)
+        foreach((x, scratch) -> _permute_column!(x, rows, perm, scratch), traces, trace_values)
         @assert _is_sorted_column(I, rows) "duplicate synapses after rewiring"
     end
 
     _rebuild_row_tables!(c)
     if delays !== nothing
-        length(delays) > 1 && allequal(delays) && (c.param.delaytime = delays[1:1])      # a common delay is stored once
-        c.param.dt[1] = NaN32                 # the delays in steps and the ring buffer are rebuilt at the next forward!
+        _forget_delay_steps!(c.param)         # they and the ring buffer are rebuilt at the next forward!
+        invalidate_arrivals!(c)
     end
     return nothing
 end
@@ -784,19 +793,40 @@ function _remap_synapse_state!(c, perm::AbstractVector{<:Integer}, nold::Integer
         end
     end
     if hasfield(typeof(c), :param) && hasfield(typeof(c.param), :delaytime)
-        # a common delay stored once is expanded first, so that the mean delay of a new synapse is the same value as with
-        # per-synapse storage; the result is stored once again if all delays are equal
-        old = length(c.param.delaytime) == 1 ? fill(c.param.delaytime[1], nold) : copy(c.param.delaytime)
-        d0 = isempty(old) ? 0.0f0 : Float32(sum(old) / length(old))
-        resize!(c.param.delaytime, length(perm))
-        for s in eachindex(perm)
-            c.param.delaytime[s] = perm[s] > 0 ? old[perm[s]] : d0
-        end
-        length(c.param.delaytime) > 1 && allequal(c.param.delaytime) && (c.param.delaytime = c.param.delaytime[1:1])
-        c.param.dt[1] = NaN32   # the delays in steps and the ring buffer are rebuilt at the next forward!
+        _remap_delays!(c.param, perm, nold)
+        _forget_delay_steps!(c.param)   # they and the ring buffer are rebuilt at the next forward!
+        invalidate_arrivals!(c)
     end
+    for x in _used_traces_per_synapse(c)
+        old = copy(x)
+        resize!(x, length(perm))
+        for s in eachindex(perm)
+            x[s] = perm[s] > 0 ? old[perm[s]] : zero(eltype(x))
+        end
+    end
+    hasfield(typeof(c), :LTPVars) && _fit_deferred_state!(c.LTPVars, length(perm))
     return c
 end
+
+# Delays after a rewiring; a new synapse gets the common delay or, with one delay per pair, the mean of the `nold` old ones (0 if there were none).
+# One value for all synapses stays one value, also when no synapse is left, and one per pair stays one per pair, also when all are equal: the state of the synapse
+# (traces, short-term state, spikes in flight) is not the same in the two cases, see `_has_pair_delays`.
+function _remap_delays!(param, perm, nold)
+    _has_pair_delays(param) || return nothing
+    delays, old = param.delaytime, param.delaytime[1:nold]
+    # their increments in flight still arrive
+    any(!iszero, param.buffer) && _remember_removed_delays!(param, old[setdiff(1:nold, perm)])
+    new_delay = isempty(old) ? 0.0f0 : allequal(old) ? old[1] : Float32(sum(old) / length(old))
+    resize!(delays, length(perm))
+    for s in eachindex(perm)
+        delays[s] = perm[s] > 0 ? old[perm[s]] : new_delay
+    end
+    _mark_pair_delays!(delays)
+    return nothing
+end
+
+# A single value would be read as common to all synapses: the delay of a single synapse is stored twice, the second entry belongs to no synapse.
+_mark_pair_delays!(delays) = (length(delays) == 1 && push!(delays, delays[1]); delays)
 
 
 """

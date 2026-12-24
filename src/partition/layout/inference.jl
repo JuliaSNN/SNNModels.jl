@@ -326,7 +326,7 @@ _rule_param(c::SpikingSynapse, group::Symbol) = group === :LTPVars ? c.LTPParam 
 # Layout of the state of a rule of `c` (`group`: `:LTPVars` or `:STPVars`).
 function _rule_layout(c::SpikingSynapse, group::Symbol)
     vars, what = getfield(c, group), "synapse $(c.name).$group"
-    declared = partition_layout(vars)
+    declared = group === :LTPVars ? _with_pair_traces(c, partition_layout(vars)) : partition_layout(vars)
     probed = Probed(length(c.fireI); nsynapses = length(c.W))
     _is_declared(vars, declared) && return _complete_layout(vars, Any[], probed, what, declared)
 
@@ -336,6 +336,14 @@ function _rule_layout(c::SpikingSynapse, group::Symbol)
     roles = NamedTuple{Tuple(inferred)}(map(f -> _infer_rule_role(c, vars, f, probes, probed, "$what.$f"), inferred))
     layout = _complete_layout(vars, Any[], probed, what, PartitionLayout(; roles = merge(roles, declared.roles)))
     return PartitionLayout(layout.roles, layout.sends, layout.draws, inferred)
+end
+
+# With one delay per pair the presynaptic traces belong to the synapses.
+function _with_pair_traces(c::SpikingSynapse, declared::PartitionLayout)
+    _has_pair_traces(c.param) || return declared
+    traces = _presynaptic_traces(c.LTPVars)
+    roles = merge(declared.roles, NamedTuple{traces}(map(_ -> PerSynapse(), traces)))
+    return PartitionLayout(; roles, declared.sends, declared.draws)
 end
 
 """

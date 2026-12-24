@@ -46,8 +46,9 @@ _is_part(::PerNeuronSlots, x::AbstractVector, y::AbstractVector, cut::Cut) =
     isempty(x) ? isempty(y) : _same_entries(view(reshape(x, cut.N, :), cut.neurons, :), reshape(y, length(cut.neurons), :))
 
 function _is_part(::Union{PerSynapse,PerSynapseOrCommon}, x::AbstractVector, y::AbstractVector, cut::Cut)
-    length(x) == cut.nsynapses || return _same_value(x, y)                   # not stored, or one value
-    n = length(cut.synapses)                                                 # a single value may be stored twice, see `_slice_field`
+    # The value of a single synapse may be stored twice, in the whole as in a slice (see `_slice_field`). Otherwise another length is: not stored, or one value.
+    length(x) == cut.nsynapses || (length(x), cut.nsynapses) == (2, 1) || return _same_value(x, y)
+    n = length(cut.synapses)
     return length(y) >= n && _same_entries(view(x, cut.synapses), view(y, 1:n))
 end
 

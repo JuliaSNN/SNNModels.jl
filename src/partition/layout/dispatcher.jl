@@ -103,11 +103,11 @@ end
 function _slice_field(role::Union{PerSynapse,PerSynapseOrCommon}, x::AbstractVector, cut::Cut, what)
     isempty(x) && return copy(x)                                                                # not stored
     role isa PerSynapseOrCommon && length(x) == 1 && return copy(x)
-    length(x) == cut.nsynapses || throw(ArgumentError(
+    length(x) == cut.nsynapses || (role isa PerSynapseOrCommon && (length(x), cut.nsynapses) == (2, 1)) || throw(ArgumentError(
         "partition: $what is declared $(_role_name(role)), but it has $(length(x)) entries for $(cut.nsynapses) synapses"))
     part = x[cut.synapses]
     # a single value would be read as the value of all the synapses: it is stored twice, the second entry belongs to no synapse
-    role isa PerSynapseOrCommon && length(part) == 1 && push!(part, part[1])
+    role isa PerSynapseOrCommon && _mark_pair_delays!(part)
     return part
 end
 
@@ -300,10 +300,10 @@ end
 _merge_parts(::PerSynapse, parts, pieces::Pieces) =
     all(isempty, parts) ? copy(first(parts)) : _merge_columns(pieces.synapses, parts, pieces.order)
 
-# A single entry is the value of all the synapses (see `_slice_field`).
+# A single entry is the value of all the synapses; that of the only synapse of the whole is stored twice, as in a slice (see `_slice_field`).
 function _merge_parts(::PerSynapseOrCommon, parts, pieces::Pieces)
     k = findfirst(part -> length(part) == 1, parts)
-    return k === nothing ? _merge_parts(PerSynapse(), parts, pieces) : copy(parts[k])
+    return k === nothing ? _mark_pair_delays!(_merge_parts(PerSynapse(), parts, pieces)) : copy(parts[k])
 end
 
 _merge_parts(::Union{Shared,PerPre}, parts, pieces::Pieces) = first(parts)

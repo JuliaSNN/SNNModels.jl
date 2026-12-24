@@ -165,6 +165,25 @@ end
     _ts("rate_precision_regression", "syn/rate_precision_regression.jl")
 end
 
+# ── Transmission delays and plasticity ────────────────────────────────────────
+# the rules see a presynaptic spike when it arrives at the synapse
+@testset "Arrival" verbose = true begin
+    _ts("hand_computed",      "arrival/hand_computed.jl")
+    _ts("common_delay",       "arrival/common_delay.jl")
+    _ts("short_term",         "arrival/short_term.jl")
+    _ts("pair_delays",        "arrival/pair_delays.jl")
+    _ts("pair_services",      "arrival/pair_services.jl")
+    _ts("arrival_vstdp",      "arrival/vstdp.jl")
+    _ts("rewired_delays",     "arrival/rewired_delays.jl")
+    _ts("random_changes",     "arrival/random_changes.jl")
+    _ts("arrival_refusals",   "arrival/refusals.jl")
+    _ts("arrival_allocations", "arrival/allocations.jl")
+    _ts("arrival_old_files",  "arrival/old_files.jl")
+    _ts("arrival_failed_step", "arrival/failed_step.jl")
+    _ts("arrival_delay_limit", "arrival/delay_limit.jl")
+    _ts("no_delay_unchanged", "arrival/no_delay_unchanged.jl")
+end
+
 # ── Analysis ──────────────────────────────────────────────────────────────────
 @testset "Analysis" verbose = true begin
     _ts("sttc",        "analysis/sttc.jl")
@@ -232,6 +251,7 @@ end
     _ts("partition_continuation", "partition/continuation.jl")
     _ts("partition_gather_block", "partition/gather_block.jl")
     _ts("partition_gather_block_receptors", "partition/gather_block_receptors.jl")
+    _ts("partition_arrival_plasticity", "partition/arrival_plasticity.jl")
     _ts("partition_perturbation", "partition/perturbation.jl")
     _ts("partition_local_perturbation", "partition/local_perturbation.jl")
     _ts("partition_parallel",     "partition/parallel.jl")

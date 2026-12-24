@@ -82,7 +82,7 @@ end
         input = PoissonStimulus(E, :ge; param = PoissonFixed(rate = 10kHz, μ = 3.0f0))
         return network([E], [EE, turnover(EE; τ = 3.0f0, threshold = 0.5f0)], [input])
     end
-    for ltp in (NoLTP(), STDPGerstner(), vSTDPParameter(A_LTP = 1.0f-2, θ_LTP = -60.0f0))
+    for ltp in (NoLTP(), STDPGerstner(), STDPTriplet(A3_minus = 1.0f-3), vSTDPParameter(A_LTP = 1.0f-2, θ_LTP = -60.0f0))
         A = test_exact(() -> build(ltp); plastic = true)
         @test length(targets(A)) == 12 && targets(A) != targets(build(ltp))
     end

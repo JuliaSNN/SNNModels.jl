@@ -301,8 +301,8 @@ _rules = (
             pre.fire .= rand(Npre) .< 0.05; post.fire .= rand(Npost) .< 0.05
             update_time!(T, _DT_LZ)
             plasticity!(syn, syn.param, _DT_LZ, T)
-            _K._pre_spike_pass!((w, i, j) -> p.A_post * tpost[i], Wd, syn.colptr, syn.I, syn.fireJ, p.Wmin, p.Wmax)
-            _K._post_spike_pass!((w, i, j) -> p.A_pre * tpre[j], Wd, syn.rowptr, syn.index, syn.J, syn.fireI, p.Wmin, p.Wmax)
+            _K._pre_spike_pass!((w, i, j, s) -> p.A_post * tpost[i], Wd, syn.colptr, syn.I, syn.fireJ, p.Wmin, p.Wmax)
+            _K._post_spike_pass!((w, i, j, s) -> p.A_pre * tpre[j], Wd, syn.rowptr, syn.index, syn.J, syn.fireI, p.Wmin, p.Wmax)
             _K._spike_increment!(tpre, lp, syn.fireJ, get_time(T))
             _K._spike_increment!(tpost, lq, syn.fireI, get_time(T))
             _K._rescale!(tpre, fpre); _K._rescale!(tpost, fpost)

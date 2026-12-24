@@ -220,7 +220,7 @@ _assign_partitions(nparts::Int, workers::Int) = [(div(nparts * (w - 1), workers)
 
 # ---- entry points ---------------------------------------------------------------------------------------------------------------
 
-function _check_request(pm::PartitionedModel, nsteps, workers, perturbation!, pbar, npt)
+function _check_request(pm::PartitionedModel, nsteps, plastic, workers, perturbation!, pbar, npt)
     perturbation! === nothing || pm.nparts == 1 || _check_perturbation_request(pm, perturbation!)
     pbar && pm.nparts > 1 && pm.exchange === :block && throw(ArgumentError(
         "run_partitioned!: `pbar` is not supported with exchange = :block: the partitions meet every D = $(pm.D) steps, so the spikes of a single step are " *
@@ -229,6 +229,7 @@ function _check_request(pm::PartitionedModel, nsteps, workers, perturbation!, pb
         "run_partitioned!: neurons_per_thread must be 0 (the partitions replace the threaded loops)"))
     nsteps % pm.D == 0 || throw(ArgumentError("run_partitioned!: nsteps = $nsteps must be a multiple of the exchange period D = $(pm.D)"))
     pm.nparts == 1 || _check_clock(pm)
+    _check_emission_rules_kept(pm, plastic)
     1 <= workers <= pm.nparts || throw(ArgumentError(
         "run_partitioned!: workers = $workers must be between 1 and the number of partitions $(pm.nparts)"))
     Threads.nthreads() >= workers || throw(ArgumentError(
@@ -287,7 +288,7 @@ the original model too, since the run modifies it.
 function run_partitioned!(pm::PartitionedModel, nsteps::Integer; plastic::Bool = false, workers::Integer = pm.nparts, pin::Bool = true,
                           merge::Bool = true, seed = nothing, duration = _elapsed(nsteps, _time_grid(pm.dt)...), perturbation! = nothing, pbar::Bool = false,
                           neurons_per_thread = nothing, flush_subnormals::Bool = true)
-    _check_request(pm, nsteps, workers, perturbation!, pbar, neurons_per_thread)
+    _check_request(pm, nsteps, plastic, workers, perturbation!, pbar, neurons_per_thread)
     seed === nothing || foreach(part -> _seed_streams!(part, Int(seed)), pm.parts)
 
     # the stimuli run on the streams of the partitions: the stream of the caller is put back at the end
@@ -342,6 +343,7 @@ function _run_split!(pm::PartitionedModel, nsteps::Int, duration, workers::Int, 
     plastic && foreach(part -> foreach(_take_weights!, part.learning), pm.parts)
 
     pm.nblocks += nsteps ÷ pm.D
+    nsteps > 0 && (pm.emission_rules = [_follows_emissions(c, plastic) for c in pm.parts[1].C])
     update_time!(pm.time, pm.parts[1].time)
     merge && merge_records!(pm)
     pm.interrupted = false

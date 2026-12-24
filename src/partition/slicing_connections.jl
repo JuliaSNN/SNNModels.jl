@@ -20,6 +20,7 @@ function _check_connection(c::SpikingSynapse)
         "partition: synapse $(c.name) has the parameter type $(nameof(typeof(c.param))): not supported by the partition runner"))
     return nothing
 end
+
 _check_connection(::Union{SynapseNormalization,AggregateScaling,SpikeRateSynapse,RateReader}) = nothing
 _check_connection(::EmptySynapse) = nothing
 function _check_connection(c::Turnover)
@@ -56,7 +57,7 @@ _has_delays(c::SpikingSynapse) = c.param isa SpikingSynapseDelayParameter ||
 function _delay_steps_of(c::SpikingSynapse, dt::AbstractFloat)
     _has_delays(c) || return Int[]
     step = _step_dt(c, dt)
-    return [Int(_delay_in_steps(d, step)) for d in c.param.delaytime]
+    return [_delay_in_steps(_steps_type(c.param), d, step) for d in c.param.delaytime]
 end
 
 """
@@ -148,6 +149,7 @@ function _slice_synapse(c::SpikingSynapse, layout::PartitionLayout, proxy::Ident
     what = "synapse $(c.name)"
     _check_slice(layout, c, q, cut, what; skipped = (:param,))
     delay === nothing || _check_part(layout.roles.param, delay, q.param, cut, "$what.param")
+    _start_late!(q)
     return q
 end
 
@@ -174,21 +176,25 @@ function _delay_for_slices(c::SpikingSynapse, dt::AbstractFloat, shift::Int)
     if shift == 0
         # the arrays that `_delay_steps!` writes are copied; it replaces the buffer if its size changes
         q = _delay_parameter(p.delaytime; delaysteps = copy(p.delaysteps), dt = copy(p.dt), pos = copy(p.pos), drain = copy(p.drain),
-                             buffer = p.buffer, spike_ring = p.spike_ring)
+                             buffer = p.buffer, spike_ring = copy(p.spike_ring), efficacy_ring = copy(p.efficacy_ring), p.weights_change, p.pair_traces,
+                             removed_delays = copy(p.removed_delays), removed_steps = copy(p.removed_steps))
         _delay_steps!(q, dt, length(c.fireI))
         return q
     end
 
     (any(!iszero, p.buffer) || any(!isempty, p.spike_ring)) && _refuse_spikes_in_flight(c)
     delays = _delay_steps_of(c, dt)
-    all(==(shift), delays) && return nothing                  # nothing left to wait for
-    return _delay_parameter(eltype(p.delaytime)[(d - shift) * dt for d in delays])
+    # nothing left to wait for; a synapse that follows every arrival by itself keeps its queues and its traces per synapse
+    all(==(shift), delays) && !_uses_arrival_events(c, p) && return nothing
+    return _shortened_delays(c, delays, shift, dt)
 end
 
 _delay_for_slices(c, dt::AbstractFloat, shift::Int) = nothing
 
 _refuse_spikes_in_flight(c) = throw(ArgumentError(
     "partition: synapse $(c.name) has spikes in flight: a model that has run can be partitioned only with exchange = :in_step"))
+
+_slice_field(::Rebuilt, x::ArrivalEvents, cut::Cut, what) = typeof(x)()
 
 _delay_parameter(delaytime::VFT; kwargs...) where {VFT} =
     SpikingSynapseDelayParameter(; VFT, MFT = Matrix{eltype(VFT)}, delaytime, kwargs...)

@@ -64,6 +64,7 @@ function _exchange_period(C, exchange::Symbol, D, dt)
     isempty(turnovers) || throw(ArgumentError(
         "partition: $(join(turnovers, ", ")) moves synapses between partitions and needs them at the same step: not supported with " *
         "exchange = :block, use :in_step"))
+    foreach(_check_block_monitors, C)
     undelayed = [c.name for c in C if _is_transmitting(c) && min_delay_steps((c,), dt) == 0]
     isempty(undelayed) || throw(ArgumentError(
         "partition: synapse(s) $undelayed have zero delay: in :block mode a spike cannot reach another partition in the step it is " *
@@ -102,8 +103,9 @@ follows the same rules as with several partitions (see "Random numbers").
 # Arguments
 - `dt`: time step of the runs (ms).
 - `exchange = :in_step`: the partitions exchange their spikes inside every step, between the integration and the connections; any delay
-  is allowed. `:block`: they exchange them every `D` steps, for networks in which every synapse has a delay; a plasticity rule sees the
-  presynaptic spikes `D` steps late. The duration of every run must be a multiple of `D` steps (`ArgumentError` otherwise).
+  is allowed. `:block`: they exchange them every `D` steps, for networks in which every synapse has a delay. The plasticity rules act when a spike
+  arrives at the synapse, at least `D` steps after its emission, and see it on time. The duration of every run must be a multiple of `D` steps (`ArgumentError`
+  otherwise). See "Exchange by blocks".
 - `D = :auto`: exchange period (steps) of `:block`, at most the smallest delay (the default).
 - `streams = :replay`: the random input equals that of the serial run. `:independent`: private noise is drawn by each partition for its own
   neurons only, which is cheaper, but its values differ from the serial run (see "Random numbers").
@@ -121,7 +123,7 @@ repeated in every partition. The rows of a dense record that belong to different
 neurons of population `i` in partition `p`.
 
 # Agreement with the serial run
-With `streams = :replay`, in `:in_step` mode, and in `:block` mode without plasticity, the results equal those of `sim!` / `train!` on
+With `streams = :replay`, in `:in_step` and in `:block` mode, with and without plasticity, the results equal those of `sim!` / `train!` on
 the original model bit for bit, if every slice starts on a multiple of 16 neurons and has at least 32 neurons. For an `assignment` the
 condition is: at least 32 neurons per partition, in multiples of 16; if the size of the population is not a multiple of 16, its last neurons
 beyond the last multiple are in the same partition, in addition to a multiple of 16.
@@ -130,6 +132,16 @@ Otherwise a warning names the populations. The compiler rounds the last bit of a
 in the library, those of `SingleExpSynapse`, `CurrentSynapse` and `vSTDPParameter`, whose results may then differ from the serial run by rounding
 errors. The other models of the library give the results of the serial run for any slices. An update of yours that is compiled with `@fastmath`
 is subject to the same condition. The condition assumes vectors of at most 16 `Float32` (512 bits) and a processor with fused multiply-add.
+
+# Exchange by blocks
+Refused with an `ArgumentError` when `exchange = :block`: a synapse without delay, connections of rate units, a turnover rule, a model with spikes in
+flight, and the monitors of what a partition does not hold as the serial run does: `fireJ` and the delays of a synapse, and, for a synapse with a
+different delay for each pair, the state of its short-term rule (`u`, `x`, `_ρ`, `last_spike`). With such a synapse and rule all runs of the
+partitioned model must have the same mode, `sim!` or `train!`, and `set_STP!` must not change on the partitions between two runs: the short-term state follows
+the mode and the switch of the step in which a spike is emitted. If the short-term rule is off, the mode may change.
+`gather!` writes the state of the serial run in all cases that are accepted, except that of a multi-receptor synapse. After a `reset_time!` between two runs, the
+stored times of the last spikes (`last_spike`, `last_pre`, `last_post`) agree with those of the serial run up to the rounding of the clock, not in every bit; the
+weights, traces and efficacies are the same.
 
 # Random numbers
 The stream of the model starts from the stream of the calling task at the call of `partition`, so `Random.seed!` before the call sets it.
@@ -226,6 +238,8 @@ function _plan_partition(P, C, S, slices; dt, exchange::Symbol, D, streams::Symb
     _examine(() -> _check_identifiers(P, C), refusals, :identifiers)
     foreach(c -> _examine(() -> _check_connection_in_model(c, ids), refusals, c), conns)
     foreach(s -> _examine(() -> _check_stimulus_in_model(s, P, ids), refusals, s), stims)
+    # delays written into a synapse since its last step: its traces must have their final form before they are cut
+    foreach(c -> c isa SpikingSynapse && _is_plastic(c) && _is_accepted(refusals, c) && _examine(() -> _ensure_pair_traces!(c), refusals, c), conns)
     # the smallest delay is known only for connections that can be split; the other options are checked in any case
     period = exchange === :in_step || _all_accepted(refusals) ? _exchange_period(conns, exchange, D, dt) : 1
 
@@ -304,7 +318,7 @@ function _split_model(plan)
     end
     return PartitionedModel(nparts, exchange, streams, D, dt, parts, pops, conns, stims, plan.stim_slots, slices, sources, outboxes, in_order, turnovers,
                             plan.monitors, map(_monitor_settings, pops), plan.conn_monitors, map(_monitor_settings, conns), plan.stim_monitors,
-                            map(_monitor_settings, stims), plan.layouts, plan.conn_layouts, time, 0, false, false)
+                            map(_monitor_settings, stims), plan.layouts, plan.conn_layouts, time, 0, Bool[], false, false)
 end
 
 _is_monitored(x) = !isempty(get(x.records, :data, ()))
@@ -322,7 +336,7 @@ function _unsplit_model(P, C, S, dt::FT, exchange::Symbol, streams::Symbol, time
     return PartitionedModel(1, exchange, streams, 1, dt, [whole], pops, conns, stims, collect(eachindex(stims)),
                             Vector{NeuronList}[[1:Int(p.N)] for p in pops], Int[], Vector{Outbox}[], Bool[], WholeTurnover[],
                             Vector{MonitoredVariable}[], Dict{Symbol,Vector{Int}}[], Vector{MonitoredVariable}[], Dict{Symbol,Vector{Int}}[],
-                            Vector{MonitoredVariable}[], Dict{Symbol,Vector{Int}}[], PartitionLayout[], PartitionLayout[], time, 0, false, false)
+                            Vector{MonitoredVariable}[], Dict{Symbol,Vector{Int}}[], PartitionLayout[], PartitionLayout[], time, 0, Bool[], false, false)
 end
 
 # Partition `p` of `network` (see `partition`: the parts of the model, the slices and what the partitions are cut from).

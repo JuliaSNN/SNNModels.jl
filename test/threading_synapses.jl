@@ -96,10 +96,10 @@ function _syn_rules(name)
     name == "delay"      && return (SM.NoLTP(), SM.NoSTP(), true)
     name == "pair"       && return (SM.STDPGerstner(A_pre = 5e-3, A_post = -5e-3), SM.NoSTP(), false)
     name == "pair_delay" && return (SM.STDPGerstner(A_pre = 5e-3, A_post = -5e-3), SM.NoSTP(), true)
-    name == "delay_const" && return (SM.NoLTP(), SM.NoSTP(), :const)          # constant delays: one ring column per step
+    name == "delay_const" && return (SM.NoLTP(), SM.NoSTP(), :const)          # one common delay
     name == "delay_zero"  && return (SM.NoLTP(), SM.NoSTP(), :zero)
     name == "pair_delay_const" && return (SM.STDPGerstner(A_pre = 5e-3, A_post = -5e-3), SM.NoSTP(), :const)
-    name == "stp_delay_const" && return (SM.NoLTP(), SM.MarkramSTPParameterEvent(), :const)   # column path with STP
+    name == "stp_delay_const" && return (SM.NoLTP(), SM.MarkramSTPParameterEvent(), :const)
     name == "triplet"    && return (SM.STDPTriplet(), SM.NoSTP(), false)
     name == "wdep"       && return (SM.STDPWeightDependent(η = 1e-2), SM.NoSTP(), false)
     name == "mexhat"     && return (SM.STDPMexicanHat(), SM.NoSTP(), false)

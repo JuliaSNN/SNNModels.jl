@@ -1,7 +1,7 @@
 #=
 `gather!` of a run with an exchange period: the spikes of the last period, which only the partitions hold, are put into the delay state of the synapses.
 
-Inputs    networks with one delay for all synapses (ring of spike lists), with one per synapse and with a stored efficacy (buffer of increments), run
+Inputs    networks with one delay for all synapses (ring of spike lists), with one per synapse (buffer of increments, or spike lists if the weights may change) and with a stored efficacy, run
           with `exchange = :block`, gathered, and continued serially or in other partitions.
 Outputs   tests: the continuation equals one serial run bit for bit; what is refused.
 =#
@@ -21,7 +21,9 @@ const BLOCK_NETWORKS = (
     "common delay, shorter period" => (() -> ei_network(; delay = 8), 4),
     "one delay per synapse" => (() -> ei_network(; delay = :het), 4),
     "one delay per synapse, increments of very different sizes" => (() -> wide_weights!(ei_network(; delay = :het, μ_layer = 20.0)), 4),
-    "short-term rule (buffer path, common delay)" => (() -> ei_network(; delay = 8, stp = MarkramSTPParameterEvent()), 4),
+    # spike lists and queues instead of the buffer: the path of a synapse under a normalisation
+    "one delay per synapse, weights that may change" => (() -> (net = ei_network(; delay = :het); foreach(PSM.expect_weight_changes!, net.C); net), 4),
+    "short-term rule, common delay" => (() -> ei_network(; delay = 8, stp = MarkramSTPParameterEvent()), 4),
     "stored efficacy, common delay" => (() -> (net = ei_network(; delay = 8); PSM.materialize_efficacy!(net.C[1]) .= rand(Float32, length(net.C[1].W)); net), 4),
 )
 
@@ -120,6 +122,18 @@ end
     sim!(pm, 24.0f0; workers = available_workers(2), pin = false)
     gather!(pm)
     @test_throws "in flight" partition(B.P, B.C, B.S, 2; dt = PDT, exchange = :block, time = clock)
+end
+
+# The weight at arrival is delivered, so the exchange period does not show although the weights change while spikes are in flight.
+@testset "normalisation of a synapse without rule, one delay per synapse" begin
+    meta = EE -> [SynapseNormalization([EE]; param = MultiplicativeNorm(τ = 2.0f0))]
+    build() = begin
+        net = ei_network(; delay = :het, meta)
+        net.C[1].W .*= rand(Float32, length(net.C[1].W))           # not yet normalised: the first event changes all weights
+        net
+    end
+    A = test_exact(build; plastic = true, exchange = :block, counts = (2, 5), chunks = [90.0f0], split = [36.0f0, 60.0f0])     # periods of 6 steps
+    @test A.C[1].W != build().C[1].W
 end
 
 @testset "a run with plasticity is gathered and continued" begin

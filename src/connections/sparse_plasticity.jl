@@ -11,6 +11,12 @@ variable (state) object:
 The state is created by `plasticityvariables(param, Npre, Npost)`. A rule is executed only
 if `any(vars.active)`. Both rules are called only from `train!` (never from `sim!`):
 per step and per connection, `update_traces!` before `forward!`, `plasticity!` after it.
+
+The transmission delay is axonal. A rule sees a presynaptic spike when it ARRIVES at the synapse (`arriving_spikes`,
+src/connections/arrival/), and the postsynaptic spike at once: with a delay of d steps it does what the undelayed rule
+does with the presynaptic spike train shifted by d steps. In the docstrings of the rules "presynaptic spike" is the
+arrival; without delay this is the step of the spike. With one delay per pair d belongs to the synapse, and so does the
+presynaptic trace (`arrival/presynaptic_traces.jl`).
 =#
 
 abstract type LTPVariables <: PlasticityVariables end
@@ -139,6 +145,7 @@ function plasticity!(
     T::Time,
 ) where {PT<:AbstractSparseSynapse, ST<:AbstractSpikingSynapseParameter}
     _has_rules(c) || return nothing
+    _check_delays(c)
     _ensure_rule_arrays!(c)   # serial, before the rule kernels fork
     any(c.STPVars.active) && plasticity!(c, c.STPParam, c.STPVars, dt, T)
     any(c.LTPVars.active) && plasticity!(c, c.LTPParam, c.LTPVars, dt, T)
@@ -152,8 +159,8 @@ Pre-propagation part of the plasticity rules of `c`, called by `train!` at every
 *before* `forward!` (never by `sim!`): `update_traces!(c, c.STPParam, c.STPVars, dt, T)` if
 the STP rule is active, then the same for the LTP rule. The fallback method for a generic
 rule does nothing; `MarkramSTPParameter` (event-driven) and `MarkramSTPParameterHet` use it to
-compute the efficacy `ρ` of the synapses of the neurons that spike in this step, so that the
-spike is transmitted with the updated efficacy.
+compute the efficacy `ρ` of the synapses that a presynaptic spike reaches in this step, so that the
+spike is delivered with the updated efficacy.
 """
 function update_traces!(
     c::PT,
@@ -162,7 +169,9 @@ function update_traces!(
     T::Time,
 ) where {PT<:AbstractSparseSynapse, ST<:AbstractSpikingSynapseParameter}
     _has_rules(c) || return nothing
+    _check_delays(c)
     _ensure_rule_arrays!(c)
+    _store_emitted_spikes!(c, dt)   # the rules read the spikes that arrive in this step
     any(c.STPVars.active) && update_traces!(c, c.STPParam, c.STPVars, dt, T)
     any(c.LTPVars.active) && update_traces!(c, c.LTPParam, c.LTPVars, dt, T)
     return nothing
@@ -330,6 +339,9 @@ function sync_weights!(c, vars::PlasticityVariables)
     return nothing
 end
 
+# State per synapse of a rule that defers weight updates, after a rewiring to `nnz` synapses (`sync_weights!` has run before it). A no-op for the other rules.
+_fit_deferred_state!(vars, nnz::Int) = nothing
+
 _group_rule(c::AbstractSparseSynapse, group::Symbol) =
     group === :LTPVars ? c.LTPParam : group === :STPVars ? c.STPParam : nothing
 _group_rule(obj, group::Symbol) = nothing
@@ -374,6 +386,15 @@ include("sparse_plasticity/STDP_traces.jl")
 include("sparse_plasticity/STDP_weight_dependent.jl")
 include("sparse_plasticity/STDP_triplet.jl")
 include("sparse_plasticity/STDP_structured.jl")
+
+# Rules whose kernels take what arrives in the step as an argument (`arrivals_of_step`: a list of neurons, or the queues of a synapse with one delay per pair).
+# This call is the function barrier between the two.
+const _ArrivalRule = Union{STDPGerstner,STDPConfavreux2025,STDPWeightDependent,STDPMexicanHat,STDPTriplet,STDPAntiSymmetric,STDPSymmetric,iSTDPRate,
+                           iSTDPPotential,vSTDPParameter,vSTDPDenseParameter}
+const _ArrivalRuleVariables = Union{LTPVariables,iSTDPVariables}
+
+plasticity!(c::AbstractSparseSynapse, param::_ArrivalRule, variables::_ArrivalRuleVariables, dt::AbstractFloat, T::Time) =
+    plasticity!(c, param, variables, arrivals_of_step(c), dt, T)
 
 """
     change_plasticity!(syn; LTP = nothing, STP = nothing)

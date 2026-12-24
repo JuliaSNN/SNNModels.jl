@@ -9,14 +9,17 @@ STDPWeightDependent, STDPTriplet, STDPMexicanHat). The algorithm follows Auryn's
 Data layout of `AbstractSparseSynapse` (see `dsparse`):
   - by presynaptic neuron j (CSC):  synapses s in colptr[j]:colptr[j+1]-1, post = I[s]
   - by postsynaptic neuron i:       st in rowptr[i]:rowptr[i+1]-1, s = index[st], pre = J[s]
-`fireJ` (pre) and `fireI` (post) hold the spikes emitted in the current step.
+The presynaptic spikes of a step are those that ARRIVE at the synapses in it (`arriving_spikes`): the transmission delay
+is axonal, so with a delay of d steps they were emitted d steps ago, and without delay in this step. The postsynaptic
+spikes (`fireI`) are those of this step. The weight that `forward!` delivers is the weight at arrival, before the
+updates below.
 
 Ordering convention, for one call of `plasticity!` at step n (time t_n):
-  1. pre-spike pass  : for every j with fireJ[j], for every outgoing synapse s:
-                       W[s] += f_pre(W[s], i, j); clamp W[s] to [Wmin, Wmax]
+  1. pre-spike pass  : for every j whose spike arrives, for every outgoing synapse s:
+                       W[s] += f_pre(W[s], i, j, s); clamp W[s] to [Wmin, Wmax]
   2. post-spike pass : for every i with fireI[i], for every incoming synapse s:
-                       W[s] += f_post(W[s], i, j); clamp W[s] to [Wmin, Wmax]
-  3. trace increment : x[k] += 1 for every neuron k that fired at t_n
+                       W[s] += f_post(W[s], i, j, s); clamp W[s] to [Wmin, Wmax]
+  3. trace increment : x[k] += 1 for every presynaptic neuron k whose spike arrives at t_n and postsynaptic one that fires
   4. trace decay     : x[k] *= exp(-dt/τ) for every neuron (exact, factor precomputed)
 
 Lazy traces (step 4 makes no pass over the neurons): a trace is stored as `x` with one scalar
@@ -28,7 +31,7 @@ changing the state. The stored vectors (`syn.LTPVars.tpre`) are not the trace va
 
 So in 1-2 every trace is read BEFORE the spikes of step n are added: the value read
 at t_n is  sum_{m < n} exp(-(t_n - t_m)/τ)  over the earlier spikes t_m of that
-neuron. A pre and a post spike in the same step do not interact with each other
+neuron, the presynaptic ones at their arrival. A pre and a post spike in the same step do not interact with each other
 (their earlier history does). This is the ordering of Auryn's System::run
 (evolve neurons -> propagate = forward + plasticity -> evolve_traces) and of Brian2
 `on_pre`/`on_post` code that updates `w` before incrementing the trace.
@@ -125,6 +128,14 @@ end
     end
 end
 
+# same, without the spike times
+@inline function _increment_traces!(x, spikes::AbstractVector{Int32}, a::Real)
+    @inbounds for k in spikes
+        x[k] += a
+    end
+    return nothing
+end
+
 """
     _spike_set!(x, last, spikes, t, a)
 
@@ -168,13 +179,13 @@ end
     _pre_spike_pass!(f, W, colptr, I, fireJ, Wmin, Wmax)
 
 For each presynaptic spike j and each outgoing synapse s (post i = I[s]):
-`W[s] = clamp(W[s] + f(W[s], i, j), Wmin, Wmax)`.
+`W[s] = clamp(W[s] + f(W[s], i, j, s), Wmin, Wmax)`.
 """
 @inline function _pre_spike_pass!(f::F, W, colptr, I, fireJ, Wmin, Wmax) where {F}
     @inbounds for j in eachindex(fireJ)
         fireJ[j] || continue
         for s = colptr[j]:(colptr[j+1]-1)
-            W[s] = clamp(W[s] + f(W[s], I[s], j), Wmin, Wmax)
+            W[s] = clamp(W[s] + f(W[s], I[s], j, s), Wmin, Wmax)
         end
     end
     return nothing
@@ -188,7 +199,7 @@ Same, for the index list of the neurons that fired.
 @inline function _pre_spike_pass!(f::F, W, colptr, I, spikes::AbstractVector{Int32}, Wmin, Wmax) where {F}
     @inbounds for j in spikes
         for s = colptr[j]:(colptr[j+1]-1)
-            W[s] = clamp(W[s] + f(W[s], I[s], j), Wmin, Wmax)
+            W[s] = clamp(W[s] + f(W[s], I[s], j, s), Wmin, Wmax)
         end
     end
     return nothing
@@ -198,14 +209,14 @@ end
     _post_spike_pass!(f, W, rowptr, index, J, fireI, Wmin, Wmax)
 
 For each postsynaptic spike i and each incoming synapse s = index[st] (pre j = J[s]):
-`W[s] = clamp(W[s] + f(W[s], i, j), Wmin, Wmax)`.
+`W[s] = clamp(W[s] + f(W[s], i, j, s), Wmin, Wmax)`.
 """
 @inline function _post_spike_pass!(f::F, W, rowptr, index, J, fireI, Wmin, Wmax) where {F}
     @inbounds for i in eachindex(fireI)
         fireI[i] || continue
         for st = rowptr[i]:(rowptr[i+1]-1)
             s = index[st]
-            W[s] = clamp(W[s] + f(W[s], i, J[s]), Wmin, Wmax)
+            W[s] = clamp(W[s] + f(W[s], i, J[s], s), Wmin, Wmax)
         end
     end
     return nothing
@@ -216,7 +227,7 @@ end
     @inbounds for i in spikes
         for st = rowptr[i]:(rowptr[i+1]-1)
             s = index[st]
-            W[s] = clamp(W[s] + f(W[s], i, J[s]), Wmin, Wmax)
+            W[s] = clamp(W[s] + f(W[s], i, J[s], s), Wmin, Wmax)
         end
     end
     return nothing
@@ -226,7 +237,7 @@ end
 @inline function _pre_spike_add!(f::F, W, colptr, I, spikes::AbstractVector{Int32}) where {F}
     @inbounds for j in spikes
         for s = colptr[j]:(colptr[j+1]-1)
-            W[s] += f(W[s], I[s], j)
+            W[s] += f(W[s], I[s], j, s)
         end
     end
     return nothing
@@ -236,7 +247,7 @@ end
     @inbounds for i in spikes
         for st = rowptr[i]:(rowptr[i+1]-1)
             s = index[st]
-            W[s] += f(W[s], i, J[s])
+            W[s] += f(W[s], i, J[s], s)
         end
     end
     return nothing
@@ -293,7 +304,7 @@ _chunkptr(::AbstractSparseSynapse) = nothing
 @inline function _pre_spike_pass_c!(f::F, W, I, ptr, ch, spikes, Wmin, Wmax) where {F}
     @inbounds for j in spikes
         for s = ptr[ch, j]:(ptr[ch+1, j]-1)
-            W[s] = clamp(W[s] + f(W[s], I[s], j), Wmin, Wmax)
+            W[s] = clamp(W[s] + f(W[s], I[s], j, s), Wmin, Wmax)
         end
     end
     return nothing
@@ -303,7 +314,7 @@ end
         (lo <= i <= hi) || continue
         for st = rowptr[i]:(rowptr[i+1]-1)
             s = index[st]
-            W[s] = clamp(W[s] + f(W[s], i, J[s]), Wmin, Wmax)
+            W[s] = clamp(W[s] + f(W[s], i, J[s], s), Wmin, Wmax)
         end
     end
     return nothing
@@ -311,7 +322,7 @@ end
 @inline function _pre_spike_add_c!(f::F, W, I, ptr, ch, spikes) where {F}
     @inbounds for j in spikes
         for s = ptr[ch, j]:(ptr[ch+1, j]-1)
-            W[s] += f(W[s], I[s], j)
+            W[s] += f(W[s], I[s], j, s)
         end
     end
     return nothing
@@ -321,7 +332,7 @@ end
         (lo <= i <= hi) || continue
         for st = rowptr[i]:(rowptr[i+1]-1)
             s = index[st]
-            W[s] += f(W[s], i, J[s])
+            W[s] += f(W[s], i, J[s], s)
         end
     end
     return nothing
@@ -414,6 +425,89 @@ end
     else
         foreach_chunk_c(Npost) do ch, rng
             _post_spike_pass_c!(f, W, rowptr, index, J, spikes_post, first(rng), last(rng), Wmin, Wmax)
+        end
+    end
+    return nothing
+end
+
+#=
+Passes over the synapses that a spike reaches, with one delay per pair
+----------------------------------------------------------------------
+The presynaptic spikes of the step are `ArrivalEvents` instead of a list of neurons: a queue of synapses for each chunk of targets. The operations on a
+synapse, their order (presynaptic pass, postsynaptic pass, clamp, trace increment) and the threads are those of the passes above. A synapse is at most once in
+the queue of a step. The presynaptic trace is stored per synapse, so the rules do not read the index `j` of the presynaptic neuron, which is given as 0.
+=#
+const _NO_PRE = Int32(0)
+
+@inline function _arrival_pass!(f::F, W, I, queue::ArrivalQueue, Wmin, Wmax) where {F}
+    @inbounds for k in 1:queue.n
+        s = queue.synapse[k]
+        W[s] = clamp(W[s] + f(W[s], I[s], _NO_PRE, s), Wmin, Wmax)
+    end
+    return nothing
+end
+@inline function _arrival_add!(f::F, W, I, queue::ArrivalQueue) where {F}
+    @inbounds for k in 1:queue.n
+        s = queue.synapse[k]
+        W[s] += f(W[s], I[s], _NO_PRE, s)
+    end
+    return nothing
+end
+
+# clamp the synapses touched in this step in one chunk: those that a spike reaches, and the inputs of the targets that fired
+@inline function _clamp_touched_c!(W, queue::ArrivalQueue, rowptr, index, spikes_post, lo, hi, Wmin, Wmax)
+    @inbounds for k in 1:queue.n
+        s = queue.synapse[k]
+        W[s] = clamp(W[s], Wmin, Wmax)
+    end
+    @inbounds for i in spikes_post
+        (lo <= i <= hi) || continue
+        for st = rowptr[i]:(rowptr[i+1]-1)
+            s = index[st]
+            W[s] = clamp(W[s], Wmin, Wmax)
+        end
+    end
+    return nothing
+end
+
+@inline function _stdp_passes!(c, f_pre::F1, f_post::F2, arrivals::ArrivalEvents, spikes_post, Wmin, Wmax) where {F1,F2}
+    @unpack rowptr, I, J, index, W = c
+    foreach_arrival_chunk(arrivals) do ch, targets
+        _arrival_pass!(f_pre, W, I, _due(arrivals, ch), Wmin, Wmax)
+        _post_spike_pass_c!(f_post, W, rowptr, index, J, spikes_post, first(targets), last(targets), Wmin, Wmax)
+    end
+    return nothing
+end
+
+@inline function _add_passes!(c, f_pre::F1, f_post::F2, arrivals::ArrivalEvents, spikes_post, Wmin, Wmax) where {F1,F2}
+    @unpack rowptr, I, J, index, W = c
+    foreach_arrival_chunk(arrivals) do ch, targets
+        lo, hi, queue = first(targets), last(targets), _due(arrivals, ch)
+        _arrival_add!(f_pre, W, I, queue)
+        _post_spike_add_c!(f_post, W, rowptr, index, J, spikes_post, lo, hi)
+        _clamp_touched_c!(W, queue, rowptr, index, spikes_post, lo, hi, Wmin, Wmax)
+    end
+    return nothing
+end
+
+@inline function _pre_pass!(c, f::F, arrivals::ArrivalEvents, Wmin, Wmax) where {F}
+    @unpack I, W = c
+    foreach_arrival_chunk((ch, targets) -> _arrival_pass!(f, W, I, _due(arrivals, ch), Wmin, Wmax), arrivals)
+    return nothing
+end
+
+# Trace increments. The spike times `last` are per presynaptic neuron and stay as they are: with one delay per pair a spike has one arrival time per synapse.
+@inline _increment_traces!(x, arrivals::ArrivalEvents, a::Real) = _change_traces!(y -> y + a, x, arrivals)
+@inline _spike_increment!(x, last, arrivals::ArrivalEvents, t::Real, a::Real = one(eltype(x))) = _increment_traces!(x, arrivals, a)
+@inline _spike_set!(x, last, arrivals::ArrivalEvents, t::Real, a::Real) = _change_traces!(y -> oftype(y, a), x, arrivals)
+
+@inline function _change_traces!(f::F, x, arrivals::ArrivalEvents) where {F}
+    isempty(x) && return nothing                                   # a trace that the rule does not read
+    foreach_arrival_chunk(arrivals) do ch, targets
+        queue = _due(arrivals, ch)
+        @inbounds for k in 1:queue.n
+            s = queue.synapse[k]
+            x[s] = f(x[s])
         end
     end
     return nothing

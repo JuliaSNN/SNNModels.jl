@@ -84,7 +84,7 @@ a^{post}_i \leftarrow a^{post}_i + \frac{-a^{post}_i\,dt + \delta_i}{\tau_{post}
 
 # Fields
 - `param::TurnoverParam`; `synapse`: the rewired connection.
-- `pre`, `post::Vector{Float32}`: activity traces.
+- `pre`, `post::Vector{Float32}`: activity traces of the neurons, from the spikes that they emit (a transmission delay does not count).
 - `p::Matrix{Float32}`: `N_post x N_pre` sampling weights of new targets (all ones).
 - `p_rewire::Vector{Float32}`: current rewiring threshold (1 element).
 - `p_values::Vector{Float32}`: co-activity of every synapse.
@@ -133,6 +133,7 @@ Build a `Turnover` acting on `synapse`.
 function MetaPlasticity(param::T, synapse; kwargs...) where {T<:TurnoverParam}
     _require_float32("Turnover", synapse.W)
     targets = Dict(:synapses => [synapse.id], :post => synapse.targets[:post])
+    expect_weight_changes!(synapse)
     Turnover(; param, kwargs..., synapse, targets, ST = typeof(synapse))
 end
 
@@ -236,7 +237,8 @@ Rewire, in place, the synapses of a sparse connection `C` (e.g. `SpikingSynapse`
    postsynaptic index `C.I[s]` and the weight `C.W[s]` are replaced, and the short-term
    efficacy `ρ[s]` of a rewired synapse is reset to 1.
 4. `update_sparse_matrix!(C)` rebuilds `colptr`, `rowptr`, `J` and `index` and reorders the
-   per-synapse arrays (`ρ`, delays) consistently.
+   per-synapse arrays (`ρ`, delays, presynaptic traces) consistently. A rewired synapse keeps its delay and
+   its trace; the spikes in flight reach its new target.
 """
 function synaptic_turnover!(
     C::S;
@@ -245,7 +247,9 @@ function synaptic_turnover!(
     μ = 3.0,
     p_values = nothing,
 ) where {S<:AbstractConnection}
+    _check_traces_can_move(C)
     sync_weights!(C)   # deferred weight updates (vSTDPParameter) are materialised before the synapses move
+    expect_weight_changes!(C)
     p_values = isnothing(p_values) ? rand(Uniform(0, 1), length(C.W)) : p_values
     synapses, targets = _draw_new_targets(C.I, C.colptr, length(C.fireI), p_values, p_rewire, p_new)
     _move_synapses!(C, synapses, targets, truncated(Normal(μ, sqrt(μ)), 0, Inf))
