@@ -427,7 +427,7 @@ end
     for Isub in (nothing, [2, 5, 9, 30, 61], collect(1:2:NI), [50, 3, 17, 70, 9])
         a = _pl_ei(; Isub)
         b = _pl_ei(; Isub, ref = true)
-        for x in (a, b)                       # flags at t = 0: sampled by record_zero! (window closed)
+        for x in (a, b)                       # flags at t = 0 belong to no step of the run: they are not recorded
             x.E.fire[[3, 7]] .= true
             x.I.fire[[5, 9, 50]] .= true
         end
@@ -435,11 +435,9 @@ end
         @testset "I subset $(Isub === nothing ? "all" : Isub[1:min(end, 5)])" begin
             @test _pl_same_records(a, b)
             tA, iA = _pl_recorded(a.E)
-            @test tA[1:2] == Float32[0, 0] && iA[1:2] == [3, 7]
+            @test !isempty(tA) && all(>(0), tA)
             tI, iI = _pl_recorded(a.I)
-            z = [i for i in (Isub === nothing ? (1:NI) : Isub) if i in (5, 9, 50)]
-            @test iI[1:length(z)] == z && all(iszero, tI[1:length(z)])
-            @test length(iI) > length(z)
+            @test !isempty(tI) && all(>(0), tI)
         end
     end
 end

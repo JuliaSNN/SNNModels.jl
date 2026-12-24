@@ -249,7 +249,7 @@ end
     VariablePoissonParameter{FT = Float32}(; β = 0, τ = 50ms, r0 = 1kHz)
 
 Parameters of `VariablePoisson` (`FT = Float64` for a `Float64` population).
-- `β::FT = 0.0`: gain of the filtered noise on the rate.
+- `β::FT = 0.0`: gain of the filtered noise on the rate. Its effect depends on `dt`, see `VariablePoisson`.
 - `τ::FT = 50ms`: time constant of the noise low-pass filter (ms).
 - `r0::FT = 1kHz`: target total rate of the population.
 """
@@ -280,9 +280,20 @@ total rate ``\nu``:
 \end{aligned}
 ```
 and each neuron fires with probability ``\nu\, dt / N``, so ``\nu`` is the rate of the whole
-population. With ``\beta = 0`` the slow feedback on ``\rho`` (initialised to ``r_0``) drives
-``\nu`` to ``r_0``. Note the discontinuity of ``F`` at 0 (values of ``\beta\eta`` in ``(0, 1)``
-reduce the rate below the ``\beta\eta \le 0`` value).
+population.
+
+# Rate statistics
+- The noise is a sum of independent draws, one per step, with weight ``dt/\tau``, so its stationary standard deviation depends on the time step:
+```math
+\mathrm{SD}(\eta) = \sqrt{\frac{1}{12}\,\frac{dt}{2\tau - dt}} \approx \sqrt{\frac{dt}{24\,\tau}}
+```
+  (0.0102 at ``dt`` = 0.125 ms, ``\tau`` = 50 ms). The rate fluctuations, proportional to ``\beta\,\eta``, grow as ``\sqrt{dt}``: a value of
+  `β` belongs to one time step. To keep the statistics at another step, multiply `β` by ``\sqrt{dt_{old}/dt_{new}}``.
+- ``F`` jumps from 1 to 0 at ``\eta = 0``: for ``0 < \beta\eta < 1`` the rate is below its value for ``\eta \le 0``.
+- The offset ``\rho`` starts at ``r_0`` and the rate relaxes to a mean of ``r_0`` with a time constant of 400 ms. With `β = 0`,
+  ``\nu(t) = r_0\,(1 + \tfrac12 e^{-t/400\,\mathrm{ms}})``: 1.5 ``r_0`` at the first step, and 200 ms ``\times r_0`` spikes of the population more
+  than in the steady state in total (18 % more in the first second). Discard the first 2 s, or set the field `r` of the population to
+  ``r_0/2``, its stationary value for `β = 0`.
 
 # Fields
 - `id`, `param`, `name = "VariablePoisson"`, `N::Int32 = 100`, `fire`.

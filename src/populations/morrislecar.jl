@@ -44,6 +44,8 @@ MorrisLecarParameter
     Ei::FT = -75mV
 end
 
+snn_kw_finalize(::Type{<:MorrisLecarParameter}, f::NamedTuple) = _require_positive("MorrisLecarParameter", f, :Cm, :τe, :τi)
+
 
 @snn_kw mutable struct MorrisLecar{VFT = Vector{Float32},VBT = Vector{Bool}} <:
                        AbstractPopulation

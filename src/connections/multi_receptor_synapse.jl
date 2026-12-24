@@ -86,7 +86,8 @@ and autapses are kept. The synapses are reordered into the CSC order of `W` (by 
 
 # Sparse-matrix form
 `conn` is a `SparseMatrixCSC` of size `post.N x pre.N` (its stored entries are the synapses, in CSC order) and `receptor` an integer or a vector with
-one entry per stored entry; `delay_dist` draws one delay per synapse. Autapses are not removed.
+one entry per stored entry; `delay_dist` draws one delay per synapse (negative draws are set to 0, with a warning that gives their fraction).
+Autapses are not removed.
 
 # Delivery
 Without delays the weights are added to the receptor matrix in the step in which the presynaptic neuron fires. With one common delay the
@@ -148,6 +149,8 @@ function SpikingSynapse(
     _check_int32_count(Npost, "number of postsynaptic neurons")
     _check_int32_count(n, "number of synapses of one connection")
 
+    _check_weights(w)
+
     # CSC order: by presynaptic neuron, then postsynaptic neuron; a stable sort keeps equal pairs in input order
     perm = sortperm(Int64.(j) .* Int64(Npost) .+ Int64.(i); alg = MergeSort)
     I = Int32.(i[perm])
@@ -200,7 +203,7 @@ function _receptor_synapse_from_matrix(pre, post, conn, receptor, delay_dist, na
     size(conn) == (output_N(post), input_N(pre)) || throw(ArgumentError(
         "conn has size $(size(conn)), expected ($(output_N(post)), $(input_N(pre)))"))
     i, j, w = SparseArrays.findnz(conn)
-    delaytime = isnothing(delay_dist) ? nothing : rand(delay_dist, length(w))
+    delaytime = isnothing(delay_dist) ? nothing : _non_negative_delays(rand(delay_dist, length(w)))
     return SpikingSynapse(pre, post; i, j, w, receptor, delaytime, name)
 end
 
@@ -243,9 +246,11 @@ end
 
 # One queue per (chunk of the target, ring slot). A change of the chunking (`set_neurons_per_thread!`) moves the synapses in flight to the new chunks;
 # the order of the synapses of one target is kept (a target belongs to one chunk, whose queue keeps the emission order).
+# `w`: targets per chunk; the width of the present queues is that of the table of the last step (`param.groups.w`, built after them).
 function _pending_layout!(param::SpikingSynapseReceptorParameter, I, nc::Int, w::Int)
     pend, nslots = param.pending, param.nslots
-    (length(pend) == nc && length(pend[1]) == nslots) && return nothing
+    same_chunks = length(pend) == nc && (nc == 1 || param.groups.w == w)
+    same_chunks && length(pend[1]) == nslots && return nothing
     new = [[Int32[] for _ in 1:nslots] for _ in 1:nc]
     for old in pend, slot in eachindex(old), s in old[slot]
         ch = nc == 1 ? 1 : (Int(I[s]) - 1) ÷ w + 1
@@ -423,6 +428,12 @@ end
 # Guards of the operations that do not know the receptor and delay tables
 
 _check_rewirable(c) = nothing
+
+# connections without the row pointers that a change of the synapses needs
+const _FixedConnection = Union{RateSynapse,SpikeRateSynapse,RateSpikeSynapse,FLSparseSynapse,PINningSparseSynapse,FLSynapse,PINningSynapse}
+_check_rewirable(c::_FixedConnection) = throw(ArgumentError(
+    "the synapses of a $(nameof(typeof(c))) are fixed at construction: build a new one with the weights you need"))
+
 _check_rewirable(c::SpikingSynapse) = c.param isa SpikingSynapseReceptorParameter && throw(ArgumentError(
     "update_sparse_matrix! is not supported for a multi-receptor SpikingSynapse (its receptor and delay tables follow the synapse order)"))
 

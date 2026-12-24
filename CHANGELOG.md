@@ -18,7 +18,25 @@
 - `vSTDPDenseParameter`: the filters `u` and `v` of the postsynaptic potential, with and without `delay_uv`, no longer use `@turbo` or `@fastmath`. These rounded the vectorised part of the loop and its remainder differently, so the last bit of a neuron depended on its position and on the size of the population. RESULTS CHANGE: at most one unit in the last place of `u` and `v` per step; it can propagate to weights and spikes. Test: `test/partition/vstdp_dense_slices.jl`.
 - `synaptic_turnover!` calls the sampling weight `p_new(post, pre)` only for the presynaptic neurons that have a synapse to rewire, in the course of the draws. RESULTS CHANGE for a `p_new` that draws random numbers or keeps a state between its calls; a `p_new` that always returns the same value for the same pair of neurons gives the same result as before.
 
-### Fixed (RESULTS CHANGE)
+### Fixed: neurons and synapse models (changes results)
+
+- **Single-exponential synapses lost part of their charge.** `SingleExpSynapse` and `CurrentSynapse` let a new input decay by one Euler step before it was used: the time integral of the conductance (current) after an input ``w`` was `w (τ - dt)` instead of `w τ`.
+  The input now enters as the exact mean of its exponential over the step, and the decay is exact: the integral is `w τ` at any `dt`, also for `dt >= τ`, where the old update gave nothing or a negative conductance.
+  - *By how much* (at `dt = 0.125` ms, new / old charge): `SingleExpSynapse` defaults 1.02 for excitation (`τe` = 6 ms) and **1.33 for inhibition** (`τi` = 0.5 ms); `CurrentSynapse` defaults 1.02 and 1.07 (`τi` = 2 ms); at `dt = 0.1` ms 1.02, 1.25 and 1.05.
+  - *Who is affected*: every population with one of these two synapse models, in every release; `HetRec` uses `CurrentSynapse`.
+  - *Recorded variables*: `ge` and `gi` show the mean of the step: a unit input appears as `τ/dt (1 - e^{-dt/τ})` (0.99 for 6 ms, 0.88 for 0.5 ms at 0.125 ms).
+- **`IZ` and `ExtendedIF` lost the same part of the charge**: their conductances decayed before the membrane used them. They now decay after. New / old charge at `dt = 0.125` ms: `IZ` 1.026 (excitation, 5 ms) and 1.013 (inhibition, 10 ms), `ExtendedIF` 1.021 and 1.006.
+  The other models (`DoubleExpSynapse`, `DoubleExpCurrentSynapse`, `Confavreux2025Synapse`, the alpha synapses, `HH`, `MorrisLecar`) have the exact charge and are unchanged. The receptors (`ReceptorSynapse`, `MultiReceptorSynapse`) are unchanged: their conductance is exact on the grid, and its sum over the steps is within `dt²/12 (1/τr - 1/τd)` of the integral.
+- **`ReceptorSynapse` with a receptor list other than the four defaults.** The default index lists were `[1, 2]` and `[3, 4]` whatever the receptors: with fewer than four, the step wrote outside its arrays (memory corruption), and `[AMPA, GABA]` had its GABA receptor opened by glutamate; with other orders or more receptors some were driven by the wrong input or not at all.
+  The lists now follow the `target` of the receptors. *Unchanged*: lists given explicitly, and four receptors in the order AMPA, NMDA, GABAa, GABAb.
+- **A connection to a receptor group called `:he`, `:ge`, `:hi` or `:gi` of a `MultiReceptorSynapse` went to `:glu` or `:gaba`** when the synapse had both. The exact name is taken first; an alias that fits several groups is an error.
+- **`ΔT = 0` in `AdEx`, `Tripod`, `BallAndStick` and `Multipod`** gave `NaN` at the first threshold crossing. It is now the integrate-and-fire limit: no exponential current below the threshold, and a spike as soon as the potential exceeds it. A negative `ΔT` removes the exponential term in the dendritic models too, as in `AdEx`.
+- **Small `ΔT` in `Tripod`, `BallAndStick` and `Multipod`** (0.2 mV; in general a threshold more than about 106 `ΔT` below 0 mV) gave a `NaN` potential after some spikes, because the exponential overflowed in the first Heun stage. Its argument is limited to 64. All other results are bit-identical.
+- **`GLIF`: refractory period of a half number of steps in `Float32`.** The default `t_ref = 3.75` ms at `dt = 0.1` ms was 37 steps in `Float32` and 38 in `Float64`; it is 38 in both (the interspike intervals are 0.1 ms longer). All populations now convert the refractory period with the same rule, `refractory_steps`; the other populations are unchanged.
+- **The result of a neuron depended on the size of the population and on its place in it** (in the last bit), with `CurrentSynapse` in every population and `SingleExpSynapse` in `GLIF`, from 16 neurons on. Cause: `@fastmath` in the synapse loop, removed. Cost per step, single thread: within 5 % for 1000 neurons and more, 10 to 20 ns more per step for small populations (8 % for 100 neurons of `IF`).
+- `convert_precision` of a receptor that is not one of the predefined ones computes `gsyn`, `α` and `1/τ` in the new precision instead of copying their rounded values (relative change below 1e-6).
+
+### Fixed: plasticity (changes results)
 
 - **`AggregateScaling`: the target sum `WT` grew without limit above `Wmax`, and fell without limit below the reachable sums** (changes results). Above `Wmax` the factor `1 - WT/Wmax` is negative and reversed the rule: a neuron
   above its target rate received more input. From `Wmax` on there is now no growth, and the decrease has the factor 1. `WT` stays at or above `n Wmin`, the smallest sum that the rescaling gives.
@@ -42,7 +60,120 @@
 - The dense recorder allocates nothing per sample for the variables of a population, also for a subset of the neurons and for the variables of a struct field (`:synvars`; about 270 bytes per sample before). Variables that are not stored as `Float32` columns (e.g. `:tabs`) still allocate at every sample. Records unchanged; `AdditiveNorm` and `AggregateScaling` reuse their buffers. Results unchanged.
 - **`synaptic_turnover!`** (`RandomTurnover`, `ActivityDependentTurnover`) no longer builds a set of candidate targets per presynaptic neuron, nor the whole sparse matrix again: the memory of an event is proportional to the neurons and to the synapses that move. Same draws, same synapses, tested against the direct implementation (`test/syn/turnover_reference.jl`).
 
-### Fixed
+### Fixed: `@update` (changes results)
+
+- **`@update c x += 5` set `x` to 5.** `+=`, `-=`, `*=`, `/=` and `^=` were read as `=` by `@update` and `@update!`, without a message. They now combine the present value with the right-hand side, also in blocks, where a line sees the values of the lines before it.
+  Any other form (`÷=`, `.=`, `b[1] = v`, `a => v`) is an `ArgumentError` when the macro is expanded. *Who is affected*: every configuration written with these operators had the bare right-hand side as value.
+- **`@update` left the computed fields at their old values.** `@update cfg rec.g0 = 5` or a new `τr`, `τd` of a `Receptor` changed the field shown but not `gsyn`, `α` and `1/τ`, which the model uses: parameter scans over these fields had no effect. The same for `syn` of a `MultiReceptorSynapse` (receptor groups), `ds` of the dendritic parameters (`type`, `geometry`) and `rate` of the turnover rules (`τ`). Computed fields are now computed again; a value given explicitly (e.g. `gsyn = 3`) is kept, except that a new `g0` always sets `gsyn` (see `rebuild_parameter`).
+- **`@update` of a `Float64` parameter object returned a `Float32` one**; it keeps the precision now, and so does `make_heterogeneous`, which always gave `Vector{Float32}`.
+
+### Fixed: runs, threads and delays (changes results)
+
+- **Runs at the same time in several tasks changed each other's `neurons_per_thread`.** The keyword of `sim!` and `train!` was written into a setting of the session: with threading and more than one run, spikes of a step could be delivered in part or twice, and the setting could stay on after the runs
+  (1 to 3 of 400 runs with other spikes when all used the same value). Each run now has its own settings, read at its start, which other runs, `set_neurons_per_thread!` outside the run and `set_optimal_neurons_per_thread!` do not change. *Unchanged*: single runs, bit for bit.
+  - `set_neurons_per_thread!` called by the `perturbation!` function of a run holds until the end of that run.
+  - The flush-to-zero mode (`flush_subnormals`) had the same problem: the end of one run switched it off for the others, or left it on in the threads of the session. It is now on only while a step computes; `perturbation!` runs in the mode of the caller.
+- **Multi-receptor `SpikingSynapse` with several delays: spikes in flight after a change of `neurons_per_thread`** that kept the number of chunks (e.g. 512 to 640 with 1024 targets) stayed in the queue of their old chunk, and two threads could add to one target. In a test with 300 000 synapses 65 % of the steps differed from the serial run; they are now equal, bit for bit. *Unchanged*: runs with one setting from start to end.
+- **A connection whose presynaptic population is not simulated repeated the last spikes of that population at every step**, e.g. after `remove_element` of the population. `sim!` and `train!` now throw an `ArgumentError` that names the connection: add the population or remove the connection. This holds for rate connections too, whose source had a constant rate.
+- **A component given twice to a run** (`sim!([E, E])`, `sim!(E; model)` with `E` in the model) was simulated twice per step. It is an `ArgumentError`, as is one object under two names in `compose`.
+
+### Fixed: connectivity, weights and turnover (changes results)
+
+- **`compute_connections` gave fewer connections than asked** (changes results). With `type = :gaussian` the mean probability is `ϵ p`, but probabilities above 1 at the centre of a narrow profile were
+  cut in the draw and lost. The cut is now compensated: the top of the profile is flat at probability 1 and the profile is wider, so that the mean is `ϵ p`; a warning gives the fraction of pairs with probability 1.
+  - *Who is affected*: calls with `ϵ p` above about `π σx σy / (Lx Ly)`. In a box of 0.936 x 0.464 mm: 0.10 obtained 0.095 and 0.395 obtained 0.19 at σ = 0.1 mm; 0.395 obtained 0.36 and 0.79 obtained 0.52 at σ = 0.2 mm; 0.79
+    obtained 0.75 at σ = 0.4 mm.
+  - *All `:gaussian` calls*: the probabilities were 1 % too low, (199/200)^2, because the two edges of the periodic box, which are the same place, were both counted in the mean of the profile.
+  - *How to recognise it*: `maximum(P) > 1` in the returned `P`. `P` now holds the probabilities used for the draw, also for `:critical_distance` (it was 0).
+  - An `ArgumentError` is thrown if `ϵ p` cannot be reached: above 1, or above the fraction of the box where the profile is not 0 (0.18 at σ = 0.05 mm and 0.61 at σ = 0.1 mm in the box above).
+  - `:critical_distance`: a short-range or long-range probability above 1 is an `ArgumentError` that gives the largest possible `p` (the excess was lost). For `dc` above half of the shorter side of the box, the area of the short range is that of the disc
+    on the periodic box (it was `π dc²`, larger than the real one).
+  - An unknown `spatial.type` is an `ArgumentError` (it returned `nothing`). `grid_size` can be given in `Float64`.
+- **`:LogNormal` weights with a negative `μ`** (changes results). `μ` is the mean of the logarithm, so a negative one means a median below 1. It was read as a sign: the weights were negative with the median `exp(|μ|)`. They are now positive with the median `exp(μ)`. For negative
+  weights use the new keyword `sign = -1` of the connectivity, valid for every distribution. The other distributions keep the sign of `μ`.
+- **`ActivityDependentTurnover` moved too many synapses** (changes results). All synapses at or below the `fraction`-quantile of the co-activity moved, with all their ties: 75 % instead of 10 % with half of the neurons silent, 100 % without activity.
+  Exactly `round(fraction * n)` of the `n` synapses are now selected, those with the lowest co-activity, ties at random. The count without ties can differ by one from before.
+- **Turnover created autapses** (changes results) in recurrent `SpikingSynapse`s, which are built without them. If a presynaptic neuron has fewer free targets than selected synapses, those with the lowest co-activity move (it was the first ones in storage order).
+- **Turnover ignored the weight bounds of the long-term rule** (changes results for synapses with `Wmin`, `Wmax`). The new weights are drawn between the bounds.
+- **Order of the connections** (changes results): `compose` puts the rules that act on whole synapses (`SynapseNormalization`, `AggregateScaling`, `Turnover`) after all synapses. They were sorted by name with them, so that a rule whose name comes before that of
+  its synapse ran before the plasticity of the step.
+
+### Fixed: stimuli and random numbers (changes results)
+
+- **A current into an `Identity` population was lost** if a spike list or Poisson stimulus was connected to the same population (changes results).
+- **Order of the stimuli** (changes results for models with several stimuli of the same name, e.g. the default `"Poisson"`): `compose` sorts them by name and key. Stimuli of the same name came in an order that changed when an unrelated component was added, and with it the
+  random numbers of each stimulus at a fixed seed.
+- **`compose` without `name` drew the name from the random stream of the simulation** (changes results of models composed without a name after `Random.seed!`), as `save_config` and `data2model` did. Names have their own source of randomness.
+- **`sample_spikes` with bins that are not a whole number of `dt`** (changes results): the last fraction of every bin was dropped and the time axis shrank (bins of 1 ms with `dt = 0.3`: 10 % shorter, 10 % fewer spikes). A sub-step that overlaps several bins now has their mean rate. Results for whole ratios are
+  unchanged.
+- **`infer_spikes` never used the last sub-step of a bin** when the rounding of `dt` was unfavourable (10 ms bins with `dt = 0.1f0`: 99 of 100 sub-steps) (changes results in these cases). For other ratios the sub-steps are counted from the start of the interval.
+
+### Fixed: analysis (changes results)
+
+- **`compute_cross_correlogram`, `compute_covariance_density`: the lag had the opposite sign** of the documented one. It is `t2 - t1`: a second train that fires 10 ms after the first has its peak at +10 ms. *Changes results*: mirror old lags (`lags -> -lags`); autocorrelograms are unchanged.
+- **`compute_covariance_density`: wrong chance level.** The expected number of pairs of two independent trains in a lag bin of width `Δ` is `λx λy Δ (T - |lag|)`. The function subtracted `λx λy n_bins Δ`, without the second factor `Δ` of the two counts
+  (`λ Δ` each), and did not take into account that fewer bins overlap at long lags. *Changes results*: at `bin_width = 1ms` by the fraction `|lag| / T` of the chance level; at another `bin_width` the subtracted value was wrong by the factor `1 / bin_width` (in ms).
+- **`FanoFactor`, `asynchronous_state`: one bin after the data was counted.** The elements of `interval` are now the bin edges, and only complete bins count: `0:100ms:1s` gives 10 bins (it gave 11, the last one empty if the data end at 1 s). *Changes results*: a regular train had the Fano factor 1 with 10 bins,
+  it is now 0; for `n` bins the excess was about (mean count) / n. The synchrony index changes in the same way. `bin_spiketimes` still has one bin per element. An interval without a complete bin is an `ArgumentError`.
+- **`average_firing_rate(spiketimes)` returned the matrix of the rates** (neurons x time); it returns one mean per neuron, over the bins between the edges, as documented. `is_attractor_state` uses the same mean: the last sample of the interval does not count any more (*changes results* slightly).
+- **`firing_rate` was `NaN` for bins longer than 10 `τ`** of the kernel: it is the mean rate in each bin (`alpha_kernel`).
+- **`firing_rate(populations)` without `interval`** made one time grid per population and returned the last one. All populations are on one grid, up to the last spike of all. *Changes results* for populations that stopped firing earlier (longer rates).
+- **`subpopulations`: stimuli with the same name** (the default name of all Poisson stimuli) overwrote each other; the entry of a name now has the neurons of all of them.
+- **`spatial_activity`**: `N = n` gave `n + 1` cells for some `n` (49, 98, ...), and neurons on the upper edge of the grid were in no cell; they belong to the last one. *Changes results* for neurons exactly on that edge.
+- **`perturbation_record(obj, :fire, ...)`**: the spikes of the first and of the last perturbed step were taken from the run without perturbation. They come from the perturbed run, and spikes outside the requested `interval` are not returned any more. *Changes results* in these steps.
+
+### Fixed: records (changes results)
+
+- **Wrong time axis after `clear_records!(obj, sym)`** and **after a run with another `dt`**: the new samples kept the start time of the deleted ones. *Changes results*: the time axis (`record`, `interpolated_record`). The warning on a new `dt` says which samples are deleted; records stored as snapshots
+  (`Float64` or integer variables) also start again, their samples were not evenly spaced.
+- **Spikes of the last step before `reset_time!(model)` were recorded again** at time 0 when the records had been cleared. *Changes results*: the recorded spikes at time 0. The spikes are still delivered. For the same reason, flags `fire` set by hand before the first step are not recorded.
+
+### Fixed: saved models
+
+- **Models of different parameters shared a folder.** The name came from DrWatson's `savename`, which keeps 3 significant digits of a number and leaves out vectors, tuples, dictionaries, ...: `I = 100.01` and `I = 100.04` overwrote each other, and `load_model` and `load_or_run` returned the model of the other parameters.
+  `SNNfolder` now gives a different folder to every `info`: the readable name as before if it holds all the values exactly, else with a hash of the values appended (`net-I=100.0-seed=3-1f0c...`). `save_config` and `write_config(...; name)` use the same names.
+  - *Who is affected*: every project that saves models with parameters of more than 3 significant digits, or with parameters that are not numbers or strings. Compare `config.jl` in the folder with the parameters you expect.
+  - *Existing folders* are found under their old name. Their parameters (in `config.jl`) are compared with the requested ones: a model of other parameters is not returned (warning), and not overwritten: the new one goes to the folder with the hash.
+  - Files hold a fingerprint of `info` and `config`. Saving again for the same `info` with another `config` gives a warning.
+- **`load_or_run` returned the model the first time and `(model = ..., config = ...)` later.** It always returns the stored entries. *Changes the first call*: use `.model`. It accepts `count` and `suffix`, and throws an `ArgumentError` if the stored model has another `config` than the one given.
+- `config.jl` (`write_config`) is valid Julia for nested dictionaries, strings with quotes or `$`, matrices, empty containers and `Float32` numbers (`0.1f0`).
+- `data2model` writes the format entry into the file.
+
+### Fixed: models and weights
+
+- `compose` with an argument that is not a component (`compose(; E, dt = 1)`) never returned; it is an `ArgumentError`.
+- `connect!` with weight 0 creates the synapse.
+- `matrix` works for the connections without row pointers (`RateSynapse`, `SpikeRateSynapse`, `RateSpikeSynapse`, FORCE-type); `connect!` and `update_sparse_matrix!` on them say that their synapses are fixed.
+- `print_model` with names in Greek or other non-ASCII letters.
+- `BallAndStick` accepts synapse models with different receptors on soma and dendrite, as `Tripod`. A connection onto a dendrite uses the receptor names of the dendrite: `(:glu, :d1)` was refused when the soma had an alpha synapse. Files with a `BallAndStick` of earlier versions load.
+- `@update` works for `DoubleAlphaCurrentSynapse`, through the keywords of its constructor, and for heterogeneous parameters.
+- `norm_synapse` lost its digits for almost equal time constants (error 1e-7/δ for a relative difference δ in `Float32`); it is accurate below δ = 1 %, and unchanged above.
+- `rule = :PowerLaw` with a small `γ` threw an `InexactError`: the degree is limited before it is rounded.
+- `Population(::HetRecParameter; ...)` ignored every keyword but `N`, e.g. `name`; it passes them to `HetRec`, and an unknown one is an error.
+
+### Fixed: records and progress bar
+
+- **A record of `:W` (or another per-synapse variable) when the number of synapses changed**: `DimensionMismatch` in the middle of the run, or, with one synapse left, its value copied to all the rows. A record with samples of another size is now an `ArgumentError` at the start of the run that names the variable and
+  `clear_records!`; without samples the record takes the new size. Recorded synapse indices that do not exist any more are an `ArgumentError` too.
+- `record` of a variable with a single sample gives a message that says how to read it.
+- The progress bar (`pbar = true`) shows the firing rates in Hz, averaged over the last 100 steps (over all steps at the start of a run). The number was wrong by a factor that depended on `dt` and on the number of neurons (7.8 Hz for 1000 neurons that fire at 50 Hz, `dt = 0.125` ms), and populations with the same name shared one value.
+
+### Changed: wrong input is an error
+
+- **Errors at construction instead of `NaN` or silently wrong results**: a `Receptor` with `τr = 0`, `τd <= 0`, `τr = τd` or a negative `g0`; receptor index lists with an index outside `syn` or a receptor driven twice; capacitances, conductances and time constants that are not positive and negative refractory periods, in all neuron and synapse parameters
+  (`τw = 0` of `IFParameter` and `τabs = 0` keep their meaning: no adaptation, no refractory period); an unknown field name in `make_heterogeneous` (it was ignored); `BallAndStick` with two dendrite lengths (the second was ignored) and `Tripod` with one; a receptor name the target does not have (`IF`, `AdEx`, `GLIF`).
+- `NaN` weights are an `ArgumentError` in the constructors, `update_sparse_matrix!`, `connect!` and `update_weights!` (a random draw of `NaN` weights gave an empty connection).
+- `neurons` of `PoissonStimulus` and `CurrentStimulus` can be a Boolean mask with one entry per neuron. A mask was read as the indices 0 and 1, and an index outside the population was accepted: the stimulus wrote outside the vectors of the population
+  (wrong results or a crash). Both, and a mask of another length, are an `ArgumentError`. A neuron given twice receives two independent trains from `PoissonStimulus`, and is an error for `CurrentStimulus`.
+- `indices`, `update_weights!`, `presynaptic` and `postsynaptic` accept masks and check the indices in the same way.
+- `CurrentStimulus`: `I_base` and `α` of a `CurrentNoise` must have one entry per neuron. Shorter vectors, such as the empty default of `α`, were read beyond their end.
+- `SpikeTimeStimulus` and `update_spikes!`: input neurons outside `1:N`, or lists of different lengths.
+- Rates that are negative, infinite or `NaN`, at construction, in `set_variable!` or at the start of a run; a vector of rates longer than the population. A `PoissonVariable` whose function returns `NaN` or `Inf` stops the run (a negative value means no input).
+- `RandomTurnover` and `ActivityDependentTurnover` without `rate` or `τ` (they rewired at every step), or with values that are not positive. A turnover rule on a multi-receptor synapse is refused when it is built; it threw after overwriting the synapse. On an empty synapse a rule does nothing
+  (`ActivityDependentTurnover` threw).
+- `set_optimal_neurons_per_thread!` with a model without populations, and `record` of a population without neurons or of a connection without synapses, say so.
+
+### Fixed: plasticity
 
 - **`vSTDPParameter`: memory error after a rewiring, also without delays.** After `update_sparse_matrix!` with more synapses, reading the weights (`plasticity_value(syn, :W)`, a monitor, `sync_traces!`) or rewiring again before the next step read and wrote past the end of the snapshot vector: a `BoundsError` with bounds checks, no message without them. The vectors now follow the rewiring. Test: `test/arrival/vstdp.jl`.
 - **Rewiring a synapse with delays lost or misplaced spikes in flight**: with one delay per pair when the longest delay changed or all remaining delays were equal, and with a common delay when all synapses were removed; a synapse added to a common delay could get a rounded one. The delays now stay one common value or one per pair, whatever the rewiring. A synapse created with one delay per pair gets the mean delay, 0 if none is left.
@@ -54,7 +185,7 @@
   (weights became `NaN`), a number of target rates other than the number of neurons in `AggregateScaling`, vectors of the wrong length in `MarkramSTPParameterHet`, and negative delays. At the first step: `dt > τ` in the rules with
   Euler-integrated traces.
 
-### Added
+### Added: plasticity
 
 - **Partitioned simulation** (`partition`, `run_partitioned!`, `merge_records!`, `merged_weights`, `gather!`, `min_delay_steps`; `src/partition/`): a network is split into partitions that own a slice of every population and the synapses that end on it, and run on one thread each. `sim!(pm, duration)` and `train!(pm, duration)` run them. With the default exchange inside every step (`:in_step`) the results equal the serial run bit for bit if every slice starts on a multiple of 16 neurons (the default `align = 16`) and has at least 32 neurons; `:block` exchanges the spikes once per smallest delay. Random input (`PoissonStimulus`, `PoissonStimulusLayer`, `CurrentNoise`) and `RandomTurnover` make the draws of the serial run, so the results do not depend on the number of partitions. `gather!` writes the state back, and the model can be continued serially. The delays are rounded to steps with the step in the precision of each synapse, as the serial loop does, also in a model with a population of another precision (`Float64` clock): the delays of the partitions, those of a rewired synapse and the period of `:block` agree with the serial run. Unsupported components raise an `ArgumentError` that names them. `neurons_per_thread` is unchanged. Records are written by the partitions into the buffers of the original populations and the spikes are merged once per run, at a cost that does not depend on the samples of earlier runs. `partition(model, 1; dt)` runs the serial loop on the original model.
 - **Random streams of a partitioned run**: `partition(...; streams = :replay)` (default) makes the draws of the serial run in every partition, for exact comparison with it. `streams = :independent` draws the noise that is private to a neuron (`PoissonStimulus`, `CurrentNoise`) in its partition only, from one stream per partition and stimulus derived from the stream of the model: the cost of the noise is divided among the partitions. Draws common to the neurons (`PoissonLayer`, `RandomTurnover`, a random rate of `PoissonVariable`) stay the same in all partitions. The results are then reproducible for a seed and a number of partitions, and have the statistics of the serial run but not its spikes. Test: `test/partition/independent_streams.jl`.
@@ -82,6 +213,23 @@
   `shuffle!(c.I)` left `rowptr` and `index` with the old targets, so that a plasticity rule changed the weights of other synapses. Works with every delay, plasticity rule and multi-receptor synapse, also with spikes in flight, of which none is lost. A connection too dense to be shuffled is an `ArgumentError` and stays as it was. Tests: `test/syn/shuffle_targets.jl`, `test/partition/shuffle_targets.jl`.
 - `partition` refuses a `BalancedStimulus` whose `N` is smaller than its population (an `ArgumentError` that names it): the serial run drives only the first `N` neurons, which the partitions did not reproduce (`BoundsError` with `streams = :replay`, all neurons driven with `streams = :independent`). Not changed: `SynapseNormalization`, `AggregateScaling` and `MetaPlasticity` (turnover) cannot be built on a `RateSynapse` even in a serial model (`AssertionError` / `FieldError` in their constructors).
 - `set_delays!(syn, delays)` sets the transmission delays of a synapse, one for all or one per synapse, also between runs (the spikes in flight are dropped). A write to `syn.param.delaytime` after the first step has no effect; this is now said in the docstring.
+
+### New warnings
+
+- **Warning at the start of a run when `dt` is too large.** Short dendrites make the explicit scheme of `Tripod`, `BallAndStick` and `Multipod` unstable (human dendrite of 80 um or less at the default 0.125 ms): silent neurons fired, or became `NaN`. `sim!` and `train!` name the population, the dendrite, and the largest stable `dt` (function `largest_time_step`). They also warn when `dt` exceeds a time constant of a synapse model with forward Euler kinetics (`DoubleExpSynapse`, `DoubleExpCurrentSynapse`, `Confavreux2025Synapse`).
+- A connection or stimulus whose population is not in the model gives a warning, also with `silent = true`.
+- `monitor!` of a variable that is already recorded for other indices gives a warning (the new indices were ignored silently).
+- Sources that fire at most once per step (`PoissonPopulation`, `VariablePoisson`, `HetRec`, Poisson layers, `sample_spikes`) warn once if `rate * dt > 1`.
+- Negative delays drawn from `delay_dist` are set to 0, as before in the transmission; a warning gives their fraction.
+
+### Documentation
+
+- `Tripod`: with synaptic input the scheme is of first order (it was described as second order), with the size of the error; the exponential of the soma is `(1 + x/256)^256`, with the size of its effect; the largest time step.
+- `BalancedParameter`: the standard deviation of the rate noise as a function of `dt`, and the initial transient (18 % more excitatory spikes in the first second).
+- Turnover: the mean of the new weights is larger than `μ` because of the truncation (3.16 for `μ = 3`, 0.29 for `μ = 0.1`).
+- `InhomogeneousPoisson` and `VariablePoisson`: the same two remarks (noise and `dt`, initial transient) as for `BalancedParameter`.
+- `README.md`: the interface of `sim!`, `train!` and of new populations, connections and stimuli is the present one, with examples that the tests run.
+- Docstrings of `AbstractAlphaSynapse`, `invalidate_chunk_ptr!` and `set_neurons_per_thread!`.
 
 ## 2.6.4 - 2026-12-23
 

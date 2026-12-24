@@ -3,8 +3,11 @@ import DrWatson: save, load
 """
     SNNfolder(path, name, info)
 
-Folder in which `SNNsave` stores a model: `joinpath(path, savename(name, info, connector = "-"))`
-(DrWatson `savename`, so the folder name encodes the `info` parameters).
+Folder in which `SNNsave` stores a model. Its name identifies the parameters `info`: two different `info` never have the same folder.
+
+The name is `savename(name, info, connector = "-")` (DrWatson), e.g. `net-p=0.2-seed=3`, if it holds every value exactly. A 12-digit hash of
+all the values is appended (`net-I=100.0-seed=3-1f0c...`) if a value is not a number, `Bool` or string, has more than 3 significant digits,
+could be read as another value (`"1"`, `0.1f0`), or if the name is longer than 200 bytes. The order of the entries does not matter.
 
 # Arguments
 - `path`: Base directory path
@@ -15,7 +18,7 @@ Folder in which `SNNsave` stores a model: `joinpath(path, savename(name, info, c
 - String path to the model folder
 """
 function SNNfolder(path, name, info)
-    return joinpath(path, savename(name, info, connector = "-"))
+    return joinpath(path, _folder_name(name, info))
 end
 
 """
@@ -205,8 +208,9 @@ end
 
 Load a file written by `SNNsave`.
 
-If `path` is a file, it is loaded directly. Otherwise the file
-`joinpath(SNNfolder(path, name, info), SNNfile(type, count, suffix))` is loaded.
+If `path` is a file, it is loaded directly. Otherwise the file `SNNfile(type, count, suffix)` saved for `name` and `info` is loaded, from
+`SNNfolder(path, name, info)` or from the folder that an earlier version gave to these parameters. The parameters stored with the
+model are compared with `info`: a file saved for other parameters is not loaded and gives a warning.
 
 # Arguments
 - `path::String`: file, or base directory used in `SNNsave`.
@@ -217,7 +221,7 @@ If `path` is a file, it is loaded directly. Otherwise the file
 
 # Returns
 - The stored dictionary as a `NamedTuple` (`(model = ..., config = ..., extra keys...)`), or
-  `nothing` (with an `@error` message) if the file does not exist.
+  `nothing` (with an `@error` message) if there is no file for these parameters.
 
 `Multipod` populations with more than 8 dendrites: their types (`Multipod12`, ...) are defined at run time. Before reading, the
 type names stored in the file are listed and the Multipod types found are declared (`declare_multipod`); with a JLD2 version
@@ -262,13 +266,11 @@ function SNNload(;
         root = path
     end
 
-    root = SNNfolder(path, name, info)
-    file = joinpath(root, SNNfile(type, count, suffix))
-    if !isfile(file)
-        @error "File not found: $file"
+    file = _find_saved(path, name, info, SNNfile(type, count, suffix))
+    if isnothing(file)
+        @error "File not found: $(joinpath(SNNfolder(path, name, info), SNNfile(type, count, suffix)))"
         return nothing
     end
-
 
     tic = time()
     DATA = _load_jld2(JLD2.load, file)
@@ -283,8 +285,8 @@ SNNload(path::String, name::String = "", info = nothing; kwargs...) =
 """
     load_model(path, name, info; kwargs...)
 
-Load the `:model` file (records cleared) stored by `SNNsave`; same as
-`SNNload(; path, name, info, kwargs..., type = :model)`. Returns `nothing` if the file is missing.
+Load the `:model` file (records cleared) stored by `SNNsave` for the parameters `info`; same as
+`SNNload(; path, name, info, kwargs..., type = :model)`. Returns `nothing` if there is none.
 
 # Arguments
 - `path::String`: Directory path
@@ -318,31 +320,39 @@ load_data(path::String, name::String, info::NamedTuple; kwargs...) =
 load_data(path, name, info; kwargs...) = SNNload(; path, name, info, kwargs..., type = :data)
 
 """
-    load_or_run(f; path, name, info, exp_config...)
+    load_or_run(f; path, name, info, config = nothing, count = 0, suffix = "", exp_config...)
 
-Return `load_model(path, name, info)` if that file exists; otherwise call `f(info)`, save the
-result with `save_model` and return it.
+Return `load_model(path, name, info; count, suffix)` if a model was saved for these parameters; otherwise call `f(info)`, save the
+result with `save_model` and load it.
 
-The model is saved in the folder that `load_model(path, name, info)` reads, so a second call
-loads it.
+The first and the later calls return the same: a `NamedTuple` with the `model` (records cleared; `load_data` reads them), its `config` and the
+entries of `exp_config`. The stored parameters are compared with `info` (see `SNNload`). If `config` is given and the stored model has
+another one, an `ArgumentError` is thrown.
 
 # Arguments
 - `f::Function`: Function to run if model doesn't exist (receives `info` as argument)
 - `path`: Directory path
 - `name`: Model name  
 - `info`: Model metadata
-- `exp_config...`: Configuration passed to save_model if running
+- `config`, `count`, `suffix`, `exp_config...`: passed to `save_model` if running
 
 # Returns
-- Loaded or newly generated model
+- The stored entries as a `NamedTuple`, `(model = ..., config = ..., extra keys...)`
 """
-function load_or_run(f::Function; path, name, info, exp_config...)
-    loaded = load_model(path, name, info)
-    if isnothing(loaded)
-        @info "Running simulation for: $(savename(name, info, connector = "-"))"
+function load_or_run(f::Function; path, name, info, config = nothing, count::Int = 0, suffix = "", exp_config...)
+    file = _find_saved(path, name, info, SNNfile(:model, count, suffix))
+    if isnothing(file)
+        @info "Running simulation for: $(_folder_name(name, info))"
         produced = f(info)
-        save_model(model = produced, path = path, name = name, info = info, exp_config...)
-        return produced
+        file = save_model(; model = produced, path, name, info, config, count, suffix, exp_config...)
+        return SNNload(; path = file)
+    end
+    loaded = SNNload(; path = file)
+    if !isnothing(config)
+        stored = something(_stored_entry(file, CONFIG_KEY), _config_fingerprint(get(loaded, :config, nothing)))
+        stored == _config_fingerprint(config) || throw(ArgumentError(
+            "$file was saved with another `config` than the requested one (see `config.jl` in its folder). Add what distinguishes the two to `info`, " *
+            "choose another `name`, or delete the file to run again."))
     end
     return loaded
 end
@@ -389,10 +399,13 @@ end
 
 Save a model to `SNNfolder(path, name, info)` with JLD2 (through `DrWatson.save`).
 
+If that folder already holds a model of other parameters (written by an earlier version, whose names were not unique), it is left as
+it is and the model is saved in the folder whose name ends with the hash of the parameters, with a warning; `load_model` finds it. Saving again for the same `info` replaces the
+file, with a warning if the `config` differs.
+
 # Arguments
 - `model`: the model to save.
-- `path`, `name`, `info`: base directory, model name and metadata `NamedTuple`; the folder name is
-  `savename(name, info, connector = "-")`.
+- `path`, `name`, `info`: base directory, model name and metadata `NamedTuple`, which give the folder (see `SNNfolder`).
 - `suffix = ""`, `count = 0`: file suffix and counter, see `SNNfile`.
 - `config = nothing`: configuration stored with the model and written in `config.jl`.
 - `type = :all`: `:all` writes the `:data` file (model with records) and the `:model` file
@@ -429,16 +442,20 @@ function SNNsave(
 
     _check_gathered(model)
 
-    @info "Storing $(type)-$count of `$(savename(name, info, connector="-"))`
+    @info "Storing $(type)-$count of `$(_folder_name(name, info))`
     at $(path) \n"
 
     # saved weights are the current ones: materialise the deferred weight updates (vSTDPParameter; changes the later
     # trajectory at rounding level)
     _sync_model_weights!(model)
 
-    ## Create directory if it does not exist
-    root = SNNfolder(path, name, info)
+    ## Create directory if it does not exist; a model of other parameters is not overwritten
+    model_file = SNNfile(:model, count, suffix)
+    root = _folder_to_write(path, name, info, model_file)
     isdir(root) || mkpath(root)
+    _warn_other_config(joinpath(root, model_file), config)
+    # what the file is recognised by, next to the version of its format
+    signature = Dict(FORMAT_KEY => FORMAT_VERSION, INFO_KEY => _fingerprint(info), CONFIG_KEY => _config_fingerprint(config))
 
     ## Write config file
     if count < 2
@@ -448,21 +465,21 @@ function SNNsave(
     if type == :all
         type = :data
         filename = joinpath(root, SNNfile(type, count, suffix))
-        data = merge((@strdict model = model config = config), kwargs, Dict(FORMAT_KEY => FORMAT_VERSION))
+        data = merge((@strdict model = model config = config), kwargs, signature)
         store_data(filename, data)
 
         type = :model
         _model = deepcopy(model)
         clear_records!(_model)
         filename = joinpath(root, SNNfile(type, count, suffix))
-        data = merge((@strdict model = _model config = config), kwargs, Dict(FORMAT_KEY => FORMAT_VERSION))
+        data = merge((@strdict model = _model config = config), kwargs, signature)
         store_data(filename, data)
         return filename
     elseif type == :model
         _model = deepcopy(model)
         clear_records!(_model)
         filename = joinpath(root, SNNfile(type, count, suffix))
-        data = merge((@strdict model = _model config = config), kwargs, Dict(FORMAT_KEY => FORMAT_VERSION))
+        data = merge((@strdict model = _model config = config), kwargs, signature)
         store_data(filename, data)
         return filename
     else
@@ -470,13 +487,25 @@ function SNNsave(
     end
 end
 
-# placeholders and format check of a loaded file; the format entry is not part of the returned data
+# placeholders and format check of a loaded file; the entries on the format and the fingerprints are not part of the returned data
 function _checked(data, what)
     check_format_version(data; what)
     check_loaded_model(data; what)
     haskey(data, "model") && _adopt_clock!(data["model"])
     haskey(data, "model") && _warn_unseen_spikes(data["model"], what)
-    return delete!(data, FORMAT_KEY)
+    foreach(key -> delete!(data, key), (FORMAT_KEY, INFO_KEY, CONFIG_KEY))
+    return data
+end
+
+_config_fingerprint(config) = _stable_hash(_describe(config))
+
+# say that a file about to be replaced holds a model with another configuration
+function _warn_other_config(file, config)
+    isfile(file) || return nothing
+    stored = _stored_entry(file, CONFIG_KEY)
+    (isnothing(stored) || stored == _config_fingerprint(config)) && return nothing
+    @warn "$file, saved for the same `info` with another `config`, is overwritten."
+    return nothing
 end
 
 # Files of 2.6.2 and earlier do not hold the time of the last step of the components (`last_call`): it is the time of the clock in the file.
@@ -537,7 +566,7 @@ save_model(; model, path, name, info, config = nothing, kwargs...) = SNNsave(
 save_model
 
 """
-    data2model(; path, name=randstring(10), info=nothing, count = 0, suffix = "", kwargs...)
+    data2model(; path, name=_random_name(), info=nothing, count = 0, suffix = "", kwargs...)
 
 Create the `:model` file (records cleared) from an existing `:data` file, using the layout of
 `SNNsave`: `SNNfolder(path, name, info)/SNNfile(:data, count, suffix)` and
@@ -551,34 +580,34 @@ Create the `:model` file (records cleared) from an existing `:data` file, using 
 # Returns
 - `true` if model file exists or was created, `false` if data file doesn't exist
 """
-function data2model(; path, name = randstring(10), info = nothing, count = 0, suffix = "", kwargs...)
-    root = SNNfolder(path, name, info)
+function data2model(; path, name = _random_name(), info = nothing, count = 0, suffix = "", kwargs...)
     # Does data file exist? If no return false
-    data_path = joinpath(root, SNNfile(:data, count, suffix))
-    !isfile(data_path) && return false
+    data_path = _find_saved(path, name, info, SNNfile(:data, count, suffix))
+    isnothing(data_path) && return false
     # Does model file exist? If yes return true
-    model_path = joinpath(root, SNNfile(:model, count, suffix))
+    model_path = joinpath(dirname(data_path), SNNfile(:model, count, suffix))
     isfile(model_path) && return true
-    data = load_data(path, name, info; count, suffix)
-    clear_records!(data.model)
+    data = _checked(_load_jld2(JLD2.load, data_path), "data file $(data_path)")
+    clear_records!(data["model"])
+    merge!(data, Dict(FORMAT_KEY => FORMAT_VERSION, INFO_KEY => _fingerprint(info), CONFIG_KEY => _config_fingerprint(get(data, "config", nothing))))
     # If model file does not exist, save model file
     # Logging.LogLevel(0) == Logging.Error
-    @time DrWatson.save(model_path, ntuple2dict(data))
+    @time DrWatson.save(model_path, data)
 
     isfile(model_path) && return true
     @error "Model file not saved"
 end
 
-function model_path_name(; path, name = randstring(10), info = nothing, kwargs...)
+function model_path_name(; path, name = _random_name(), info = nothing, kwargs...)
     @warn " `model_path_name` is deprecated, use `SNNpath` instead"
     return SNNpath(path, name, info, :model, 0)
 end
 
 """
-    save_config(; path, name=randstring(10), config, info=nothing)
+    save_config(; path, name=_random_name(), config, info=nothing)
 
-Save `config` as `joinpath(path, savename(name, info, "config.jld2", connector = "-"))`
-(JLD2, key `"config"`), creating `path` if needed.
+Save `config` in the directory `path` (created if needed) as a JLD2 file with the key `"config"`. The file has the name of the
+folder that `SNNfolder` gives to `name` and `info`, with the extension `.config.jld2`.
 
 # Arguments
 - `path`: Directory path
@@ -589,12 +618,12 @@ Save `config` as `joinpath(path, savename(name, info, "config.jld2", connector =
 # Returns
 - Nothing
 """
-function save_config(; path, name = randstring(10), config, info = nothing)
-    @info "Parameters: `$(savename(name, info, connector="-"))` \nsaved at $(path)"
+function save_config(; path, name = _random_name(), config, info = nothing)
+    @info "Parameters: `$(_folder_name(name, info))` \nsaved at $(path)"
 
     isdir(path) || mkpath(path)
 
-    params_path = joinpath(path, savename(name, info, "config.jld2", connector = "-"))
+    params_path = joinpath(path, _folder_name(name, info) * ".config.jld2")
     DrWatson.save(params_path, @strdict config)  # Here you are saving a Julia object to a file
 
     return
@@ -665,73 +694,72 @@ Write `key = value,` to `file` as Julia source (helper of `write_config`).
 - `equal_sign`: Assignment operator (default: "=")
 
 # Details
-- Recursively handles nested structures; other structs are written as `TypeName(field = ..., ...)`.
-- Formats different types appropriately (quoted strings, symbols with :, ranges as `a:s:b`).
-- In a `Dict`, non-numeric values are written as quoted strings.
+- The text is valid Julia: reading it gives back numbers (with their precision), strings, symbols, ranges, arrays, tuples and dictionaries, nested
+  in any way.
+- Other structures are written as `TypeName(field = ..., ...)`, functions and types by their name.
 """
 function write_value(file, key, value, indent = "", equal_sign = "=")
-    if isa(value, Number)
-        println(file, "$indent$key $(equal_sign) $value,")
-    elseif isa(value, String)
-        println(file, "$indent$key $(equal_sign) \"$value\",")
-    elseif isa(value, Symbol)
-        println(file, "$indent$key $(equal_sign) :$value,")
-    elseif isa(value, Tuple)
-        println(file, "$indent$key $(equal_sign) (")
-        for v in value
-            write_value(file, "", v, indent * "    ", "")
+    name = key isa Symbol ? sprint(Base.show_sym, key) : string(key)      # var"..." if the key is not an identifier
+    println(file, "$indent$name $equal_sign ", _julia_source(value, indent), ",")
+end
+
+# Julia source of `value`. Containers are written with one element per line, indented by `indent`.
+_julia_source(value, indent) = _is_leaf(value) ? repr(value) : _structure_source(value, indent)
+_julia_source(value::AbstractString, indent) = repr(String(value))
+_julia_source(value::Function, indent) = startswith(string(value), '#') ? repr(string(value)) : string(value)   # anonymous: its label
+_julia_source(value::Union{Type,Module}, indent) = string(value)
+_julia_source(value::Tuple, indent) = isempty(value) ? "()" : _lines_source("(", ")", value, indent)
+_julia_source(value::NamedTuple, indent) = isempty(value) ? "(;)" : _fields_source("(", value, indent)
+
+function _julia_source(value::AbstractRange, indent)
+    step(value) isa Union{Integer,AbstractFloat} || return _vector_source(value, indent)
+    return "$(repr(first(value))):$(repr(step(value))):$(repr(last(value)))"
+end
+
+_julia_source(value::AbstractVector, indent) = _vector_source(value, indent)
+_julia_source(value::AbstractArray, indent) = "reshape($(_vector_source(vec(value), indent)), $(size(value)))"
+
+# the element type is written if the elements do not tell it
+function _vector_source(value, indent)
+    isempty(value) && return "$(eltype(value) in (Any, Union{}) ? "" : eltype(value))[]"
+    return _lines_source("[", "]", value, indent)
+end
+
+function _julia_source(value::AbstractDict, indent)
+    isempty(value) && return "Dict()"
+    inner = indent * "    "
+    entries = ["$inner$(_julia_source(k, inner)) => $(_julia_source(v, inner)),\n" for (k, v) in value]
+    return "Dict(\n" * join(entries) * indent * ")"
+end
+
+# values whose printed form is their source
+_is_leaf(value) = value isa Union{Number,Symbol,Nothing,Missing}
+
+_lines_source(left, right, items, indent) =
+    left * "\n" * join("$indent    $(_julia_source(v, indent * "    ")),\n" for v in items) * indent * right
+
+_structure_source(value, indent) =
+    _fields_source("$(nameof(typeof(value)))(", (f => getfield(value, f) for f in fieldnames(typeof(value)) if isdefined(value, f)), indent)
+
+function _fields_source(left, fields, indent)
+    entries = sprint() do io
+        for (k, v) in (fields isa NamedTuple ? pairs(fields) : fields)
+            write_value(io, k, v, indent * "    ")
         end
-        println(file, "$indent),")
-    elseif typeof(value) <: AbstractRange || isa(value, StepRange{Int64,Int64})
-        _s = step(value)
-        _end = last(value)
-        _start = first(value)
-        println(file, "$indent$key $(equal_sign) $(_start):$(_s):$(_end),")
-    elseif isa(value, Bool)
-        println(file, "$indent$key $(equal_sign) $value,")
-    elseif isa(value, Array)
-        println(file, "$indent$key $(equal_sign) [")
-        for v in value
-            write_value(file, "", v, indent * "    ", "")
-        end
-        println(file, "$indent],")
-    elseif isa(value, Dict)
-        println(file, "$indent$key = Dict(")
-        for (k, v) in value
-            if isa(v, Number)
-                println(file, "$indent    :$k => $v")#$(write_value(file,"",v,"", ""))")
-            else
-                isa(v, String)
-                println(file, "$indent    :$k => \"$v\",")
-            end
-            # else
-            #     # println(file, "$indent    $k => $v,")
-            #     write_value(file, k, v, indent * "    ")
-            # end
-        end
-        println(file, "$indent),")
-    else
-        isa(value, NamedTuple)
-        name = isa(value, NamedTuple) ? "" : nameof(typeof(value))
-        println(file, "$indent$key $equal_sign $(name)(")
-        for field in fieldnames(typeof(value))
-            field_value = getfield(value, field)
-            write_value(file, field, field_value, indent * "    ")
-        end
-        println(file, "$indent),")
     end
+    return "$left\n$entries$indent)"
 end
 
 """
     write_config(path, info; config, name="", commit_dir=nothing, kwargs...)
 
-Write `info` (and `config` if not `nothing`) as Julia source to a text file, preceded by the
+Write `info` (and `config` if not `nothing`) as Julia source (see `write_value`) to a text file, preceded by the
 generation timestamp and the git commit hash (`get_git_commit_hash`, `"unknown"` outside a git
 repository).
 
 # Arguments
 - `path::String`: file path; if `name` is given, the file is
-  `joinpath(path, savename(name, info, "config", connector = "-"))` instead.
+  `SNNfolder(path, name, info)` with the extension `.config` instead.
 - `info`: `NamedTuple` written as `info = (...)`.
 - `config`: `NamedTuple` written as `config = (...)`, or `nothing`.
 - `commit_dir = nothing`: directory searched first for the git repository whose commit is recorded;
@@ -749,7 +777,7 @@ function write_config(path::String, info; config, name = "", commit_dir = nothin
     commit_hash = _provenance_commit_hash(commit_dir)
 
     if name !== ""
-        config_path = joinpath(path, savename(name, info, "config", connector = "-"))
+        config_path = SNNfolder(path, name, info) * ".config"
     else
         config_path = path
     end
@@ -759,17 +787,12 @@ function write_config(path::String, info; config, name = "", commit_dir = nothin
     println(file, "# Configuration file generated on: $timestamp")
     println(file, "# Corresponding Git commit hash: $commit_hash")
     println(file, "")
-    println(file, "info = (")
-    for (key, value) in pairs(info)
-        (String(key) == "study" || String(key) == "models") && continue
-        write_value(file, key, value, "    ")
-    end
-    println(file, ")")
-    if !isnothing(config)
-        println(file, "config = (")
-        for (key, value) in pairs(config)
-            (String(key) == "study" || String(key) == "models") && continue
-            write_value(file, key, value, "    ")
+    for (title, entries) in ("info" => info, "config" => config)
+        isnothing(entries) && continue
+        println(file, "$title = (;")
+        for (key, value) in _info_pairs(entries)
+            string(key) in ("study", "models") && continue
+            write_value(file, Symbol(key), value, "    ")
         end
         println(file, ")")
     end

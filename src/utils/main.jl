@@ -17,6 +17,9 @@ Simulate a network with plasticity for `duration` (ms) with time step `dt` (ms).
 The spike list of a population (`spike_index`) is built once per step and shared by its connections and recorder.
 A step that throws is a fatal error: discard the run.
 
+A component given twice (e.g. in `model` and as an extra argument) and a connection whose presynaptic population is not in the run are an
+`ArgumentError` before the first step.
+
 `sim!` runs the same sequence without `update_traces!` and `plasticity!`, so weights and STP
 variables only change under `train!` (long-term STDP/iSTDP/vSTDP rules, short-term
 plasticity, metaplasticity components).
@@ -39,10 +42,10 @@ plasticity, metaplasticity components).
   neuron by neuron, which a run with several partitions needs.
 - `pbar = false`: show a progress bar with the running firing rates of the populations that
   record `:fire`.
-- `neurons_per_thread = nothing`: chunk size of the threaded updates for this run (`nothing` keeps the current
-  setting; `0` or `Inf` turns threading off). See [`neurons_per_thread`](@ref).
-- `flush_subnormals = true`: run with subnormal results flushed to zero (on all threads, restored afterwards), which
-  avoids slow subnormal arithmetic in decaying variables; `false` keeps IEEE gradual underflow. See `SNNModels.with_flush_subnormals`.
+- `neurons_per_thread = nothing`: chunk size of the threaded updates for this run (`nothing`: the current setting;
+  `0` or `Inf` turns threading off). Runs in other tasks are not affected. See [`neurons_per_thread`](@ref).
+- `flush_subnormals = true`: compute the steps with subnormal results flushed to zero, which avoids slow subnormal arithmetic
+  in decaying variables; `false` keeps IEEE gradual underflow. See `SNNModels.with_flush_subnormals`.
 - `parallel = :off`: run on one thread. With a number `n` the model is split into `n` partitions, run on as many threads (`julia -t n`), and put together
   again: `partition`, `sim!` or `train!` of the partitions, `gather!`. The state of the model, its clock and records, the random stream and the value returned
   are those of the serial run, up to the rounding of the last bit in small slices (see [`partition`](@ref)). Each call splits the model again: use long runs.
@@ -99,62 +102,82 @@ function _run!(step!::F, P, C, S, dt::AbstractFloat, duration::Real, time::Time,
     grid = _time_grid(dt)                         # decimal value of dt, steps in 1 ms
     nsteps = _step_count(duration, grid[1])
     _check_run(time, nsteps, grid...)             # step counter and clock can hold the run
+    _check_run_components(P, C, S)                # nothing twice, every presynaptic population simulated
     _check_float32_times(S, grid[1])              # spike lists and intervals given in Float32
+    foreach(p -> _check_time_step(p, grid[1]), P) # stability of the explicit schemes at this dt
+    _check_rates(P, grid[1])                      # rates that are not finite, negative, or above one spike per step
+    _check_rates(S, grid[1])
     _allocate_records!(P, C, S, dt, duration)
     step! === _sim_step! && foreach(bring_weights_up_to_date!, C)   # deferred weight changes (`vSTDPParameter`): `sim!` delivers `W`
     start_time = get_time(time)
     dtr = Ref(dt)
-    with_neurons_per_thread(neurons_per_thread) do
-        with_flush_subnormals(flush_subnormals) do
-            if pbar
-                _run_pbar!(step!, P, C, S, dt, dtr, nsteps, grid, time, perturbation!, start_time)
-            else
-                _run_loop!(step!, P, C, S, dt, dtr, nsteps, grid, time, perturbation!, start_time)
-            end
-        end
+    _with_run_settings(neurons_per_thread) do
+        run_loop! = pbar ? _run_pbar! : _run_loop!
+        run_loop!(step!, P, C, S, dt, dtr, nsteps, grid, time, perturbation!, start_time, flush_subnormals)
     end
     foreach(_check_sums, P)
     return time
 end
 
-# Warn if a sum kept over the whole run has reached the limit of its precision. Method: `Identity`.
-_check_sums(::AbstractPopulation) = nothing
-
-function _run_loop!(step!::F, P, C, S, dt, dtr, nsteps, grid, time, perturbation!, start_time) where {F}
-    for n in 0:(nsteps-1)
-        # `t`: time since the start of the run, computed from the step number like the clock
-        isnothing(perturbation!) || perturbation!(; P, C, S, t = _elapsed(n, grid...), dt = dt, start_time = start_time)
-        step!(P, C, S, dtr, time)
+# Checks of the components of a run, however they were given (model, vectors, extra arguments)
+function _check_run_components(P, C, S)
+    for components in (P, C, S)
+        seen = IdDict{Any,Nothing}()
+        for c in components
+            haskey(seen, c) && throw(ArgumentError(
+                "the $(nameof(typeof(c))) `$(c.name)` is given twice and would be simulated twice per step; give it once, " *
+                "e.g. not in the model and as an extra argument"))
+            seen[c] = nothing
+        end
+    end
+    simulated = Set{String}(p.id for p in P)
+    for c in C
+        c isa AbstractMetaPlasticity && continue
+        id = hasproperty(c, :targets) ? get(c.targets, :fire, nothing) : nothing
+        (id isa AbstractString && !(id in simulated)) && throw(ArgumentError(
+            "the presynaptic population of the connection `$(c.name)` is not simulated: its last spikes (or rates) would be sent again at every step. " *
+            "Add the population to the run or remove the connection (`remove_element`)."))
     end
     return nothing
 end
 
-# Running firing rate shown by the progress bar: an exponential average, with a time constant of `PBAR_RATE_STEPS` steps, of the fraction of neurons that
-# fire in a step, for the populations that record `:fire`. `_run_pbar!` and the partitioned runs (`src/partition/progress.jl`) use the same three functions.
-const PBAR_RATE_STEPS = 100.0f0
+# Warn if a sum kept over the whole run has reached the limit of its precision. Method: `Identity`.
+_check_sums(::AbstractPopulation) = nothing
 
-_pbar_rates(P) = Dict{String,Float32}(p.name => 0.0f0 for p in P if haskey(p.records, :fire))
-
-# `fraction`: mean of `p.fire`, i.e. the fraction of neurons that fired in the last step
-_pbar_update!(rates, name::String, N, fraction) = (rates[name] += fraction / N - rates[name] / PBAR_RATE_STEPS; nothing)
-
-function _pbar_postfix!(iter, rates, dt, time)
-    set_multiline_postfix(iter, join(vcat(
-                ["$(name) rate =  $(round(mean(rates[name])*s*dt *PBAR_RATE_STEPS, digits=2))Hz\n" for name in keys(rates)],
-                "Time = $(round(get_time(time)/s, digits=3))s")))
+function _run_loop!(step!::F, P, C, S, dt, dtr, nsteps, grid, time, perturbation!, start_time, flush) where {F}
+    for n in 0:(nsteps-1)
+        # `t`: time since the start of the run, computed from the step number like the clock
+        isnothing(perturbation!) || perturbation!(; P, C, S, t = _elapsed(n, grid...), dt = dt, start_time = start_time)
+        with_flush_subnormals(() -> step!(P, C, S, dtr, time), flush)
+    end
     return nothing
 end
 
-function _run_pbar!(step!::F, P, C, S, dt, dtr, nsteps, grid, time, perturbation!, start_time) where {F}
+# Steps of the running mean of the firing rates shown by the progress bar
+const PBAR_RATE_STEPS = 100
+
+# Rates (Hz) of the populations that record `:fire`, shown by the progress bar: mean over the last `PBAR_RATE_STEPS` steps (exponential window; over all
+# steps at the start of the run). `_run_pbar!` and the partitioned runs (`src/partition/progress.jl`) use the same two functions.
+# `fraction`: fraction of the neurons that fired in the last step, the `n`-th of the run.
+_pbar_rate(rate, fraction, dt, n::Int) = rate + (fraction / dt * s - rate) / min(n, PBAR_RATE_STEPS)
+
+function _pbar_postfix!(iter, populations, rates, time)
+    lines = ["$(p.name) rate =  $(round(rate, digits = 2))Hz\n" for (p, rate) in zip(populations, rates)]
+    set_multiline_postfix(iter, join(push!(lines, "Time = $(round(get_time(time) / s, digits = 3))s")))
+    return nothing
+end
+
+function _run_pbar!(step!::F, P, C, S, dt, dtr, nsteps, grid, time, perturbation!, start_time, flush) where {F}
     iter = ProgressBar(0:(nsteps-1), printing_delay = 0.1)
-    rates = _pbar_rates(P)
+    recorded = [p for p in P if haskey(p.records, :fire)]
+    rates = zeros(length(recorded))
     for n in iter
-        for p in P
-            haskey(p.records, :fire) && _pbar_update!(rates, p.name, p.N, mean(p.fire))
-        end
-        _pbar_postfix!(iter, rates, dt, time)
         isnothing(perturbation!) || perturbation!(; P, C, S, t = _elapsed(n, grid...), dt = dt, start_time = start_time)
-        step!(P, C, S, dtr, time)
+        with_flush_subnormals(() -> step!(P, C, S, dtr, time), flush)
+        for (k, p) in enumerate(recorded)
+            rates[k] = _pbar_rate(rates[k], mean(p.fire), dt, n + 1)
+        end
+        _pbar_postfix!(iter, recorded, rates, time)
     end
     return nothing
 end
@@ -305,6 +328,9 @@ Each step runs:
 The spike list of a population (`spike_index`) is built once per step and shared by its connections and recorder.
 A step that throws is a fatal error: discard the run.
 
+A component given twice (e.g. in `model` and as an extra argument) and a connection whose presynaptic population is not in the run are an
+`ArgumentError` before the first step.
+
 No plasticity is applied: `sim!` never calls `update_traces!` or `plasticity!`, so weights
 and short-term plasticity variables stay constant even if a synapse carries an `LTPParam`
 or `STPParam`. Use [`train!`](@ref) for plastic networks.
@@ -327,10 +353,10 @@ or `STPParam`. Use [`train!`](@ref) for plastic networks.
   neuron by neuron, which a run with several partitions needs.
 - `pbar = false`: show a progress bar with the running firing rates of the populations that
   record `:fire`.
-- `neurons_per_thread = nothing`: chunk size of the threaded updates for this run (`nothing` keeps the current
-  setting; `0` or `Inf` turns threading off). See [`neurons_per_thread`](@ref).
-- `flush_subnormals = true`: run with subnormal results flushed to zero (on all threads, restored afterwards), which
-  avoids slow subnormal arithmetic in decaying variables; `false` keeps IEEE gradual underflow. See `SNNModels.with_flush_subnormals`.
+- `neurons_per_thread = nothing`: chunk size of the threaded updates for this run (`nothing`: the current setting;
+  `0` or `Inf` turns threading off). Runs in other tasks are not affected. See [`neurons_per_thread`](@ref).
+- `flush_subnormals = true`: compute the steps with subnormal results flushed to zero, which avoids slow subnormal arithmetic
+  in decaying variables; `false` keeps IEEE gradual underflow. See `SNNModels.with_flush_subnormals`.
 - `parallel = :off`: run on one thread. With a number `n` the model is split into `n` partitions, run on as many threads (`julia -t n`), and put together
   again: `partition`, `sim!` or `train!` of the partitions, `gather!`. The state of the model, its clock and records, the random stream and the value returned
   are those of the serial run, up to the rounding of the last bit in small slices (see [`partition`](@ref)). Each call splits the model again: use long runs.

@@ -7,20 +7,27 @@ Parameters of one synaptic receptor with double-exponential kinetics, used by
 `ReceptorSynapse` and `MultiReceptorSynapse` (and by the dendritic models through them).
 `ReceptorVoltage` is an alias of `Receptor` (used for NMDA receptors, `nmda = 1`).
 
-The derived fields are computed from `τr`, `τd` and `g0` by the keyword constructor and
-should not be passed by hand:
+The derived fields are computed from `τr`, `τd` and `g0` by the keyword constructor, by `@update` and by `convert_precision`:
 ```math
 g_{syn} = g_0 \cdot \mathrm{norm\_synapse}(\tau_r, \tau_d), \qquad
 \alpha = \frac{\tau_d - \tau_r}{\tau_d \tau_r}, \qquad
 \tau_r^{-} = 1/\tau_r, \quad \tau_d^{-} = 1/\tau_d
 ```
 so that a unit weight produces a conductance with peak exactly ``g_0`` (see `ReceptorSynapse`).
+A derived field can be given, normally `gsyn` to set the scale of the conductance directly: the given value is used, and it is kept
+when another field changes with `@update`; only a new `g0` computes `gsyn` again.
+
+# Valid values
+`τr` and `τd` are positive, finite and different, and `g0` is not negative; anything else is an `ArgumentError`. For `τr = τd` the
+kernel is an alpha function, which is not a difference of exponentials: use `AlphaCurrentSynapse`, or time constants that differ
+(by 1 % the conductance is within 0.5 % of the alpha function). The one exception is the empty receptor, `τr` and `τd`
+unset and `g0 = 0` (`Receptor()`, a place holder with zero conductance).
 
 # Fields
 - `name::String = "Receptor"`: label.
 - `E_rev::T = 0.0`: reversal potential (mV).
-- `τr::T = -1.0`: rise time constant (ms); non-positive values mean "unset".
-- `τd::T = -1.0`: decay time constant (ms); non-positive values mean "unset".
+- `τr::T = -1.0`: rise time constant (ms); the negative default means "unset".
+- `τd::T = -1.0`: decay time constant (ms); the negative default means "unset".
 - `g0::T = 0.0`: peak conductance per unit weight (nS).
 - `gsyn::T`: `g0 * norm_synapse(τr, τd)` if `g0 > 0`, else `0` (nS).
 - `α::T`: `α_synapse(τr, τd) = (τd - τr) / (τd τr)` (1/ms).
@@ -32,7 +39,8 @@ so that a unit weight produces a conductance with peak exactly ``g_0`` (see `Rec
 
 `T` defaults to `Float32`; `Receptor(T = Float64, ...)` computes the derived fields in Float64. `convert_precision(r, Float64)`
 of a predefined receptor (those of `SomaSynapse`, `TripodSomaSynapse`, `TripodDendSynapse`) rebuilds it from its decimal
-definition (`τr = 0.26`, derived fields in Float64); any other receptor is converted value by value.
+definition (`τr = 0.26`, derived fields in Float64); for any other receptor `E_rev`, `τr`, `τd`, `g0` and `nmda` are converted and the
+derived fields are computed from them in the new precision.
 
 # Example
 ```julia
@@ -53,13 +61,32 @@ abstract type AbstractReceptor end
     τr::T = -1.0
     τd::T = -1.0
     g0::T = 0.0
-    gsyn::T = g0 > 0 ? g0 * norm_synapse(τr, τd) : 0.0
+    gsyn::T = _receptor_gsyn(name, g0, τr, τd)
     α::T = α_synapse(τr, τd)
     τr⁻::T = 1 / τr > 0 ? 1 / τr : 0.0
     τd⁻::T = 1 / τd > 0 ? 1 / τd : 0.0
     nmda::T = 0.0
     target::Symbol = :none
 end
+
+function _receptor_gsyn(name, g0, τr, τd)
+    _check_receptor(name, g0, τr, τd)      # here, before `norm_synapse` meets an invalid value
+    return g0 > 0 ? g0 * norm_synapse(τr, τd) : 0.0
+end
+
+snn_kw_finalize(::Type{<:Receptor}, f::NamedTuple) = (_check_receptor(f.name, f.g0, f.τr, f.τd, f.gsyn); f)
+
+function _check_receptor(name, g0, τr, τd, gsyn = zero(g0))
+    τr < 0 && τd < 0 && iszero(g0) && iszero(gsyn) && return nothing     # empty receptor, no conductance
+    fail(what) = throw(ArgumentError("Receptor \"$name\": $what (τr = $τr ms, τd = $τd ms, g0 = $g0 nS)"))
+    (τr > 0 && τd > 0 && isfinite(τr) && isfinite(τd)) || fail("the time constants `τr` and `τd` must be positive and finite")
+    τr != τd || fail("`τr` and `τd` must differ; use e.g. τd = 1.01 τr, or AlphaCurrentSynapse for an alpha function")
+    g0 >= 0 || fail("`g0` must not be negative")
+    return nothing
+end
+
+# `rebuild_parameter`: a new `g0` sets `gsyn`, also when `gsyn` was given
+_always_computed(::Receptor, f::Symbol, changes::NamedTuple) = f === :gsyn && haskey(changes, :g0)
 
 # Registry of the predefined receptors and NMDA blocks (`receptor_types.jl`) with their decimal keywords, filled at load time:
 # `convert_precision` rebuilds a predefined object (`===`) from its keywords (`_from_definition`) instead of converting values.
@@ -272,7 +299,8 @@ t_p = \frac{\tau_r \tau_d}{\tau_d - \tau_r}\ln\frac{\tau_d}{\tau_r}, \qquad
 \mathrm{norm\_synapse} = \left(e^{-t_p/\tau_d} - e^{-t_p/\tau_r}\right)^{-1}
 ```
 Used to set `gsyn = g0 * norm_synapse(τr, τd)` in `Receptor`, so that `g0` is the peak
-conductance per unit weight. Requires `τd != τr`, both positive.
+conductance per unit weight. Requires `τd != τr`, both positive. The value is finite and accurate also for time constants that are
+almost equal.
 
 # Example
 ```julia
@@ -281,6 +309,12 @@ SNN.norm_synapse(0.26, 2.0)   # ≈ 1.559
 ```
 """
 function norm_synapse(τr, τd)
+    if abs(τd - τr) < 0.01 * τd
+        # almost equal: the difference of the exponentials below would lose its digits; at the peak it equals e^{-t_p/τd} (τd - τr)/τd
+        r, d = Float64(τr), Float64(τd)
+        t_p = r * d / (d - r) * log1p((d - r) / r)
+        return oftype(float(τd / τr), exp(t_p / d) * d / (d - r))
+    end
     t_p = τr * τd / (τd - τr) * log(τd / τr)
     return 1 / (-exp(-t_p / τr) + exp(-t_p / τd))
 end

@@ -15,37 +15,24 @@ without the bar pays one test per step and partition.
     RunProgress
 
 State of the bar of a run. `populations` are the positions of the populations that record `:fire`, `counts[b][p][k]` the number of spikes of the `k`-th of them in
-partition `p`, in the step whose buffer is `b`. `state` is the state of the iteration of `bar` (the step of the serial loop that the bar has reached).
+partition `p`, in the step whose buffer is `b`; `rates` their running rates (Hz) after `steps` steps. `state` is the state of the iteration of `bar` (the step of the serial loop that the bar has reached).
 """
 mutable struct RunProgress{FT<:AbstractFloat,B}
     const bar::B
     state::Any
-    const rates::Dict{String,Float32}
+    const rates::Vector{Float64}
+    steps::Int
     const populations::Vector{Int}
     const counts::Vector{Vector{Vector{Int}}}
     const dt::FT
 end
 
-# The bar at its first step, as the serial loop shows it before the first step: the spikes are those of the last step before the run.
+# The bar at its first step.
 function _start_progress(pm::PartitionedModel, nsteps::Int)
     populations = [i for (i, p) in enumerate(pm.pops) if haskey(p.records, :fire)]
     counts = [[zeros(Int, length(populations)) for _ in pm.parts] for _ in 1:2]
     bar = ProgressBar(0:(nsteps-1), printing_delay = 0.1)
-    progress = RunProgress(bar, nothing, _pbar_rates(pm.pops), populations, counts, pm.dt)
-    progress.state = iterate(bar)
-    fired = [sum(part -> sum(part.P[i].fire), pm.parts) for i in populations]
-    _show_rates!(progress, pm, fired)
-    return progress
-end
-
-# Update the running rates with the spikes `fired` of the last step, and set the text of the bar.
-function _show_rates!(progress::RunProgress, pm::PartitionedModel, fired)
-    for (i, spikes) in zip(progress.populations, fired)
-        p = pm.pops[i]
-        _pbar_update!(progress.rates, p.name, p.N, spikes / p.N)       # `spikes / N` is the `mean(p.fire)` of the serial bar
-    end
-    _pbar_postfix!(progress.bar, progress.rates, progress.dt, first(pm.parts).time)
-    return nothing
+    return RunProgress(bar, iterate(bar), zeros(length(populations)), 0, populations, counts, pm.dt)
 end
 
 # Spikes of the slices of `part` in the step just integrated, into the buffer `b`.
@@ -57,12 +44,17 @@ function _count_fires!(progress::RunProgress, part::Partition, b::Int)
     return nothing
 end
 
-# After the barrier of a step, whose spikes are in buffer `b`: the bar goes to the next step of the serial loop, which shows the rates of this one. After the
-# last step the iteration ends and the bar is closed.
+# After the barrier of a step, whose spikes are in buffer `b`: the bar shows the rates and goes to the next step. After the last step the iteration ends and
+# the bar is closed.
 function _report_step!(progress::RunProgress, pm::PartitionedModel, b::Int)
-    progress.state = iterate(progress.bar, last(progress.state))
     progress.state === nothing && return nothing
-    fired = [sum(counts -> counts[k], progress.counts[b]) for k in eachindex(progress.populations)]
-    _show_rates!(progress, pm, fired)
+    progress.steps += 1
+    shown = [pm.pops[i] for i in progress.populations]
+    for (k, p) in enumerate(shown)
+        fired = sum(counts -> counts[k], progress.counts[b])
+        progress.rates[k] = _pbar_rate(progress.rates[k], fired / p.N, progress.dt, progress.steps)
+    end
+    _pbar_postfix!(progress.bar, shown, progress.rates, first(pm.parts).time)
+    progress.state = iterate(progress.bar, last(progress.state))
     return nothing
 end

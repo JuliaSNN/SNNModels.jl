@@ -129,10 +129,13 @@ function record_sym_dense!(snapshot, records, meta, key::Symbol, T::Time, ind::U
     return
 end
 
-# Write `snapshot`, or its elements `ind`, in the first free column of `buffer`. Function barrier: the types of both are known here only.
+# Write `snapshot`, or its elements `ind`, in the first free column of `buffer`; values of another size (a single one would be copied to all the rows) are an
+# error. Function barrier: the types of both are known here only.
 function _write_sample!(buffer::AbstractArray{<:Any,nd}, snapshot, ind, allocated::Dict{Symbol,Int}, key::Symbol) where {nd}
     column = size(buffer, nd) - allocated[key] + 1
-    view(buffer, ntuple(_ -> Colon(), Val(nd - 1))..., column) .= _listed(snapshot, ind)
+    slot, sample = view(buffer, ntuple(_ -> Colon(), Val(nd - 1))..., column), _listed(snapshot, ind)
+    length(slot) == length(sample) || _size_changed_error("the component", key, size(slot), size(sample))
+    slot .= sample
     allocated[key] -= 1
     return nothing
 end
@@ -398,7 +401,7 @@ _run_span(dt::Real, duration::Real) = _RunSpan((Float32(dt), first(_time_grid(dt
 
 Pre-allocate dense recording buffers and the flat `:fire` COO event list for every
 monitored component, for a run of `duration` ms with step `dt`. Idempotent across chunked `sim!` calls: a key already allocated
-at the same `dt` is skipped; on `dt` mismatch the buffer is reallocated.
+is skipped. A record with samples starts again (with a warning) if `dt` changed, and is an `ArgumentError` if the size of the variable changed.
 """
 function _allocate_records!(P, C, S, dt::Real, duration::Real)
     # one holder for the numbers: the per-component dynamic call does not box them
@@ -413,6 +416,7 @@ function _allocate_each!(objs, span::Base.RefValue{_RunSpan})
     for obj in objs
         (obj isa AbstractPopulation || obj isa AbstractConnection || obj isa AbstractStimulus) || continue
         isempty(getfield(obj, :records)) && continue   # unmonitored: nothing to allocate
+        _check_records!(obj, span)
         _allocate_component!(obj, span)
     end
     return nothing
@@ -433,7 +437,74 @@ function _allocate_component!(obj, span::Base.RefValue{_RunSpan})
     return _allocate_keys!(obj, records, meta, span)
 end
 
-_buffer_matches(buf::AbstractArray{<:Any,N}, snap_size::Tuple) where {N} = N == length(snap_size) + 1
+## Checks at the start of a run, against the records of the runs before
+
+# `obj` is not specialised here and below: reading a field by a variable name would copy the whole component
+function _check_records!(@nospecialize(obj), span::Base.RefValue{_RunSpan})
+    records = getfield(obj, :records)
+    haskey(records, :data) && haskey(records, :meta) && haskey(records[:meta], :mode) || return nothing
+    meta = records[:meta]
+    for key in records[:data]::Vector{Symbol}
+        key === :fire && continue
+        _check_record_dt!(obj, records, meta[:dt], key, span[].dt)
+        _check_record_size!(obj, records, meta, key)
+    end
+    return nothing
+end
+
+_size_changed_error(name, key::Symbol, old, new) = throw(ArgumentError(
+    "the record of :$key in $name holds samples of size $old, and the variable now has size $new (e.g. the number of synapses changed). " *
+    "Read or save the record, then call `clear_records!` to start a new one."))
+
+# the array behind the variable `key` of `obj` as it is now, for its size
+function _live_variable(@nospecialize(obj), key::Symbol, var_map::Dict{Symbol,Tuple{Symbol,Symbol}})
+    if haskey(var_map, key)
+        parent, sub = var_map[key]
+        return getfield(getfield(obj, parent), sub)
+    end
+    return _derived_record(obj, key) ? _model_field(obj, key) : getfield(obj, key)
+end
+
+# function barrier (no allocation at the start of a run)
+_has_size(variable, old::Tuple) = size(variable) == old
+
+_has_samples(records, key::Symbol) = !isnan(get(records[:start_time], key, NaN))
+
+# The number of synapses can change between two runs (`update_sparse_matrix!`, `connect!`). A record without samples takes the new size;
+# one with samples of another size is an error.
+function _check_record_size!(@nospecialize(obj), records, meta, key::Symbol)
+    variable = _live_variable(obj, key, meta[:var_map])
+    if haskey(records[:indices], key)
+        checkbounds(Bool, axes(variable, 1), records[:indices][key]) || throw(ArgumentError(
+            "monitor!(…, (:$key, indices)) of $(_owner_name(obj)): an index is outside 1:$(size(variable, 1)), the size of the variable " *
+            "(for a connection, the present number of synapses)"))
+        return nothing
+    end
+    if meta[:mode][key] === :dense
+        old = meta[:snapshot_size][key]
+        _has_size(variable, old) && return nothing
+        _has_samples(records, key) && _size_changed_error(_owner_name(obj), key, old, size(variable))
+        meta[:snapshot_size][key] = size(variable)
+    elseif _has_samples(records, key) && !isempty(records[key]) && last(records[key]) isa AbstractArray
+        old = size(last(records[key]))
+        _has_size(variable, old) || _size_changed_error(_owner_name(obj), key, old, size(variable))
+    end
+    return nothing
+end
+
+# The samples are taken every `period` steps: with another time step they are not evenly spaced any more. The record starts again.
+function _check_record_dt!(@nospecialize(obj), records, dts::Dict{Symbol,Float32}, key::Symbol, dt::Float32)
+    get(dts, key, NaN32) == dt && return nothing
+    if haskey(dts, key) && _has_samples(records, key)
+        @warn "The time step changed from $(dts[key]) to $dt ms: the record of :$key in $(_owner_name(obj)) starts again, the samples taken " *
+            "until $(records[:end_time][key]) ms are deleted."
+        _clear_record!(records, key)
+    end
+    dts[key] = dt
+    return nothing
+end
+
+_buffer_matches(buf::AbstractArray{<:Any,N}, snap_size::Tuple) where {N} = N == length(snap_size) + 1 && size(buf)[1:(N-1)] == snap_size && size(buf, N) > 0
 _buffer_matches(buf, snap_size) = false
 
 function _allocate_keys!(obj, records, meta, span::Base.RefValue{_RunSpan})
@@ -442,15 +513,14 @@ function _allocate_keys!(obj, records, meta, span::Base.RefValue{_RunSpan})
     alloc = meta[:allocated]::Dict{Symbol,Int}
     monitor_time = meta[:monitor_time]::Dict{Symbol,Float32}
     periods = meta[:period]::Dict{Symbol,Int}
-    dts = meta[:dt]::Dict{Symbol,Float32}
     srs = records[:sr]::Dict{Symbol,Float32}
     N = hasfield(typeof(obj), :N) ? Int(getfield(obj, :N)) : 0
     for key in records[:data]::Vector{Symbol}
-        get(mode, key, :legacy) === :dense || continue
         if key === :fire
-            _allocate_fire!(obj, meta, N, duration)
+            get(mode, key, :legacy) === :dense && _allocate_fire!(obj, meta, N, duration)
             continue
         end
+        get(mode, key, :legacy) === :dense || continue
         # Reconcile period against the real dt now that it is known.
         sr = srs[key]
         period = max(1, round(Int, 1.0f0 / sr / dt))
@@ -459,7 +529,6 @@ function _allocate_keys!(obj, records, meta, span::Base.RefValue{_RunSpan})
         snap_size = meta[:snapshot_size][key]::Tuple
         buf = records[key]
         allocated_buffer = _buffer_matches(buf, snap_size)
-        dt_changed = allocated_buffer && get(dts, key, dt) != dt
 
         # Samples a chunk of `duration` produces. The +1 (record_zero! sample at
         # T.tt = 0) only applies to the very first chunk on a fresh buffer.
@@ -468,18 +537,16 @@ function _allocate_keys!(obj, records, meta, span::Base.RefValue{_RunSpan})
         else
             max(duration, 1000.0)
         end
-        zero_sample = (!allocated_buffer || dt_changed) ? 1 : 0
+        zero_sample = allocated_buffer ? 0 : 1
         chunk_capacity = _step_count(hint_ms, dt64, "monitor_time") ÷ period + zero_sample
         # With a declared monitor_time the whole phase is allocated once; a later chunk only needs room for its own
         # duration (otherwise every chunk would find less than the full phase left and extend).
         call_capacity = haskey(monitor_time, key) ? _step_count(duration, dt64) ÷ period : chunk_capacity
 
-        if !allocated_buffer || dt_changed
-            # First allocation (or dt mismatch → fresh buffer).
-            dt_changed && @warn "dt changed for record $key in $(obj.name); reallocating buffer."
+        if !allocated_buffer
+            # First allocation.
             records[key] = Array{Float32}(undef, snap_size..., chunk_capacity)
             alloc[key] = chunk_capacity
-            dts[key] = dt
         else
             # Existing buffer persists across chunks. Ensure room for this chunk;
             # extend in place if the remaining countdown is insufficient.
@@ -620,6 +687,8 @@ function _record_keys!(obj, records, meta, T::Time, first_sample::Bool)
             isnan(get(start_time, key, NaN)) && (start_time[key] = time)
             end_time[key] = time
         end
+        # the flags `fire` are those of the last step of an earlier run, whose spikes belong to that step
+        first_sample && key === :fire && continue
         if key === :fire
             if get(mode, :fire, :legacy) === :dense
                 record_fire_dense!(obj, obj.fire, records, meta, T, records[:indices]::Dict{Symbol,Vector{Int}})
@@ -702,6 +771,16 @@ function _rate_Hz(monitor_rate)
     return Float32(monitor_rate / Hz)
 end
 
+# `monitor!` on a key that is already monitored: the recorded indices stay
+function _warn_other_indices(obj, key::Symbol, ind)
+    recorded = get(obj.records[:indices], key, Int[])
+    recorded == collect(Int, ind) && return nothing
+    text(indices) = isempty(indices) ? "all elements" : "the indices $(repr(collect(indices); context = :limit => true))"
+    @warn ":$key in $(_owner_name(obj)) is already monitored for $(text(recorded)); the call for $(text(ind)) is ignored. " *
+        "To change the recorded indices, call `clear_monitor!` first."
+    return nothing
+end
+
 # `monitor!` on a key that is already monitored: the settings given in this call and different from the stored ones
 # replace them (`nothing` leaves a setting as it is), with an @info note listing old and new values.
 function _update_monitor_settings!(obj, key::Symbol, sr, monitor_time, monitor_rate)
@@ -782,12 +861,14 @@ here.
   dimension; read with `getvariable` (raw samples) or `record` (interpolated in time).
 - Other field types (e.g. matrices with indices, vectors of vectors) are stored as a vector
   of snapshots.
-- A first sample is taken at `t = 0` when the model time is 0.
+- A first sample of the variables is taken at `t = 0` when the model time is 0 (`:fire` starts with the first step).
+- With another time step `dt` the record of a variable starts again (its samples are deleted, with a warning; `:fire` goes on). If the size of a variable changed
+  since the last sample, e.g. `:W` after `update_sparse_matrix!`, the next run throws an `ArgumentError`: use `clear_records!` first.
 
 Missing fields are skipped silently (with a warning if `verbose = true`).
 
 A key that is already monitored keeps its recording; the settings `sr`, `monitor_time` and `monitor_rate`
-passed explicitly in the new call replace the stored ones when they differ, and an `@info` message lists
+passed explicitly in the new call replace the stored ones when they differ, the recorded indices do not (a warning says so), and an `@info` message lists
 the changes (`monitor_time` and `monitor_rate` are left as they are when omitted; `sr` has a default, so a call without `sr` resets it to the default, and the message shows it).
 
 With `(:fire, indices)` only the spikes of the listed neurons are recorded (with their
@@ -830,6 +911,7 @@ function monitor!(
             if haskey(obj.records, :fire)
                 verbose && @warn "Field :fire already being monitored in $(obj.name)"
                 :fire ∉ obj.records[:data] && push!(obj.records[:data], :fire)
+                _warn_other_indices(obj, :fire, ind)
                 _update_monitor_settings!(obj, :fire, nothing, monitor_time, monitor_rate)
                 continue
             end
@@ -895,6 +977,7 @@ function monitor!(
 
         if haskey(obj.records, key)
             verbose && @warn "Key $key already being monitored in $(obj.name)"
+            _warn_other_indices(obj, key, ind)
             _update_monitor_settings!(obj, key, sr, monitor_time, monitor_rate)
             continue
         end
@@ -957,7 +1040,7 @@ Samples are taken at the steps whose global step counter is a multiple of the sa
 period (including `t = 0` for a fresh model). `r` spans from the time of the first sample to
 the time of the last one (`records[:start_time][sym]` to `records[:end_time][sym]`) with as many
 points as samples, so it is the exact sample-time axis, also when monitoring starts after
-`t = 0` or the simulated time is not a multiple of the sampling period.
+`t = 0` or the simulated time is not a multiple of the sampling period. A record with a single sample is an `ArgumentError` (read it with `getvariable`).
 
 For `sym == :fire` it returns `firing_rate(p, τ = τ)`.
 """
@@ -966,6 +1049,10 @@ function interpolated_record(p, sym, τ = 20ms)
         return firing_rate(p, τ = τ)
     end
     v_dt = getvariable(p, sym)
+    n_samples = size(v_dt, ndims(v_dt))
+    n_samples == 1 && throw(ArgumentError(
+        "the record of :$sym in $(_owner_name(p)) holds a single sample, taken at $(p.records[:start_time][sym]) ms: there is nothing to interpolate. " *
+        "Read it with `getvariable(p, :$sym)` or `record(p, :$sym; interpolate = false)`, or simulate for more than one sampling period."))
 
     # Set NoInterp in the singleton dimensions:
     interp = get_interpolator(v_dt)
@@ -975,7 +1062,7 @@ function interpolated_record(p, sym, τ = 20ms)
         axes(v_dt, i)
     end
 
-    r_v = get_measure_interval(p, sym, size(v_dt, ndims(v_dt)))
+    r_v = get_measure_interval(p, sym, n_samples)
     y = scale(v, ax..., r_v)
     return y, r_v
 end
@@ -1183,6 +1270,10 @@ function _check_recorded(p, sym::Symbol)
     end
     start_time = get(p.records, :start_time, nothing)
     has_samples = start_time isa AbstractDict ? haskey(start_time, sym) : true
+    # a sampled variable of a population without neurons, or of a connection without synapses
+    if has_samples && p.records[sym] isa AbstractMatrix && size(p.records[sym], 1) == 0
+        throw(ArgumentError("`$sym` of $name was sampled but has no elements (no neurons or no synapses): there is nothing to read."))
+    end
     if !has_samples || (p.records[sym] isa AbstractArray && isempty(p.records[sym]))
         with_data = [k for k in _recorded_keys(p) if start_time isa AbstractDict && haskey(start_time, k)]
         throw(ArgumentError(
@@ -1318,20 +1409,8 @@ function _clear(z)
             empty!(val)  # reset time bounds so next sim uses fresh start/end
             continue
         end
-        # Dense reset (manifesto §7): drop the buffer and zero the countdown so
-        # _allocate_records! reallocates on the next sim!. Keeps the legacy
-        # contract length(records[key]) == 0 after clear.
         if get(mode, key, :legacy) === :dense
-            if key === :fire && isa(val, Dict)
-                haskey(val, :times_buf) && (val[:times_buf] = Vector{Float64}())
-                haskey(val, :neurons_buf) && (val[:neurons_buf] = Vector{Int32}())
-                haskey(val, :time) && empty!(val[:time])
-                haskey(val, :neurons) && empty!(val[:neurons])
-            else
-                z[key] = Vector{Float32}()
-            end
-            meta[:allocated][key] = 0
-            haskey(meta[:step_count], key) && (meta[:step_count][key] = 0)
+            _clear_record!(z, key)
             continue
         end
         if isa(val, Dict)
@@ -1346,31 +1425,39 @@ function _clear(z)
     end
 end
 
+# Delete the data of one key and its first and last sample times. The dense buffer is dropped: `_allocate_records!` makes a new one at the next run.
+function _clear_record!(records, key::Symbol)
+    meta = get(records, :meta, nothing)
+    data = records[key]
+    if key === :fire && data isa Dict
+        haskey(data, :times_buf) && (data[:times_buf] = Vector{Float64}())
+        haskey(data, :neurons_buf) && (data[:neurons_buf] = Vector{Int32}())
+        haskey(data, :time) && empty!(data[:time])
+        haskey(data, :neurons) && empty!(data[:neurons])
+    elseif meta isa Dict && get(get(meta, :mode, Dict()), key, :legacy) === :dense
+        records[key] = Vector{Float32}()
+    else
+        empty!(data)
+    end
+    if meta isa Dict
+        haskey(meta, :allocated) && haskey(meta[:allocated], key) && (meta[:allocated][key] = 0)
+        haskey(meta, :step_count) && haskey(meta[:step_count], key) && (meta[:step_count][key] = 0)
+    end
+    for times in (:start_time, :end_time)
+        haskey(records, times) && delete!(records[times], key)
+    end
+    return nothing
+end
+
 """
     clear_records!(obj, sym::Symbol)
 
-Delete the recorded data of the key `sym` of `obj` only, keeping it monitored.
+Delete the recorded data of the key `sym` of `obj` only, keeping it monitored: the next `sim!` records it again, with new
+start and end times.
 """
 function clear_records!(obj, sym::Symbol)
-    meta = get(obj.records, :meta, nothing)
-    mode = meta isa Dict ? get(meta, :mode, Dict{Symbol,Symbol}()) : Dict{Symbol,Symbol}()
-    for (key, val) in obj.records
-        key == sym || continue
-        if get(mode, key, :legacy) === :dense
-            if key === :fire && isa(val, Dict)
-                haskey(val, :times_buf) && (val[:times_buf] = Vector{Float64}())
-                haskey(val, :neurons_buf) && (val[:neurons_buf] = Vector{Int32}())
-                haskey(val, :time) && empty!(val[:time])
-                haskey(val, :neurons) && empty!(val[:neurons])
-            else
-                obj.records[key] = Vector{Float32}()
-            end
-            meta[:allocated][key] = 0
-            haskey(meta[:step_count], key) && (meta[:step_count][key] = 0)
-        else
-            empty!(val)
-        end
-    end
+    haskey(obj.records, sym) && _clear_record!(obj.records, sym)
+    return nothing
 end
 
 """

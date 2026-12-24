@@ -107,6 +107,7 @@ variables). Created by `plasticityvariables(rule, Npre, Npost)`; every concrete 
 an `active` flag vector that switches the rule on or off.
 """
 abstract type PlasticityVariables end
+_has_state(::PlasticityVariables) = true     # see `rebuild_parameter`
 """
     PlasticityParameter
 

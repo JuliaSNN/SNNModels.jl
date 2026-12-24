@@ -16,7 +16,8 @@ potential.
 
 # Integration
 Forward Euler, in the same order as `DoubleExpSynapse` (input into `he`/`hi`, update `ge`/`gi`
-with the new `he`/`hi`, then decay `he`/`hi`). The receptor buffers are then zeroed.
+with the new `he`/`hi`, then decay `he`/`hi`). The receptor buffers are then zeroed. The time integral of the current after a unit input is exactly
+``\tau_r \tau_d``; `dt` must be below every time constant (see `DoubleExpSynapse`).
 
 # Fields
 - `τre::FT = 1ms`: rise time constant, excitatory (ms).
@@ -42,6 +43,8 @@ DoubleExpCurrentSynapse
     τri::FT = 0.5ms # Rise time for inhibitory synapses
     τdi::FT = 2ms # Decay time for inhibitory synapses
 end
+
+snn_kw_finalize(::Type{<:DoubleExpCurrentSynapse}, f::NamedTuple) = _require_positive("DoubleExpCurrentSynapse", f, :τre, :τde, :τri, :τdi)
 
 """
     DoubleExpCurrentSynapseVars{VFT} <: AbstractSynapseVariable

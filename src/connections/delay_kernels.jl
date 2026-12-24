@@ -12,6 +12,19 @@ A threaded chunk writes only to its own targets, and every target receives its a
 `ivdep` is valid because the targets `I[s]` of one CSC column are distinct. No `@fastmath`: it would contract `g + W * ρ` into an FMA.
 =#
 
+# Delays given by the user or drawn from a distribution (ms): a negative one is 0, with one warning for all of them.
+function _non_negative_delays(delays)
+    wrong = findfirst(!isfinite, delays)
+    wrong === nothing || throw(ArgumentError("the synaptic delays must be finite, got $(delays[wrong])"))
+    negative = count(<(0), delays)
+    negative == 0 && return delays
+    @warn "$(round(100 * negative / length(delays), digits = 1)) % of the synaptic delays were negative and are set to 0. Use a distribution with " *
+        "positive values, e.g. `truncated(Normal(μ, σ), 0, Inf)`."
+    return max.(delays, zero(eltype(delays)))
+end
+
+snn_kw_finalize(::Type{<:SpikingSynapseDelayParameter}, f::NamedTuple) = merge(f, (; delaytime = _non_negative_delays(f.delaytime)))
+
 # common delay in steps (`-1`: one delay per synapse, empty connection, or not yet computed by `_delay_steps!`)
 _dconst(param::SpikingSynapseDelayParameter) = length(param.delaysteps) == 1 ? Int(param.delaysteps[1]) : -1
 
