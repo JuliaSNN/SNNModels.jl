@@ -22,8 +22,14 @@ so that with the neuron convention ``C\,dV/dt = \ldots - I_{syn}`` excitation de
 inhibition hyperpolarises (inhibitory weights are positive).
 
 # Integration
-At each step the accumulated input is added (`ge += glu`, `gi += gaba`), then one forward
-Euler step of the decay is applied (`ge += -dt ge / τe`). The receptor buffers are then zeroed.
+Exact for a decay from one input to the next, at any `dt`. The input ``w`` received in a step enters as the mean over the step of the
+exponential it starts, so that the current used in a step is its exact mean over that step and the time integral of the current is exactly
+``w\,\tau``:
+```math
+g \leftarrow g\, e^{-dt/\tau} + c\, w, \qquad c = \frac{\tau}{dt}\left(1 - e^{-dt/\tau}\right)
+```
+A unit input therefore appears in `ge` as `c` in the step in which it arrives (0.99 for `τ = 6` ms and 0.88 for `τ = 0.5` ms at
+`dt = 0.125` ms). The receptor buffers are then zeroed.
 
 # Fields
 - `τe::FT = 6ms`: decay time constant of the excitatory current (ms).
@@ -46,14 +52,14 @@ CurrentSynapse
     τi::FT = 2ms # Decay time for inhibitory synapses
 end
 
+snn_kw_finalize(::Type{<:CurrentSynapse}, f::NamedTuple) = _require_positive("CurrentSynapse", f, :τe, :τi)
+
 """
     CurrentSynapseVars{VFT} <: AbstractSynapseVariable
 
 State variables of `CurrentSynapse`, created by `synaptic_variables(::CurrentSynapse, N)`.
 
 # Fields
-snn_kw_finalize(::Type{<:CurrentSynapse}, f::NamedTuple) = _require_positive("CurrentSynapse", f, :τe, :τi)
-
 - `N::Int = 100`: number of neurons.
 - `ge::VFT`: excitatory synaptic current (pA), one entry per neuron.
 - `gi::VFT`: inhibitory synaptic current (pA), one entry per neuron.
@@ -79,9 +85,15 @@ end
     update_synapses!(p, param, receptors, synvars, dt, 1:Int(input_N(p)))
 end
 
-# Chunk method: the neurons `rng` only; clears the spike buffers of the same neurons. `@noinline`: inlined into the chunk
-# closure, the `@fastmath` loop compiles to different last bits for some N.
-@noinline function update_synapses!(
+# Decay `exp(-dt/τ)` over one step and mean over the step `τ (1 - exp(-dt/τ)) / dt` of an exponential that starts at 1, computed in
+# Float64 and rounded to `FT`
+@inline function _exp_step_mean(::Type{FT}, τ, dt) where {FT<:AbstractFloat}
+    x = Float64(dt) / Float64(τ)
+    return FT(exp(-x)), FT(-expm1(-x) / x)
+end
+
+# Chunk method: the neurons `rng` only; clears the spike buffers of the same neurons.
+function update_synapses!(
     p::P,
     param::T,
     receptors::RECT,
@@ -92,13 +104,12 @@ end
     @unpack glu, gaba = receptors
     @unpack N, ge, gi = synvars
     @unpack τe, τi = param
-    @fastmath @inbounds @simd for i ∈ rng
-        ge[i] += glu[i]
-        gi[i] += gaba[i]
-        ge[i] += dt * (-ge[i] / τe)
-        gi[i] += dt * (-gi[i] / τi)
+    # decay over the step and mean over the step of a unit input, the same for all neurons
+    (Ee, ce), (Ei, ci) = _exp_step_mean(eltype(ge), τe, dt), _exp_step_mean(eltype(gi), τi, dt)
+    @inbounds @simd for i ∈ rng
+        ge[i] = Ee * ge[i] + ce * glu[i]
+        gi[i] = Ei * gi[i] + ci * gaba[i]
     end
-    # cleared in a loop of their own: stores inside the `@fastmath` loop above change its last bits
     z = zero(eltype(glu))
     @inbounds @simd for i ∈ rng
         glu[i] = z

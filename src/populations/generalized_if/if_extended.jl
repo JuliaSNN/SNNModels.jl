@@ -66,7 +66,8 @@ C_m \frac{dv}{dt} &= g_l (E_l - v) + g_E (E_e - v) + g_{PV} (E_i - v) + g_{SST} 
 Spike when ``v > V_t``, then ``v \leftarrow V_r`` and refractoriness for `τabs`.
 
 # Integration
-`integrate!` first decays the three conductances (forward Euler), then updates each neuron:
+`integrate!` first updates each neuron with the present conductances, then decays the conductances (forward Euler), so that the time
+integral of a conductance after a spike of weight ``w`` is exactly ``w\,\tau``. Each neuron:
 if `tabs > 0` the neuron is refractory (`fire = false`, `tabs -= 1`, ``v`` unchanged); otherwise
 one forward-Euler step of ``v``, threshold test, reset to `Vr` and `tabs = refractory_steps(τabs, dt)`.
 
@@ -119,8 +120,8 @@ end
 
 function integrate!(p::ExtendedIF, param::ExtendedIFParameter, dt_::AbstractFloat)
     dt = _step_dt(p, dt_)   # in the precision of the population
+    update_neuron!(p, param, dt)       # reads the spikes the connections added since the last step, before they decay
     update_synapses!(p, param, dt)
-    update_neuron!(p, param, dt)
 end
 
 # Branchless: the membrane update is evaluated for every neuron and discarded with `ifelse` for the refractory ones.

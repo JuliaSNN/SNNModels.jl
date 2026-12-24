@@ -24,7 +24,8 @@ synapse models.
 # Integration
 Forward Euler, in this order: `gAMPA += -dt gAMPA/τAMPA + glu`,
 `gGABA += -dt gGABA/τGABA + gaba` (`glu`, `gaba`: sum of the weights received in the step),
-`gNMDA += dt (gAMPA - gNMDA)/τNMDA` (with the updated `gAMPA`).
+`gNMDA += dt (gAMPA - gNMDA)/τNMDA` (with the updated `gAMPA`). The time integral of the conductances after a unit input is exactly
+`τAMPA` (AMPA and NMDA) and `τGABA`; `dt` must be below every time constant (see `DoubleExpSynapse`).
 
 # Fields
 - `τAMPA::FT = 5ms`: decay time constant of the AMPA conductance (ms).
@@ -61,9 +62,9 @@ Confavreux2025Synapse
     α::FT = 0.23 # AMPA fraction of the excitatory conductance
 end
 
-"""
 snn_kw_finalize(::Type{<:Confavreux2025Synapse}, f::NamedTuple) = _require_positive("Confavreux2025Synapse", f, :τAMPA, :τNMDA, :τGABA)
 
+"""
     Confavreux2025SynapseVars{VFT} <: AbstractSynapseVariable
 
 State variables of `Confavreux2025Synapse`.

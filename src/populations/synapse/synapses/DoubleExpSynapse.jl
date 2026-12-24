@@ -23,7 +23,8 @@ The kernel is not normalised: a unit jump of ``h`` gives a conductance time cour
 # Integration
 Forward Euler: the input is added to `he`/`hi`; then `ge += dt (-ge/τde + he)` (using the
 updated `he`) and `he += -dt he / τre` (same for the inhibitory pair). The receptor buffers
-are then zeroed.
+are then zeroed. The time integral of the conductance after a unit input is exactly ``\tau_r \tau_d``. The step needs `dt` below every
+time constant: above it the variables change sign at each step (a warning at the start of the run), above twice it they diverge.
 
 # Fields
 - `τre::FT = 1ms`: rise time constant, excitatory (ms).
@@ -58,9 +59,9 @@ DoubleExpSynapse
     gsyn_i::FT = 1.0 #norm_synapse(τri, τdi) # Synaptic conductance for inhibitory synapses
 end
 
-"""
 snn_kw_finalize(::Type{<:DoubleExpSynapse}, f::NamedTuple) = _require_positive("DoubleExpSynapse", f, :τre, :τde, :τri, :τdi)
 
+"""
     DoubleExpSynapseVars{VFT} <: AbstractSynapseVariable
 
 State variables of `DoubleExpSynapse`, created by `synaptic_variables(::DoubleExpSynapse, N)`.
