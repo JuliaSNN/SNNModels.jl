@@ -26,7 +26,7 @@ end
         E = IF(; N)
         poisson = Stimulus(PoissonFixed(rate = 8.0f0), E, :ge; neurons = selection)
         current = Stimulus(CurrentNoise(E; I_base = 100pA), E; neurons = selection)
-        @test poisson.neurons == current.neurons == neurons(poisson) == [2, 3, 7]
+        @test poisson.neurons == current.neurons == SNNModels.neurons(poisson) == [2, 3, 7]
         @test poisson.neurons isa Vector{Int}
 
         sim!([E], AbstractConnection[], AbstractStimulus[current]; duration = 1ms)
