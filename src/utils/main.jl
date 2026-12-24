@@ -119,7 +119,7 @@ function _check_run_components(P, C, S)
         c isa AbstractMetaPlasticity && continue
         id = hasproperty(c, :targets) ? get(c.targets, :fire, nothing) : nothing
         (id isa AbstractString && !(id in simulated)) && throw(ArgumentError(
-            "the presynaptic population of the connection `$(c.name)` is not simulated: its last spikes would be sent again at every step. " *
+            "the presynaptic population of the connection `$(c.name)` is not simulated: its last spikes (or rates) would be sent again at every step. " *
             "Add the population to the run or remove the connection (`remove_element`)."))
     end
     return nothing

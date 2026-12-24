@@ -34,7 +34,7 @@
   - `set_neurons_per_thread!` called by the `perturbation!` function of a run holds until the end of that run.
   - The flush-to-zero mode (`flush_subnormals`) had the same problem: the end of one run switched it off for the others, or left it on in the threads of the session. It is now on only while a step computes; `perturbation!` runs in the mode of the caller.
 - **Multi-receptor `SpikingSynapse` with several delays: spikes in flight after a change of `neurons_per_thread`** that kept the number of chunks (e.g. 512 to 640 with 1024 targets) stayed in the queue of their old chunk, and two threads could add to one target. In a test with 300 000 synapses 65 % of the steps differed from the serial run; they are now equal, bit for bit. *Unchanged*: runs with one setting from start to end.
-- **A connection whose presynaptic population is not simulated repeated the last spikes of that population at every step**, e.g. after `remove_element` of the population. `sim!` and `train!` now throw an `ArgumentError` that names the connection: add the population or remove the connection.
+- **A connection whose presynaptic population is not simulated repeated the last spikes of that population at every step**, e.g. after `remove_element` of the population. `sim!` and `train!` now throw an `ArgumentError` that names the connection: add the population or remove the connection. This holds for rate connections too, whose source had a constant rate.
 - **A component given twice to a run** (`sim!([E, E])`, `sim!(E; model)` with `E` in the model) was simulated twice per step. It is an `ArgumentError`, as is one object under two names in `compose`.
 
 ### Fixed: connectivity, weights and turnover (changes results)
