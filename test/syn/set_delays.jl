@@ -93,11 +93,13 @@ end
     @test_throws ArgumentError set_delays!(syn, 1.0)
 end
 
-@testset "negative delays are an error" begin
+@testset "negative delays given by the user are an error" begin
     pre, post = Identity(N = 20), Identity(N = 20)
     Random.seed!(1)
-    @test_throws ArgumentError SpikingSynapse(pre, post, :g; conn = ones(20, 20), delay_dist = Normal(1.0, 1.0))
-    @test_throws ArgumentError SpikingSynapse(pre, post, :g; conn = ones(20, 20), delay_dist = Dirac(-0.5))
+    @test_throws ArgumentError _SD.SpikingSynapseDelayParameter(delaytime = Float32[1, -0.5])
+    given = SpikingSynapse(pre, post, :g; conn = ones(20, 20), delay_dist = Dirac(1.0))
+    @test_throws ArgumentError set_delays!(given, -0.5)
+    # negative draws: `test/utils/weight_distributions.jl`
     syn = SpikingSynapse(pre, post, :g; conn = ones(20, 20), delay_dist = truncated(Normal(1.0, 1.0), 0.0, Inf))
     @test minimum(syn.param.delaytime) >= 0
 end
