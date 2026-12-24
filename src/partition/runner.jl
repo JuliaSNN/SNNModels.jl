@@ -314,9 +314,7 @@ function _run_unsplit!(pm::PartitionedModel, nsteps::Int, duration, plastic::Boo
     copy!(Random.default_rng(), rng)
     start = time_ns()
     loop! = pbar ? _run_pbar! : _run_loop!
-    with_flush_subnormals(flush) do
-        loop!(plastic ? _train_step! : _sim_step!, P, C, S, pm.dt, Ref(pm.dt), nsteps, grid, time, perturbation!, get_time(time))
-    end
+    loop!(plastic ? _train_step! : _sim_step!, P, C, S, pm.dt, Ref(pm.dt), nsteps, grid, time, perturbation!, get_time(time), flush)
     elapsed = (time_ns() - start) * 1e-9
     foreach(_check_sums, P)
     copy!(rng, Random.default_rng())

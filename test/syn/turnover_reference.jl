@@ -28,7 +28,9 @@ function reference_turnover!(C; p_rewire, p_new, μ, p_values)
         free, weights = candidates[pre]
         n = min(length(selected), count(>(0), weights))
         n == 0 && continue
-        append!(synapses, selected[1:n])
+        # not enough free targets: the synapses with the lowest values move, in their order
+        n < length(selected) && (selected = sort(selected; by = s -> p_values[s])[1:n])
+        append!(synapses, selected)
         append!(targets, _TR.sample(free, weights, n; replace = false))
     end
 

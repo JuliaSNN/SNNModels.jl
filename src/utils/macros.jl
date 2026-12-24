@@ -600,14 +600,14 @@ function _stale_fields(x::T, changes::NamedTuple) where {T}
     catch
         nothing      # the constructor cannot compute it: it was given
     end
-    explicit(f) = computed === nothing || !_same_value(getfield(computed, f), getfield(x, f))
+    explicit(f) = computed === nothing || !_nearly_equal(getfield(computed, f), getfield(x, f))
     return filter(f -> _always_computed(x, f, changes) || !explicit(f), stale)
 end
 
 # equal up to the rounding of a conversion between Float32 and Float64
-_same_value(a::Real, b::Real) = isequal(a, b) || isapprox(a, b; rtol = 1e-5)
-_same_value(a::AbstractArray{<:Real}, b::AbstractArray{<:Real}) = size(a) == size(b) && all(_same_value.(a, b))
-_same_value(a, b) = isequal(a, b)
+_nearly_equal(a::Real, b::Real) = isequal(a, b) || isapprox(a, b; rtol = 1e-5)
+_nearly_equal(a::AbstractArray{<:Real}, b::AbstractArray{<:Real}) = size(a) == size(b) && all(_nearly_equal.(a, b))
+_nearly_equal(a, b) = isequal(a, b)
 
 # computed fields that follow `changes` even if they were given explicitly
 _always_computed(x, f::Symbol, changes::NamedTuple) = false

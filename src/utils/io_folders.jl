@@ -30,37 +30,37 @@ _info_pairs(info) = [k => getfield(info, k) for k in fieldnames(typeof(info)) if
 
 # Text that describes `x` completely: equal texts mean equal values. Numbers are written by value (1, 1.0 and 1f0 are equal), the keys of
 # dictionaries and named tuples are sorted. `parents`: the objects being described, for structures that contain themselves.
-_describe(x) = sprint(_describe, x, Any[])
+_stored_text(x) = sprint(_stored_text, x, Any[])
 
-_describe(io::IO, x::Union{Bool,Nothing,Missing,Function,Type,Module}, parents) = print(io, x)
-_describe(io::IO, x::Symbol, parents) = print(io, ':', repr(String(x)))
-_describe(io::IO, x::AbstractString, parents) = print(io, repr(String(x)))
-_describe(io::IO, x::Integer, parents) = print(io, BigInt(x))
+_stored_text(io::IO, x::Union{Bool,Nothing,Missing,Function,Type,Module}, parents) = print(io, x)
+_stored_text(io::IO, x::Symbol, parents) = print(io, ':', repr(String(x)))
+_stored_text(io::IO, x::AbstractString, parents) = print(io, repr(String(x)))
+_stored_text(io::IO, x::Integer, parents) = print(io, BigInt(x))
 
-function _describe(io::IO, x::Union{Float16,Float32,Float64}, parents)
+function _stored_text(io::IO, x::Union{Float16,Float32,Float64}, parents)
     isinteger(x) ? print(io, BigInt(x)) : print(io, Float64(x))
     return nothing
 end
 
-_describe(io::IO, x::AbstractFloat, parents) = print(io, x)
-_describe(io::IO, x::Ptr, parents) = print(io, "Ptr")            # an address means nothing in another session
+_stored_text(io::IO, x::AbstractFloat, parents) = print(io, x)
+_stored_text(io::IO, x::Ptr, parents) = print(io, "Ptr")            # an address means nothing in another session
 
-function _describe(io::IO, x::AbstractArray, parents)
+function _stored_text(io::IO, x::AbstractArray, parents)
     print(io, size(x))
     _describe_items(io, x, '[', ']', parents)
 end
 
-_describe(io::IO, x::Tuple, parents) = _describe_items(io, x, '(', ')', parents)
+_stored_text(io::IO, x::Tuple, parents) = _describe_items(io, x, '(', ')', parents)
 
-function _describe(io::IO, x::Union{NamedTuple,AbstractDict}, parents)
+function _stored_text(io::IO, x::Union{NamedTuple,AbstractDict}, parents)
     any(p -> p === x, parents) && return print(io, "<cycle>")
     push!(parents, x)
-    entries = [sprint(_describe, k, parents) * "=>" * sprint(_describe, v, parents) for (k, v) in pairs(x)]
+    entries = [sprint(_stored_text, k, parents) * "=>" * sprint(_stored_text, v, parents) for (k, v) in pairs(x)]
     pop!(parents)
     print(io, '{', join(sort!(entries), ','), '}')
 end
 
-function _describe(io::IO, x, parents)
+function _stored_text(io::IO, x, parents)
     any(p -> p === x, parents) && return print(io, "<cycle>")
     fields = fieldnames(typeof(x))
     isempty(fields) && return print(io, nameof(typeof(x)), '(', x, ')')
@@ -76,7 +76,7 @@ function _describe_items(io::IO, items, left, right, parents)
     push!(parents, items)
     print(io, left)
     for item in items
-        _describe(io, item, parents)
+        _stored_text(io, item, parents)
         print(io, ',')
     end
     print(io, right)
@@ -94,7 +94,7 @@ function _stable_hash(text::String)
 end
 
 _fingerprint(::Nothing) = _stable_hash("{}")
-_fingerprint(info) = _stable_hash(_describe(Dict(Symbol(k) => v for (k, v) in _info_pairs(info))))
+_fingerprint(info) = _stable_hash(_stored_text(Dict(Symbol(k) => v for (k, v) in _info_pairs(info))))
 
 ## Folder name
 

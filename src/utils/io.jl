@@ -497,7 +497,7 @@ function _checked(data, what)
     return data
 end
 
-_config_fingerprint(config) = _stable_hash(_describe(config))
+_config_fingerprint(config) = _stable_hash(_stored_text(config))
 
 # say that a file about to be replaced holds a model with another configuration
 function _warn_other_config(file, config)
