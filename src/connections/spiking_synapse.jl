@@ -65,7 +65,7 @@ function _delay_steps!(param::SpikingSynapseDelayParameter, dt::AbstractFloat, N
     end
     nslots = Int(isempty(delaysteps) ? 0 : maximum(delaysteps)) + 1
     if isnan(param.dt[1])      # room for what is in flight (spike lists: the ring keeps its size)
-        nslots = max(nslots, isempty(param.spike_ring) ? _columns_in_flight(param) + 1 : size(param.buffer, 2))
+        nslots = max(nslots, isempty(param.spike_ring) ? _columns_in_flight(param) : size(param.buffer, 2))
     end
     if size(param.buffer, 2) != nslots
         isnan(param.dt[1]) ? _resize_buffer!(param, nslots) : (param.buffer = zeros(eltype(param.buffer), 0, nslots))   # rows: _delay_buffer!
@@ -75,7 +75,7 @@ function _delay_steps!(param::SpikingSynapseDelayParameter, dt::AbstractFloat, N
     return nothing
 end
 
-# Columns of the buffer, from that of the present step on, up to the last one that holds an increment. The synapse that sent it can be gone, and with
+# Number of columns of the buffer, from that of the present step on, up to the last one that holds an increment. The synapse that sent it can be gone, and with
 # it the longest delay.
 function _columns_in_flight(param::SpikingSynapseDelayParameter)
     @unpack buffer, pos = param

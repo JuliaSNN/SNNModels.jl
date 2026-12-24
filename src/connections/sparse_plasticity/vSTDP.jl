@@ -179,7 +179,7 @@ vSTDPVariables
     pw::VDT = [1.0, 1.0]                  # q^steps, q^-steps
     steps::VIT = [0]                      # steps since the epoch start
     tick::VIT = [0]                       # steps since the start (counted at the end of plasticity!)
-    matstep::VIT = [-1]                   # tick at which the presynaptic spikes were materialised
+    matstep::VIT = [-1]                   # tick at which the presynaptic spikes were materialised (_EV_IDLE while the rule is off)
     cache::VDT = fill(NaN, 9)             # dt, τx, A_LTP, Wmax, epoch, q, dt*A_LTP, epoch steps, 1/q
     vbuf::VFT = zeros(0)                  # delayed potential (delay_uv): D slots of Npost values
     vslot::VIT = [1, 0]                   # next slot of vbuf, number of slots D it was filled for
@@ -205,8 +205,14 @@ end
 
 sync_weights!(c, v::vSTDPVariables) = (isnan(v.cache[1]) || _ev_rebase!(c, v); nothing)
 
-# potentiation is pending only if K has grown since the start of the epoch
-bring_weights_up_to_date!(c, v::vSTDPVariables) = all(iszero, v.K) ? nothing : sync_weights!(c, v)
+# done once, in the first step with the rule off: `matstep`, set in every step with the rule on, marks it
+const _EV_IDLE = -2
+function bring_weights_up_to_date!(c, v::vSTDPVariables)
+    (v.matstep[1] == _EV_IDLE || isnan(v.cache[1])) && return nothing
+    sync_weights!(c, v)
+    v.matstep[1] = _EV_IDLE
+    return nothing
+end
 
 # One snapshot per synapse. `update_sparse_matrix!` materialises the weights (K = 0) before it changes the number of synapses, so nothing is pending
 # and the snapshots of the new storage are 0.
