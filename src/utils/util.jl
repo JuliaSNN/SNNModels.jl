@@ -169,8 +169,12 @@ function sorted_ntuple(d::AbstractDict; by = identity)
     return NamedTuple{Tuple(Symbol.(ks))}(Tuple(d[k] for k in ks))
 end
 
+# Name of a model or file without one. It has its own source of randomness: naming a model does not change the numbers that a seeded
+# simulation draws.
+_random_name() = randstring(Random.RandomDevice(), 10)
+
 """
-    compose(args...; name = randstring(10), silent = false, time = nothing, kwargs...)
+    compose(args...; name = _random_name(), silent = false, time = nothing, kwargs...)
 
 Assemble populations, connections and stimuli (or whole models) into one network model.
 
@@ -185,7 +189,7 @@ Returns the `NamedTuple` `(pop = ..., syn = ..., stim = ..., name = name, time =
   under `:E`. A container passed as `exc = (E = ..., EE = ...)` is flattened with the key as
   prefix (`:exc_E`, `:exc_EE`). Inside containers, the keys `:pop`, `:syn`, `:stim` are descended
   into without prefixing and the key `:name` is skipped.
-- `name`: model name (default: random 10-character string).
+- `name`: model name (default: random 10-character string, which does not come from the random stream of the simulation).
 - `silent = false`: if `false`, print the model summary with `print_model`.
 - `time = nothing`: the clock of the new model; by default a new `Time{FT}()` with `FT` the promotion of the `float_type`s
   of the populations. The clocks of merged models are not reused: pass `time = model.time` to keep one.
@@ -193,7 +197,15 @@ Returns the `NamedTuple` `(pop = ..., syn = ..., stim = ..., name = name, time =
 Components are classified by type (`AbstractPopulation`, `AbstractConnection`,
 `AbstractStimulus` or `AbstractStimulusGroup`); a duplicated key is an `AssertionError` (to replace a synapse of an
 existing model use [`change_plasticity`](@ref)).
-`pop` and `syn` are sorted by key, `stim` by the stimuli `name`.
+
+# Order of the components
+The components run in the order in which they are stored, whatever the order of the arguments:
+- `pop`: by key;
+- `syn`: first all connections that transmit, by key; then the rules that act on whole synapses (`AbstractMetaPlasticity`: `SynapseNormalization`,
+  `AggregateScaling`, `Turnover`), by key. A rule acts in every step after the plasticity of its synapses;
+- `stim`: by the `name` of the stimuli and, for equal names, by key. The stimuli draw their random numbers in this order.
+
+A component added to a model does not change the order of the others.
 
 # Example
 ```julia
@@ -208,7 +220,7 @@ keys(model2.pop)   # (:E, :I, :extra_A)
 sim!(model, 100ms)
 ```
 """
-function compose(args...; name = randstring(10), silent = false, time = nothing, kwargs...)
+function compose(args...; name = _random_name(), silent = false, time = nothing, kwargs...)
     pop = Dict{Symbol,Any}()
     syn = Dict{Symbol,Any}()
     stim = Dict{Symbol,Any}()
@@ -223,8 +235,8 @@ function compose(args...; name = randstring(10), silent = false, time = nothing,
         extract_items(k, v, pop = pop, syn = syn, stim = stim, time = time)
     end
     pop = sorted_ntuple(pop)
-    syn = sorted_ntuple(syn)
-    stim = sorted_ntuple(stim, by = x -> stim[x].name)
+    syn = sorted_ntuple(syn, by = key -> (syn[key] isa AbstractMetaPlasticity, key))
+    stim = sorted_ntuple(stim, by = key -> (stim[key].name, key))
     time = isnothing(time) ? Time{_model_float(values(pop))}() : time
     model = (pop = pop, syn = syn, stim = stim, name = name, time = time)
     if !silent

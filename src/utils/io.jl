@@ -488,7 +488,7 @@ save_model(; model, path, name, info, config = nothing, kwargs...) = SNNsave(
 save_model
 
 """
-    data2model(; path, name=randstring(10), info=nothing, count = 0, suffix = "", kwargs...)
+    data2model(; path, name=_random_name(), info=nothing, count = 0, suffix = "", kwargs...)
 
 Create the `:model` file (records cleared) from an existing `:data` file, using the layout of
 `SNNsave`: `SNNfolder(path, name, info)/SNNfile(:data, count, suffix)` and
@@ -502,7 +502,7 @@ Create the `:model` file (records cleared) from an existing `:data` file, using 
 # Returns
 - `true` if model file exists or was created, `false` if data file doesn't exist
 """
-function data2model(; path, name = randstring(10), info = nothing, count = 0, suffix = "", kwargs...)
+function data2model(; path, name = _random_name(), info = nothing, count = 0, suffix = "", kwargs...)
     root = SNNfolder(path, name, info)
     # Does data file exist? If no return false
     data_path = joinpath(root, SNNfile(:data, count, suffix))
@@ -520,13 +520,13 @@ function data2model(; path, name = randstring(10), info = nothing, count = 0, su
     @error "Model file not saved"
 end
 
-function model_path_name(; path, name = randstring(10), info = nothing, kwargs...)
+function model_path_name(; path, name = _random_name(), info = nothing, kwargs...)
     @warn " `model_path_name` is deprecated, use `SNNpath` instead"
     return SNNpath(path, name, info, :model, 0)
 end
 
 """
-    save_config(; path, name=randstring(10), config, info=nothing)
+    save_config(; path, name=_random_name(), config, info=nothing)
 
 Save `config` as `joinpath(path, savename(name, info, "config.jld2", connector = "-"))`
 (JLD2, key `"config"`), creating `path` if needed.
@@ -540,7 +540,7 @@ Save `config` as `joinpath(path, savename(name, info, "config.jld2", connector =
 # Returns
 - Nothing
 """
-function save_config(; path, name = randstring(10), config, info = nothing)
+function save_config(; path, name = _random_name(), config, info = nothing)
     @info "Parameters: `$(savename(name, info, connector="-"))` \nsaved at $(path)"
 
     isdir(path) || mkpath(path)
