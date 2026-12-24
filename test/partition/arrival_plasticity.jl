@@ -10,44 +10,6 @@ Outputs   tests: the whole state (weights, efficacies, input, traces, short-term
 =#
 @isdefined(test_exact) || include("helpers.jl")
 
-# ---- comparison of the whole state of two serial networks --------------------------------------------------------------------------------
-
-# not state: work arrays, and caches that are filled again when they are needed
-const DERIVED = (:Wcur, :cache, :decay)
-
-function rule_state_differences!(out, name, a, b)
-    for f in fieldnames(typeof(a))
-        f in DERIVED && continue
-        x, y = getfield(a, f), getfield(b, f)
-        x isa AbstractArray ? note!(out, "$name.$f", x, y) : isequal(x, y) || push!(out, "$name.$f")
-    end
-    return out
-end
-
-# Lists of a ring read from its present slot: the slot of a gathered model is another one.
-in_flight(param, ring) = [ring[mod(param.pos[1] + k, length(ring))+1] for k in 1:length(ring)-1]
-
-function flight_differences!(out, name, a, b)
-    a isa PSM.SpikingSynapseDelayParameter || return out
-    isequal(in_flight(a, a.spike_ring), in_flight(b, b.spike_ring)) || push!(out, "$name spikes in flight")
-    isequal(in_flight(a, a.efficacy_ring), in_flight(b, b.efficacy_ring)) || push!(out, "$name efficacies in flight")
-    (a.idle, a.pair_traces, a.delaytime) == (b.idle, b.pair_traces, b.delaytime) || push!(out, "$name delay parameter")
-    return out
-end
-
-function full_differences(A, B; records = true)
-    out = serial_differences(A, B; records)
-    for (a, b) in zip(A.C, B.C)
-        a isa SpikingSynapse || continue
-        note!(out, "$(a.name) W with the pending updates", PSM.plasticity_value(a, :W), PSM.plasticity_value(b, :W))
-        note!(out, "$(a.name) g", a.g, b.g)
-        rule_state_differences!(out, "$(a.name) LTPVars", a.LTPVars, b.LTPVars)
-        rule_state_differences!(out, "$(a.name) STPVars", a.STPVars, b.STPVars)
-        flight_differences!(out, a.name, a.param, b.param)
-    end
-    return out
-end
-
 # ---- networks ----------------------------------------------------------------------------------------------------------------------------
 
 const HET_STP = MarkramSTPParameterHet(τD = collect(range(50.0f0, 200.0f0; length = 300)), τF = fill(400.0f0, 300), U = collect(range(0.1f0, 0.6f0; length = 300)))
@@ -320,7 +282,7 @@ end
         @test run!(pm, first_mode) isa Real                                        # refused before the run: the model can go on
         for accepted in (make(EVENT_STP, 8; exchange = :block, D = 4), make(EVENT_STP, :het))
             foreach(plastic -> run!(accepted, plastic), (first_mode, !first_mode))
-            @test !accepted.interrupted
+            @test accepted.status === :ready
         end
     end
 end

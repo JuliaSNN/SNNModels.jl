@@ -4,6 +4,37 @@ of all partitions into its proxies.
 
 Inputs    the spike lists of the slices of a population, at every step.
 Outputs   `Outbox`; the proxy of a source population (`Identity` with a fed spike list), which holds the spikes of the whole population.
+
+What the exchange relies on (note for developers; the loops are in `runner.jl`)
+-------------------------------------------------------------------------------
+All partitions are in one process and read the memory of the others. Nothing is copied or sent by the exchange itself: a partition writes, the workers meet, the
+others read. An exchange between processes has to replace each of the following.
+
+Data that one partition writes and others read during a run:
+1. the outboxes (`ids`, `last`): in both modes;
+2. the rates of whole populations (`ValueBoard`, `value_exchange.jl`): `:in_step` only;
+3. the weights of a `RateSynapse` that learns, one array updated by columns, and its parameter after a `perturbation!`: `:in_step` only;
+4. at a turnover event the whole synapse, assembled and rewired by the worker of the first partition, and the random stream after its draws: `:in_step` only;
+5. the counts of the progress bar, read by the first worker, and the flag that a `perturbation!` has changed something: `:in_step` only.
+Data of the original model written by all partitions: the dense records, each partition its own rows. The spikes to be recorded stay in a log per partition, and are
+merged when the workers have ended, as are the clock and the state (`gather!`).
+
+What a meeting (`barrier_wait!`) guarantees:
+- everything written before it by any worker is visible to all after it (release and acquire on `round`), also plain arrays; no other synchronisation exists;
+- nobody passes before all have arrived; all workers make the same number of meetings, because each decides from its own copy of the same clock whether a step has a
+  turnover event, a sample of weights, or a weight update;
+- two buffers are enough: the buffer of a step (or period) is written before one meeting and read between this one and the next, while the other is written. Which one is
+  written follows from the number of periods completed (`pm.nblocks`), which is continued over runs, is not changed by a reset, and is the same for all workers.
+
+What a period of `:block` needs: one meeting every `D` steps, with `D` not longer than any delay, and only the outboxes (1), complete for all `D` steps. The spikes of a
+period are read in the next one, so that the last period of a run is still in the outboxes at its end: the next run or `gather!` takes it from there. A run is
+therefore a whole number of periods.
+What a step of `:in_step` needs more: one meeting between the integration and the connections of every step; a second one for a weight update of rate units, one for a
+sample of these weights and two for a `perturbation!` in such a model; two for each turnover event.
+
+Bounds: at most one spike per neuron and step, hence `D` entries per neuron in a buffer. The lists of a partition are ascending within a step.
+Workers: a waiting worker spins without giving its thread to another task, so each needs a core of its own; a worker stays on its thread, to which the treatment of
+subnormal numbers belongs. A failed worker is seen by the others at their next meeting.
 =#
 
 """

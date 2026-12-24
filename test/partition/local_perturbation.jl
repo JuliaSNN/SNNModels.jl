@@ -13,21 +13,6 @@ Outputs   tests: the partitioned run equals the serial run with the same functio
 # Whether the step at `t` is the first one of the time `at` (ms).
 at_step(t, dt, at) = at - dt / 2 < t <= at + dt / 2
 
-# The parameters of the populations, connections and stimuli, which `serial_differences` does not compare.
-function parameter_differences(A, B)
-    fields = (:param, :synapse, :spike, :LTPParam, :STPParam, :soma_syn, :dend_syn, :adex)
-    out = String[]
-    for (group, other) in zip(A, B), (x, y) in zip(group, other), f in fields
-        hasfield(typeof(x), f) && !(x isa SpikingSynapse && f === :param) && !(x isa PSM.Turnover && f === :synapse) || continue
-        PSM._same_value(getfield(x, f), getfield(y, f)) || push!(out, "$(nameof(typeof(x))) $f")
-    end
-    # the weights and the position in the list of the layers
-    for (s, q) in zip(A.S, B.S), f in (:W, :fire, :next_index)
-        hasfield(typeof(s), f) && !isequal(getfield(s, f), getfield(q, f)) && push!(out, "$(nameof(typeof(s))) $f")
-    end
-    return out
-end
-
 function serial_with(net, f; plastic, dt = PDT, chunks = [20.0f0], time = Time(; dt), continued = 0)
     for duration in chunks
         (plastic ? train! : sim!)(net.P, net.C, net.S; dt, duration, time, perturbation! = f)
@@ -53,10 +38,10 @@ function test_local(build, f; modes = (false, true), counts = (2, 3, 5), dt = PD
     for plastic in modes
         A = serial_with(build(), f; plastic, dt, chunks, continued = 5.0f0)
         @test !isempty(fire_events(A.P[1])[1])
-        matters && @test !isempty(serial_differences(A, serial_with(build(), nothing; plastic, dt, chunks, continued = 5.0f0)))
+        matters && @test !isempty(full_differences(A, serial_with(build(), nothing; plastic, dt, chunks, continued = 5.0f0)))
         for nparts in counts
             B = partitioned_with(build(), nparts, LocalPerturbation(f); plastic, dt, chunks, continued = 5.0f0)
-            @test (plastic, nparts, serial_differences(A, B), parameter_differences(A, B)) == (plastic, nparts, String[], String[])
+            @test (plastic, nparts, full_differences(A, B)) == (plastic, nparts, String[])
         end
     end
     return nothing
@@ -71,15 +56,15 @@ plastic_net(; kwargs...) = ei_network(; delay = :het, ltp = STDPGerstner(), stp 
     q = LocalPerturbation((; P, t, kwargs...) -> (push!(seen, t); P[1].v .-= 0.1f0))
     A = serial_with(plastic_net(), q; plastic = true, chunks = [2.0f0])
     B = serial_with(plastic_net(), q.f; plastic = true, chunks = [2.0f0])
-    @test length(seen) == 2 * round(Int, 2 / PDT) && serial_differences(A, B) == String[]
+    @test length(seen) == 2 * round(Int, 2 / PDT) && full_differences(A, B) == String[]
 end
 
 @testset "declared in one line, as in the docstring" begin
     hyperpolarise = LocalPerturbation((; P, t, _...) -> (3 <= t < 9 && (P[1].v .-= 0.1f0)))
     A = serial_with(plastic_net(), hyperpolarise; plastic = false)
     B = partitioned_with(plastic_net(), 3, hyperpolarise; plastic = false)
-    @test serial_differences(A, B) == String[]
-    @test !isempty(serial_differences(A, serial_with(plastic_net(), nothing; plastic = false)))
+    @test full_differences(A, B) == String[]
+    @test !isempty(full_differences(A, serial_with(plastic_net(), nothing; plastic = false)))
 end
 
 @testset "what the function is given" begin
@@ -233,7 +218,7 @@ end
             for plastic in (false, true)
                 A = serial_with(build(), f; plastic)
                 B = partitioned_with(build(), 3, LocalPerturbation(f); plastic)
-                @test (plastic, at, serial_differences(A, B), parameter_differences(A, B)) == (plastic, at, String[], String[])
+                @test (plastic, at, full_differences(A, B)) == (plastic, at, String[])
                 samples(net) = dense_samples(net.C[XX], :W)
                 @test isequal(samples(A), samples(B))
             end
@@ -404,4 +389,29 @@ end
 
 @testset "no perturbation, no allocation" begin
     @test partitioned_bytes(plastic_net(), true) == 0
+end
+
+@testset "a multi-receptor synapse, delays: $delays" for delays in (:none, :common, :different)
+    build() = begin
+        Random.seed!(1)
+        E = GLIF(; N = 96, name = "E", param = GLIFParameter(1), synapse = alpha_synapse())
+        delaytime = delays === :none ? nothing : delays === :common ? fill(1.0f0, 500) : Float32.(rand(5:15, 500) ./ 10)
+        EE = SpikingSynapse(E, E; i = rand(1:96, 500), j = rand(1:96, 500), w = fill(20.0f0, 500), receptor = rand(1:2, 500), delaytime, name = "EE")
+        monitor!(E, :fire; RATE_SIZE...)
+        return network([E], [EE], [PoissonStimulus(E, :r1; param = PoissonFixed(rate = 2kHz, μ = 150.0f0))])
+    end
+    lower = LocalPerturbation((; P, t, kwargs...) -> (P[1].v .-= 0.1f0))
+    A = serial_with(build(), lower; plastic = false)
+    B = build()
+    pm = partition(B.P, B.C, B.S, 2; dt = PDT)
+    sim!(pm, 20.0f0; workers = 1, perturbation! = lower)
+    gather!(pm)
+    @test full_differences(A, B) == String[] && !isempty(fire_events(A.P[1])[1])
+
+    # the check that had to be told apart: delays that the function sets again
+    if delays !== :none
+        again = LocalPerturbation((; C, kwargs...) -> (C[1].param.dt = oftype(C[1].param.dt, NaN)))
+        C = build()
+        @test_throws "sets the delays of the synapse EE again" sim!(partition(C.P, C.C, C.S, 2; dt = PDT), 1.0f0; workers = 1, perturbation! = again)
+    end
 end

@@ -360,39 +360,8 @@ end
 
 
 
-# ---- models whose partitions have run ------------------------------------------------------------------------------------------
-# A partitioned run (`partition`, more than one partition) works on copies of the model: the original objects keep the state at the start of the run until
-# `gather!`. They are marked while they are older than the partitions, and `SNNsave` refuses them. The table holds the identity of the populations and weak
-# references to them, so that it keeps no model alive.
-
-const _OLDER_THAN_PARTITIONS = Dict{UInt,WeakRef}()
-
-function _mark_older_than_partitions!(populations)
-    filter!(entry -> entry.second.value !== nothing, _OLDER_THAN_PARTITIONS)         # forget the models that are gone
-    for p in populations
-        _OLDER_THAN_PARTITIONS[objectid(p)] = WeakRef(p)
-    end
-    return nothing
-end
-
-_unmark_older_than_partitions!(populations) = foreach(p -> delete!(_OLDER_THAN_PARTITIONS, objectid(p)), populations)
-
-function _is_older_than_partitions(p)
-    entry = get(_OLDER_THAN_PARTITIONS, objectid(p), nothing)
-    return entry !== nothing && entry.value === p
-end
-
 # A model whose partitions have run since its last `gather!` is not saved: the file would hold the state before the run, and nothing would tell.
-function _check_gathered(model)
-    model isa NamedTuple || return nothing
-    isempty(_OLDER_THAN_PARTITIONS) && return nothing
-    for c in _model_components(model)
-        c isa AbstractPopulation && _is_older_than_partitions(c) && throw(ArgumentError(
-            "save_model: the population $(c.name) belongs to a model whose partitions have run since the last `gather!`: it holds the state before the " *
-            "run. Call `gather!(pm)` first, then save the model"))
-    end
-    return nothing
-end
+_check_gathered(model) = model isa NamedTuple && get(model, :time, nothing) isa Time ? _check_state_is_whole(model.time, "save_model") : nothing
 
 """
     SNNsave(model; path, name, info, suffix = "", config = nothing, type = :all, count = 0, kwargs...)

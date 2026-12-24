@@ -79,7 +79,7 @@ end
         c.param.delaytime = delays isa Number ? [delays] : delays
         before = state_in_flight(c)
         # shortened by the exchange period the delays would fit
-        @test_throws "65535" partition([pre, post], [c], [], 2; dt = DT_EXACT, exchange)
+        @test_throws "65535" ASM.partition([pre, post], [c], [], 2; dt = DT_EXACT, exchange)
         @test isequal(state_in_flight(c), before)
     end
 end

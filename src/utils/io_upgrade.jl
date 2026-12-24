@@ -107,10 +107,11 @@ end
 # the sub-row pointers refer to the arrays of the saved session and the gate restarts: an empty `ChunkPtr` is rebuilt on first use
 JLD2.rconvert(::Type{ChunkPtr}, ::NamedTuple) = ChunkPtr()
 
-# the clock: the stored time, step counter and dt; files of format 3 also hold the base of the time grid
+# the clock: the stored time, step counter and dt; files of format 3 also hold the base of the time grid, and the count of the runs
 function JLD2.rconvert(::Type{Time{FT}}, nt::NamedTuple) where {FT}
     clock = Time{FT}(nt.t, nt.tt, nt.dt)
     haskey(nt, :t0) && ((clock.t0, clock.tt0) = (nt.t0, nt.tt0))
+    haskey(nt, :nruns) && ((clock.nruns, clock.is_in_partitions) = (nt.nruns, nt.is_in_partitions))
     return clock
 end
 

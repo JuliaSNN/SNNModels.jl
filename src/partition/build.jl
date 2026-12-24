@@ -49,13 +49,21 @@ function _check_stimulus_in_model(s, P, ids)
     return nothing
 end
 
-# Exchange period in steps: 1 in `:in_step` mode; in `:block` mode at most the smallest delay, which must not be zero.
-function _exchange_period(C, exchange::Symbol, D, dt)
-    if exchange === :in_step
-        D === :auto || D == 1 || throw(ArgumentError("partition: exchange = :in_step exchanges at every step, D must be :auto or 1"))
-        return 1
-    end
+function _check_has_populations(P)
+    isempty(P) && throw(ArgumentError("partition: the model has no population, there is nothing to split"))
+    return nothing
+end
 
+# A rule or an object that acts on synapses holds them; they must run too. Whether they are the same objects is checked on the partitions (`_check_wiring`).
+function _check_synapses_in_model(c, C)
+    (_is_transmitting(c) || c isa EmptySynapse) && return nothing
+    all(id -> any(x -> _is_transmitting(x) && x.id == id, C), c.targets[:synapses]) || throw(ArgumentError(
+        "partition: connection $(_owner_name(c)) ($(nameof(typeof(c)))) acts on a synapse that is not in the model"))
+    return nothing
+end
+
+# What the connections must have to exchange spikes by blocks.
+function _check_can_wait(C, dt)
     rates = [c.name for c in C if c isa RateReader]
     isempty(rates) || throw(ArgumentError(
         "partition: connection(s) $rates transmit rates, which have no delay: every partition needs the rates of the others in the step in which they are " *
@@ -69,6 +77,16 @@ function _exchange_period(C, exchange::Symbol, D, dt)
     isempty(undelayed) || throw(ArgumentError(
         "partition: synapse(s) $undelayed have zero delay: in :block mode a spike cannot reach another partition in the step it is " *
         "emitted; use exchange = :in_step"))
+    foreach(_check_no_spikes_in_flight, C)
+    return nothing
+end
+
+# Exchange period in steps: 1 in `:in_step` mode; in `:block` mode at most the smallest delay.
+function _exchange_period(C, exchange::Symbol, D, dt)
+    if exchange === :in_step
+        D === :auto || D == 1 || throw(ArgumentError("partition: exchange = :in_step exchanges at every step, D must be :auto or 1"))
+        return 1
+    end
     smallest = min_delay_steps(C, dt)
     smallest == typemax(Int) && (smallest = 1)       # no synapse: nothing to exchange
     period = D === :auto ? smallest : Int(D)
@@ -86,8 +104,11 @@ end
 Split a network into `nparts` partitions, to be run on as many threads with `sim!(pm, duration)` or `train!(pm, duration)`.
 
 The populations, connections and stimuli are copied into the partitions: the original objects are not modified by a run, except their
-records and their clock, and changing them after the call does not reach the partitions. [`gather!`](@ref) writes the state back. The clock can
+records and their clock, and changing them after the call does not reach the partitions. [`gather!`](@ref) writes the state back; until then the original
+model cannot be simulated, and once it has run by itself the partitions are out of date. The clock can
 be reset between two runs (`reset_time!`), but not changed otherwise: see [`run_partitioned!`](@ref).
+
+The name is not exported, since other packages export a function `partition` too: call `SNNModels.partition`.
 
 The components must be separate objects, as their constructors make them: two populations or two synapses with the same `id` (e.g. a `deepcopy`), an array
 or a mutable struct that two components hold and that a run may change, and a synapse or stimulus whose target vector was replaced after the
@@ -113,7 +134,7 @@ follows the same rules as with several partitions (see "Random numbers").
 - `assignment = nothing`: every partition owns a contiguous slice of every population. Otherwise, the partition of every neuron: one vector of numbers
   in `1:nparts` per population, in the order of the populations, or a `NamedTuple` with a vector per name of population for a model made by
   [`compose`](@ref), which sorts the populations by name. Every partition needs at least one neuron of every population (see "Neurons of the partitions").
-- `time`: clock of the model.
+- `time`: clock of the model. Give the vector form the clock of the serial runs: it tells whether the model has run without its partitions.
 
 # Neurons of the partitions
 An `assignment` places the neurons, for example those that are close in space or connected with short delays, without changing their numbers: the
@@ -197,8 +218,9 @@ EE = SpikingSynapse(E, E, :ge; conn = (p = 0.1, μ = 0.5))
 input = Stimulus(PoissonLayer(10Hz; N = 1000), E, :ge; conn = (p = 0.1, μ = 2.0))
 model = compose(; E, EE, input)
 monitor!(E, :fire)
-pm = partition(model, 4; dt = 0.125ms)
+pm = SNNModels.partition(model, 4; dt = 0.125ms)
 sim!(pm, 1s)                      # needs `julia -t 4`, or `workers = 1`
+gather!(pm)                       # the model has the state after 1 s
 ```
 """
 function partition(P::AbstractVector, C::AbstractVector, S::AbstractVector, nparts::Integer;
@@ -207,6 +229,7 @@ function partition(P::AbstractVector, C::AbstractVector, S::AbstractVector, npar
     dt = float_type(typeof(time))(dt)
     _check_streams(streams)
     _check_exchange(exchange)
+    _check_state_is_whole(time, "partition")
     assigned = assignment === nothing ? nothing : _assigned_neurons(P, nparts, assignment)
     nparts == 1 && return _unsplit_model(P, C, S, dt, exchange, streams, time)
 
@@ -235,12 +258,15 @@ function _plan_partition(P, C, S, slices; dt, exchange::Symbol, D, streams::Symb
 
     # the components one by one
     ids = Set(p.id for p in P)
+    _examine(() -> _check_has_populations(P), refusals, :populations)
     _examine(() -> _check_identifiers(P, C), refusals, :identifiers)
     foreach(c -> _examine(() -> _check_connection_in_model(c, ids), refusals, c), conns)
+    foreach(c -> _examine(() -> _check_synapses_in_model(c, conns), refusals, c), conns)
     foreach(s -> _examine(() -> _check_stimulus_in_model(s, P, ids), refusals, s), stims)
     # delays written into a synapse since its last step: its traces must have their final form before they are cut
     foreach(c -> c isa SpikingSynapse && _is_plastic(c) && _is_accepted(refusals, c) && _examine(() -> _ensure_pair_traces!(c), refusals, c), conns)
     # the smallest delay is known only for connections that can be split; the other options are checked in any case
+    exchange === :block && _all_accepted(refusals) && _examine(() -> _check_can_wait(conns, dt), refusals, :exchange)
     period = exchange === :in_step || _all_accepted(refusals) ? _exchange_period(conns, exchange, D, dt) : 1
 
     layouts = [_examine(() -> _population_layout_of(p), refusals, p) for p in pops]
@@ -318,7 +344,7 @@ function _split_model(plan)
     end
     return PartitionedModel(nparts, exchange, streams, D, dt, parts, pops, conns, stims, plan.stim_slots, slices, sources, outboxes, in_order, turnovers,
                             plan.monitors, map(_monitor_settings, pops), plan.conn_monitors, map(_monitor_settings, conns), plan.stim_monitors,
-                            map(_monitor_settings, stims), plan.layouts, plan.conn_layouts, time, 0, Bool[], false, false)
+                            map(_monitor_settings, stims), plan.layouts, plan.conn_layouts, time, 0, Bool[], :ready, time.nruns, false, false)
 end
 
 _is_monitored(x) = !isempty(get(x.records, :data, ()))
@@ -336,7 +362,7 @@ function _unsplit_model(P, C, S, dt::FT, exchange::Symbol, streams::Symbol, time
     return PartitionedModel(1, exchange, streams, 1, dt, [whole], pops, conns, stims, collect(eachindex(stims)),
                             Vector{NeuronList}[[1:Int(p.N)] for p in pops], Int[], Vector{Outbox}[], Bool[], WholeTurnover[],
                             Vector{MonitoredVariable}[], Dict{Symbol,Vector{Int}}[], Vector{MonitoredVariable}[], Dict{Symbol,Vector{Int}}[],
-                            Vector{MonitoredVariable}[], Dict{Symbol,Vector{Int}}[], PartitionLayout[], PartitionLayout[], time, 0, Bool[], false, false)
+                            Vector{MonitoredVariable}[], Dict{Symbol,Vector{Int}}[], PartitionLayout[], PartitionLayout[], time, 0, Bool[], :ready, time.nruns, false, false)
 end
 
 # Partition `p` of `network` (see `partition`: the parts of the model, the slices and what the partitions are cut from).
@@ -401,8 +427,6 @@ end
 _build_connection(c::Union{SpikeReader,RateReader}, layout, sliced, network, p, P) = sliced[c.id]
 _build_connection(::EmptySynapse, layout, sliced, network, p, P) = EmptySynapse()
 function _build_connection(c, layout, sliced, network, p, P)
-    ids = c.targets[:synapses]
-    all(id -> haskey(sliced, id), ids) || throw(ArgumentError("partition: $(nameof(typeof(c))) acts on a synapse that is not in the model"))
     post = network.index[c.targets[:post]]
-    return _slice_metaplasticity(c, layout, [sliced[id] for id in ids], P[post], network.slices[post][p])
+    return _slice_metaplasticity(c, layout, [sliced[id] for id in c.targets[:synapses]], P[post], network.slices[post][p])
 end

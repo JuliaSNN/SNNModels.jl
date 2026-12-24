@@ -21,7 +21,7 @@ function baseline_model(; monitors = [:v])
     return model
 end
 network_of(model) = network(PSM._args_model((), model)...)
-model_differences(A, B) = [serial_differences(network_of(A), network_of(B)); get_time(A.time) == get_time(B.time) ? String[] : ["clock"]]
+model_differences(A, B) = [full_differences(network_of(A), network_of(B)); get_time(A.time) == get_time(B.time) ? String[] : ["clock"]]
 
 inhibit = LocalPerturbation((; P, t, kwargs...) -> (t > 5 && (P[2].v .-= 0.1f0)))
 kick!(m) = (m.pop.E.v .-= 2.0f0)

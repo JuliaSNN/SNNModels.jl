@@ -146,6 +146,49 @@ end
     end
 end
 
+# The records start again at 0, those of the connections and stimuli too, whose recorders in the partitions have seen the time before the reset.
+@testset "warm-up, clear, reset, record: merge = $merge, last run of $last ms" for merge in (true, false), last in (20.0f0, 0.5f0)
+    build() = begin
+        net = ei_network(; delay = :het, ltp = STDPGerstner(), meta = EE -> [SynapseNormalization([EE]; param = MultiplicativeNorm(τ = 2ms))])
+        monitor!(net.C[1], [:W, :g]; sr = 1kHz)
+        monitor!(net.C[5], [:W1]; sr = 1kHz)
+        monitor!(net.S[1], [:g, :W]; sr = 1kHz)
+        monitor!(net.P[1], [:tabs]; sr = 1kHz)                                 # not stored in columns
+        net
+    end
+    function protocol!(net, clock, run!)
+        model = (; pop = net.P, syn = net.C, stim = net.S, time = clock)
+        run!(20.0f0)
+        clear_records!(model)
+        reset_time!(model)
+        run!(20.0f0)
+        reset_time!(clock)                                                      # without a clear: the older samples lie at negative times
+        run!(last)
+    end
+    A, clock = build(), Time()
+    protocol!(A, clock, duration -> run_serial!(A; chunks = [duration], plastic = true, time = clock))
+    B, clockB = build(), Time()
+    pm = partition(B.P, B.C, B.S, 3; dt = PDT, time = clockB)
+    protocol!(B, clockB, duration -> train!(pm, duration; workers = 1, merge))
+    gather!(pm)
+    @test full_differences(A, B) == String[]
+    for x in (B.C[1], B.C[5], B.S[1]), key in x.records[:data]
+        @test (x.records[:start_time][key], x.records[:end_time][key]) == (-20, last == 20 ? 20 : 0)
+    end
+end
+
+@testset "warm-up, reset, record: weights of rates that are updated" begin
+    build() = (net = mixed_network(; N = 64); foreach(c -> c isa RateSynapse && monitor!(c, [:W, :g]; sr = 1kHz), net.C); net)
+    durations = (10.0f0, 5.0f0, 0.5f0)
+    A, clock = build(), Time()
+    foreach(duration -> (reset_time!(clock); run_serial!(A; chunks = [duration], plastic = true, time = clock)), durations)
+    B, clock = build(), Time()
+    pm = partition(B.P, B.C, B.S, 3; dt = PDT, time = clock)
+    foreach(duration -> (reset_time!(clock); train!(pm, duration; workers = 1)), durations)
+    gather!(pm)
+    @test full_differences(A, B) == String[]
+end
+
 @testset "records cleared before the merge" begin
     net = recorded_network((E, I) -> monitor!(E, :fire))
     pm = partition(net.P, net.C, net.S, 2; dt = PDT)

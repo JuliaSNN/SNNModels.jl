@@ -26,6 +26,8 @@ targets(net) = copy(net.C[1].I)
         "one delay per synapse" => (; delay = :het, meta = only_turnover),
         "private noise after the events" => (; delay = :het, meta = only_turnover, stimuli = noise),
         "STDP" => (; delay = 8, meta = only_turnover, ltp = STDPGerstner()),
+        "a trace that the rule does not read" => (; delay = :het, meta = only_turnover, ltp = STDPTriplet(A3_minus = 0.0f0)),
+        "traces of an antisymmetric rule" => (; delay = :het, meta = only_turnover, ltp = STDPAntiSymmetric(A_x = 1.0f0, A_y = 1.0f0)),
         "stored efficacy" => (; delay = :het, meta = only_turnover, stp = MarkramSTPParameterEvent()),
         "deferred weights" => (; delay = :none, meta = only_turnover, ltp = strong_vstdp()),
         "deferred weights with delays" => (; delay = :het, meta = only_turnover, ltp = strong_vstdp(delay_uv = 0.7f0)),
@@ -112,6 +114,15 @@ end
     W .= nextfloat.(W)
     train!(pm, 100.0f0; workers = available_workers(3), pin = false)
     @test !isempty(differences(A, B, pm))
+end
+
+@testset "an event sees the rule and the ends of the synapse" begin
+    # the bounds of the weights are read from the rule, and whether the population projects onto itself from the targets
+    rule = STDPGerstner(Wmax = 7.0f0)
+    net = ei_network(; delay = :het, meta = only_turnover, ltp = rule)
+    whole = only(partition(net..., 2; dt = PDT).turnovers).rule.synapse
+    @test whole.LTPParam === net.C[1].LTPParam && whole.LTPParam.Wmax == 7
+    @test whole.targets == net.C[1].targets && whole.targets !== net.C[1].targets
 end
 
 @testset "several workers" begin

@@ -85,17 +85,18 @@ function _moved_back(T::Time, t::Float64, D::Int)
 end
 
 """
-    _advance_emissions!(pm, c, slice, lists)
+    _advance_emissions!(pm, c, slice, lists, nslots)
 
 Short-term state of `c`, which has just been copied from the slices, brought from the last spikes that they have seen to the end of the run, and the efficacies of the
-spikes in flight. `lists`: the spikes of the last steps, the most recent first; `slice`: delay parameter of a slice.
+spikes in flight. `lists`: the spikes of the last steps, at least those of the last period, the most recent first; `slice`: delay parameter of a slice; `nslots`:
+number of slots of the ring of `c`.
 """
-function _advance_emissions!(pm::PartitionedModel, c::SpikingSynapse, slice, lists)
+function _advance_emissions!(pm::PartitionedModel, c::SpikingSynapse, slice, lists, nslots::Int)
     _efficacy_travels(c) || return nothing
     param, vars, clock = c.param, c.STPVars, pm.parts[1].time
     vars.last_spike .= _moved_back.(Ref(clock), vars.last_spike, pm.D)
 
-    nslots, FT = length(lists), eltype(param.delaytime)
+    FT = eltype(param.delaytime)
     resize!(param.efficacy_ring, nslots)
     slot(m) = mod(-1 - m, nslots) + 1                       # of the step `m` steps back, as the spike lists (`_store_spike_ring!`)
     for m in pm.D:(nslots-1)                                # known to the slices
@@ -105,9 +106,10 @@ function _advance_emissions!(pm::PartitionedModel, c::SpikingSynapse, slice, lis
 
     advances = !isempty(pm.emission_rules) && pm.emission_rules[findfirst(x -> x === c, pm.conns)]    # as in the run, whatever the switch is now
     dt = _step_dt(c, pm.dt)
-    for m in min(pm.D, nslots)-1:-1:0                       # the last period, oldest step first
+    for m in pm.D-1:-1:0                                    # the last period, oldest step first
         spikes = lists[m+1]
-        efficacies = param.efficacy_ring[slot(m)] = fill(_no_efficacy(FT), length(spikes))
+        efficacies = fill(_no_efficacy(FT), length(spikes))
+        m < nslots && (param.efficacy_ring[slot(m)] = efficacies)
         advances || continue
         t = _time_steps_ago(clock, m)
         _emit_efficacies!(vars, c.STPParam, spikes, last -> _rounded_interval(t, last, dt), t)

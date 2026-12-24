@@ -280,3 +280,34 @@ end
     @test by_position.slices == pm.slices
     @test_throws "names the populations E, X, the model has E, I" partition(model, 3; dt = PDT, assignment = (; E = owners.E, X = owners.I))
 end
+
+# ---- partitions of very different size ------------------------------------------------------------------------------------------
+# The small partitions wait for the large one at every meeting: a missing meeting would let them read what is not written yet.
+
+unequal_owners(N, nparts) = [i <= 32(nparts - 1) ? cld(i, 32) + 1 : 1 for i in 1:N]
+
+function test_unequal(build; nparts = min(3, Threads.nthreads()), chunks = [30.0f0, 30.0f0], owners = unequal_owners, kwargs...)
+    A, B = run_serial!(build(); chunks, plastic = true), build()
+    gather!(run_partitions!(B, nparts; chunks, plastic = true, assignment = assign(B, nparts, owners), kwargs...))
+    @test full_differences(A, B) == String[] && length(fire_events(A.P[1])[1]) > 100
+    return nothing
+end
+
+@testset "several workers" begin
+    with_threads(2, "unequal and scattered partitions on several threads") do
+        @testset "unequal partitions, $exchange" for exchange in (:in_step, :block)
+            test_unequal(() -> ei_network(; N = 2400, delay = 2, ltp = STDPGerstner(), stp = MarkramSTPParameterEvent(τD = 60.0f0, τF = 200.0f0), μ_layer = 4.0); exchange)
+        end
+        @testset "unequal partitions, weights of rates that are updated and recorded in every step" begin
+            test_unequal(() -> begin
+                net = mixed_network(; N = 1200)
+                monitor!(net.C[findfirst(c -> c isa RateSynapse, net.C)], [:W]; sr = 1 / PDT, monitor_time = 70ms)
+                net
+            end)
+        end
+        @testset "by blocks of $D steps, scattered neurons, many spikes per step, unequal weights" for D in (2, 8)
+            build() = (net = ei_network(; N = 320, delay = D, μ_layer = 60.0); net.C[1].W .*= rand(Xoshiro(1), Float32, length(net.C[1].W)); net)
+            test_unequal(build; chunks = [16.0f0, 16.0f0], exchange = :block, owners = random_exact_owners)
+        end
+    end
+end

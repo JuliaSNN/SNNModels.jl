@@ -6,45 +6,37 @@ Purpose   split the model (`partition`), run it, and write the state back (`gath
 Inputs    the arguments of `sim!` / `train!`.
 Outputs   `_run_parallel!`, which returns the clock as the serial function does.
 
-Whether the model can be split is decided before anything is changed or a random number is drawn, by the checks of `partition` (`_plan_partition`). What comes
-after it is not guarded: an error during the construction, the run or `gather!` is an error of the call.
+Whether the model can be split is decided before anything is changed or a random number is drawn, by the checks of `partition` (`_plan_partition`) and by the
+construction of the partitions, which only reads the model (`_split_model`). What comes after it is not guarded: an error during the run or `gather!` is an error
+of the call.
 =#
 
 function _run_parallel!(plastic::Bool, P, C, S, dt::AbstractFloat, duration::Real, time::Time, perturbation!, pbar::Bool, neurons_per_thread, flush::Bool,
-                        parallel; exchange::Symbol, streams::Symbol, D)
+                        parallel; exchange::Symbol, streams::Symbol, D, pin)
     nparts = _number_of_partitions(parallel, neurons_per_thread)
+    _check_pin(pin)
     _check_exchange(exchange)
     _check_streams(streams)
     nsteps = _number_of_steps(dt, duration)
     serial() = _run!(plastic ? _train_step! : _sim_step!, P, C, S, dt, duration, time, perturbation!, pbar, neurons_per_thread, flush)
-    nparts == 1 && return serial()
+    (nparts == 1 || nsteps == 0) && return serial()
+    _check_state_is_whole(time, "sim!/train!")
 
     with_neurons_per_thread(neurons_per_thread) do
         refusals = Refusals()
         plan = _plan_partition(P, C, S, _aligned_slices(P, nparts, 16); dt, exchange, D, streams, time, refusals)
         _examine_perturbation!(refusals, perturbation!, plan)
+        pm = _all_accepted(refusals) ? _examine(() -> _split_model(plan), refusals, :construction) : nothing
         if !_all_accepted(refusals)
             _warn_serial(refusals.messages, nparts)
             return serial()
         end
 
         _warn_inexact_slices(plan.pops, plan.slices)
-        _run_and_gather!(_split_model(plan), nsteps; plastic, duration, pbar, perturbation!, flush_subnormals = flush)
+        run_partitioned!(pm, nsteps; plastic, duration, pbar, perturbation!, pin, flush_subnormals = flush)
+        gather!(pm)
         return time
     end
-end
-
-function _run_and_gather!(pm::PartitionedModel, nsteps::Int; kwargs...)
-    up_to_date = filter(!_is_older_than_partitions, pm.pops)
-    try
-        run_partitioned!(pm, nsteps; kwargs...)
-        gather!(pm)
-    catch
-        # the partitions are lost with this call: `save_model` must not ask for a `gather!` of them. A model marked before the call belongs to other partitions
-        _unmark_older_than_partitions!(up_to_date)
-        rethrow()
-    end
-    return nothing
 end
 
 # ---- arguments ------------------------------------------------------------------------------------------------------------------

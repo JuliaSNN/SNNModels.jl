@@ -71,8 +71,9 @@ synapses. `monitors[i]` are the recorded variables of population `i`, `monitor_s
 exchange period in steps, `nblocks` the number of periods completed, `emission_rules` whether the short-term rule of each connection followed
 the emitted spikes in the last run (`_follows_emissions`; empty before the first one),
 `time` the clock of the original model, `streams` the kind of random streams.
-`interrupted`: a run has started and not ended, i.e. it was stopped by an error. `is_perturbed`: a `perturbation!` has run,
-which may have changed the parameters too.
+`status`: `:ready`, `:running`, or `:failed` if a run was stopped by an error or an interrupt. `nruns`: the number of runs of the model (`time.nruns`) that the
+partitions have seen (`correspondence.jl`), `has_run` whether they have made a step. `is_perturbed`: a `perturbation!` has run, which may have changed
+the parameters too.
 """
 mutable struct PartitionedModel{FT<:AbstractFloat}
     const nparts::Int
@@ -101,6 +102,8 @@ mutable struct PartitionedModel{FT<:AbstractFloat}
     const time::Time{FT}
     nblocks::Int
     emission_rules::Vector{Bool}
-    interrupted::Bool
+    status::Symbol
+    nruns::Int
+    has_run::Bool
     is_perturbed::Bool
 end

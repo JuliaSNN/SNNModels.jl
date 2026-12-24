@@ -212,6 +212,7 @@ end
     pm = split_population(p)
     @test [(s = part.P[1].spikes; s.idx[1:s.n]) for part in pm.parts] == [[3], [8, 9, 32]]
     PSM._pop_clear!(p.fire, p.spikes)
+    pm.has_run = true                                                          # partitions without a step are not written back
     gather!(pm)
     @test p.spikes.idx[1:p.spikes.n] == [3, 40, 41, 64] == findall(p.fire)
 end
