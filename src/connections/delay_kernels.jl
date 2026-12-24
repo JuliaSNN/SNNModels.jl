@@ -1,4 +1,4 @@
-# Delays given by the user or drawn from a distribution (ms): a negative one is 0, with one warning for all of them.
+# Delays drawn from a distribution (ms): a negative one is 0, with one warning for all of them. One given by the user is an error (`_check_delay_values`).
 function _non_negative_delays(delays)
     wrong = findfirst(!isfinite, delays)
     wrong === nothing || throw(ArgumentError("the synaptic delays must be finite, got $(delays[wrong])"))
@@ -9,7 +9,7 @@ function _non_negative_delays(delays)
     return max.(delays, zero(eltype(delays)))
 end
 
-snn_kw_finalize(::Type{<:SpikingSynapseDelayParameter}, f::NamedTuple) = merge(f, (; delaytime = _non_negative_delays(f.delaytime)))
+snn_kw_finalize(::Type{<:SpikingSynapseDelayParameter}, f::NamedTuple) = merge(f, (; delaytime = _check_delay_values(f.delaytime)))
 
 # Kernels for a delay common to all synapses (`delaysteps` of length 1): every event of a step lands in the same ring column.
 # Bit-identical to the per-synapse loop: increments summed in emission order, no `@fastmath` (it would contract

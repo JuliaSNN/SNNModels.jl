@@ -99,11 +99,11 @@ function _resize_buffer!(param::SpikingSynapseDelayParameter, nslots::Int)
     return nothing
 end
 
-# Delays of the constructors: finite or not is checked with `dt` (`_delay_in_steps`), a negative one is an error here
+# Delays given by the user: finite or not is checked with `dt` (`_delay_in_steps`), a negative one is an error here
 function _check_delay_values(delays)
     k = findfirst(d -> !(d >= 0), delays)
     isnothing(k) || throw(ArgumentError(
-        "synaptic delays must be non-negative: found $(delays[k]) ms. For a distribution with negative values use a truncated one, e.g. `truncated(Normal(1.0, 1.0), 0.0, Inf)`"))
+        "synaptic delays must be non-negative: found $(delays[k]) ms"))
     return delays
 end
 
@@ -172,7 +172,7 @@ increment computed at emission is added to ``g_i`` at the arrival step (see `Spi
 - `conn`: either a `NamedTuple` of `sparse_matrix` options (`p` or `ρ`, `μ`, `σ`, `dist`, `rule`,
   `γ`, `kmin`) or an explicit `Npost x Npre` matrix (dense or sparse, any element type).
 - `delay_dist`: optional `Distribution`; one delay (ms) per synapse is drawn from it (stored once if all
-  drawn delays are equal, e.g. `Dirac(d)`). Negative delays are an `ArgumentError`. To give the delay of every pair, or to change the
+  drawn delays are equal, e.g. `Dirac(d)`). Negative draws are set to 0, with a warning. To give the delay of every pair, or to change the
   delays later, use [`set_delays!`](@ref).
 - `dt`: unused (kept for backward compatibility).
 - `LTPParam`: long-term plasticity rule (`STDPGerstner`, `STDPTriplet`, `STDPWeightDependent`,
@@ -313,7 +313,7 @@ function SpikingSynapse(
         param = SpikingSynapseParameter()
     else
         # delays have the precision of the synapse whatever the element type of `delay_dist`
-        delaytime = FT.(_check_delay_values(rand(delay_dist, length(W))))
+        delaytime = FT.(_non_negative_delays(rand(delay_dist, length(W))))
         # a delay common to all synapses is stored once (a new vector: `resize!` would keep the memory)
         length(delaytime) > 1 && allequal(delaytime) && (delaytime = delaytime[1:1])
         param = SpikingSynapseDelayParameter(; delaytime, VFT = Vector{FT}, MFT = Matrix{FT})

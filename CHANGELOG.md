@@ -159,7 +159,7 @@
 - `vSTDPParameter` with `dt` close to `τx`: the accumulator lost its digits within an epoch (weight change wrong by 67 % at `dt/τx` = 0.96 and `epoch = 25`). The epoch is shortened there; it is unchanged for `epoch = 10` and
   `dt/τx` below 0.9.
 - Values that a component cannot use are an `ArgumentError` when it is built: `Wmin > Wmax` and time constants that are not positive in the plasticity rules, target rates that are not positive in `AggregateScalingParameter`
-  (weights became `NaN`), a number of target rates other than the number of neurons in `AggregateScaling`, vectors of the wrong length in `MarkramSTPParameterHet`, and negative delays. At the first step: `dt > τ` in the rules with
+  (weights became `NaN`), a number of target rates other than the number of neurons in `AggregateScaling`, vectors of the wrong length in `MarkramSTPParameterHet`, and negative delays given explicitly. At the first step: `dt > τ` in the rules with
   Euler-integrated traces.
 
 ### Added: plasticity
