@@ -101,6 +101,7 @@ function _run!(step!::F, P, C, S, dt::AbstractFloat, duration::Real, time::Time,
     _check_run(time, nsteps, grid...)             # step counter and clock can hold the run
     _check_float32_times(S, grid[1])              # spike lists and intervals given in Float32
     _allocate_records!(P, C, S, dt, duration)
+    step! === _sim_step! && foreach(bring_weights_up_to_date!, C)   # deferred weight changes (`vSTDPParameter`): `sim!` delivers `W`
     start_time = get_time(time)
     dtr = Ref(dt)
     with_neurons_per_thread(neurons_per_thread) do

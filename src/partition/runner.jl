@@ -310,6 +310,7 @@ function _run_unsplit!(pm::PartitionedModel, nsteps::Int, duration, plastic::Boo
     _check_float32_times(S, grid[1])
     _allocate_records!(P, C, S, pm.dt, duration)
 
+    plastic || foreach(bring_weights_up_to_date!, C)      # as the serial `sim!`
     copy!(Random.default_rng(), rng)
     start = time_ns()
     loop! = pbar ? _run_pbar! : _run_loop!
@@ -335,6 +336,7 @@ function _run_split!(pm::PartitionedModel, nsteps::Int, duration, workers::Int, 
     _open_records!(pm, nsteps, duration)
     _mark_older_than_partitions!(pm.pops)                  # the original model is not changed by the run: `save_model` refuses it until `gather!`
     pm.interrupted = true
+    plastic || foreach(part -> foreach(bring_weights_up_to_date!, part.C), pm.parts)      # as the serial `sim!`
     progress = pbar ? _start_progress(pm, nsteps) : nothing
     elapsed = _run_workers!(pm, nsteps, workers, plastic, pin, progress, calls, flush)
     calls === nothing || _check_original(calls)

@@ -20,11 +20,9 @@
 
 ### Fixed (RESULTS CHANGE)
 
-- **`AggregateScaling`: the target sum `WT` grew without limit above `Wmax`, and fell without limit below the reachable sums** (changes results). The factor `1 - WT/Wmax` multiplied both directions of the change. It now bounds
-  the growth only, as `max(0, 1 - WT/Wmax)`; the decrease of a neuron above its target rate has no such factor, and `WT` stays at or above `n Wmin`, the smallest sum that the rescaling gives.
-  - *Who is affected*: every model with `AggregateScaling` whose neurons fire above their target rate at some time. The decrease is faster by the factor `1 / (1 - WT/Wmax)`: 1.1, 2 and 10 times at `WT` = 0.1, 0.5 and 0.9 `Wmax`
-    (at twice the target rate and `τe = 100ms`: -10 per second at any `WT`, before -9.2, -5.1 and -1.0). The growth below the target rate is bit-identical for `WT` between `n Wmin` and `Wmax`.
-    A rate estimate that fluctuates settles below the target rate, see the docstring of `AggregateScaling`.
+- **`AggregateScaling`: the target sum `WT` grew without limit above `Wmax`, and fell without limit below the reachable sums** (changes results). Above `Wmax` the factor `1 - WT/Wmax` is negative and reversed the rule: a neuron
+  above its target rate received more input. From `Wmax` on there is now no growth, and the decrease has the factor 1. `WT` stays at or above `n Wmin`, the smallest sum that the rescaling gives.
+  - *Who is affected*: neurons whose input sum starts, or is set, at `Wmax` or above, and neurons that fire above their target rate until `WT` reaches `n Wmin`. Between `n Wmin` and `Wmax` the results are bit-identical.
   - *How to recognise the error*: a neuron with an input sum above `Wmax` and a rate above its target received more and more input (from 500 to 1706 in 5 s with the defaults); after a period above the target
     rate the input of a silent neuron did not grow for a long time (38 s after 5 s at ten times the target rate).
 - **`SynapseNormalization` and `AggregateScaling` with negative weights** (changes results). The sums are now sums of absolute values and no weight changes its sign. `MultiplicativeNorm` left neurons with a negative sum
@@ -33,7 +31,8 @@
 - **`set_LTP!(syn, false)` stopped the time of the rule** (changes results). After `set_LTP!(syn, true)` a spike before the pause was paired with one after it as if the pause had not taken place. The traces now decay during the
   time that `train!` runs with the rule off, the spikes of that time leave no trace, and the filters of the potential (vSTDP, `iSTDPPotential`) go on following it. The same for `u` and `x` of `MarkramSTPParameterTimestep` with `set_STP!`.
   `sim!` does not change the state of a rule, as before. No cost while a rule is on.
-- **`vSTDPParameter` switched off with `set_LTP!` in `train!`** (changes results): spikes were transmitted without the potentiation since the last presynaptic spike. The current weight is transmitted.
+- **`vSTDPParameter` switched off with `set_LTP!` in `train!`** (changes results): spikes were transmitted without the potentiation since the last presynaptic spike. The current weight is transmitted. The same for `sim!` after `train!`,
+  which now brings the weights up to date once, at the start of the run.
 - **Delays given as a whole number of steps arrived one step late** (changes results) for 26 % of the delays above 2054 steps at `dt` = 0.02, 0.01 and 0.005 ms (from 41.08, 20.54 and 10.27 ms). The tolerance of the
   rounding now follows the precision of `Float32` at that number of steps. Same for multi-receptor synapses. Below 420 steps nothing changes.
 

@@ -477,3 +477,36 @@ end
         @test_throws "delaytime" refused(:delaytime, :param; delay)
     end
 end
+
+# ---- `sim!` between two runs of `train!` ----------------------------------------------------------------------------------------------------
+# A run of `sim!` starts with the current weights of the voltage rule, which defers its changes, in the partitions as in the serial simulation.
+
+const TRAIN_SIM_TRAIN = ((120, true), (120, false), (120, true))
+
+@testset "train!, sim!, train!: delay $delay, dt = $dt" for delay in (8, :het), dt in TIME_STEPS
+    build() = plastic_network((vSTDPParameter(; VOLTAGE...), NoSTP(), NoLTP()), delay)
+    # `build` seeds the random stream: a network runs to its end before the next one is built. `by_hand`: the weights are written back before `sim!`.
+    function serial_phases(; by_hand)
+        net, clock = build(), Time(; dt)
+        for (steps, plastic) in TRAIN_SIM_TRAIN
+            plastic || @test net.C[1].W != PSM.plasticity_value(net.C[1], :W)        # changes are pending
+            by_hand && !plastic && foreach(c -> c isa SpikingSynapse && sync_traces!(c), net.C)
+            run_serial!(net; chunks = in_ms((steps,), dt), plastic, dt, time = clock)
+            plastic || @test net.C[1].W == PSM.plasticity_value(net.C[1], :W)
+        end
+        return net
+    end
+    serial = serial_phases(; by_hand = false)
+    @test serial_differences(serial, serial_phases(; by_hand = true)) == String[]
+
+    period = exchange_periods(delay, dt)[2]
+    for nparts in (1, 3), exchange in ((;), (; exchange = :block, D = period))
+        net, time = build(), Time(; dt)
+        pm = partition(net.P, net.C, net.S, nparts; dt, time, exchange...)
+        for (steps, plastic) in TRAIN_SIM_TRAIN
+            (plastic ? train! : sim!)(pm, only(in_ms((steps,), dt)); workers = available_workers(nparts), pin = false)
+        end
+        gather!(pm)
+        @test (nparts, exchange, full_differences(serial, net)) == (nparts, exchange, String[])
+    end
+end

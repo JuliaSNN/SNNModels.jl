@@ -169,6 +169,7 @@ end
     _ts("vstdp_rewire", "syn/vstdp_rewire.jl")
     _ts("normalization_sign", "syn/normalization_sign.jl")
     _ts("aggregate_scaling_bounds", "syn/aggregate_scaling_bounds.jl")
+    _ts("sim_after_train", "syn/sim_after_train.jl")
 end
 
 # ── Transmission delays and plasticity ────────────────────────────────────────
