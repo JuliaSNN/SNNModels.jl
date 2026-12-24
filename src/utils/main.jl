@@ -93,6 +93,7 @@ function _run!(step!::F, P, C, S, dt::AbstractFloat, duration::Real, time::Time,
     _check_rates(P, grid[1])                      # rates that are not finite, negative, or above one spike per step
     _check_rates(S, grid[1])
     _allocate_records!(P, C, S, dt, duration)
+    step! === _sim_step! && foreach(bring_weights_up_to_date!, C)   # deferred weight changes (`vSTDPParameter`): `sim!` delivers `W`
     start_time = get_time(time)
     dtr = Ref(dt)
     _with_run_settings(neurons_per_thread) do

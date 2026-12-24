@@ -69,21 +69,18 @@ end
 function _forward_spike_ring!(c::SpikingSynapse, param::SpikingSynapseDelayParameter, Npost::Int)
     @unpack colptr, I, W, g = c
     ring = param.spike_ring
-    nslots = _dconst(param) + 1
+    d, nslots = _dconst(param), size(param.buffer, 2)     # d + 1 slots, or more while increments with a longer delay are in flight
     if length(ring) != nslots          # first call or new delay in steps: empty ring (spikes in flight dropped, as the buffer)
         resize!(ring, nslots)
         for k in eachindex(ring)
             ring[k] = Int32[]
         end
     end
-    # increments still in the buffer after a switch from the buffer path: delivered on their arrival step, then the buffer is released
+    # increments still in the buffer after a switch from the buffer path: delivered on their arrival step, then the buffer is released. The last
+    # column can hold one if the synapse with the longest delay was removed: all columns are delivered.
     buf = param.buffer
-    if size(buf, 1) > 0 && param.drain[1] == 0     # fresh from the buffer path: the d columns ahead hold increments
-        if nslots > 1
-            param.drain[1] = nslots - 1
-        else
-            param.buffer = zeros(eltype(buf), 0, nslots)
-        end
+    if size(buf, 1) > 0 && param.drain[1] == 0     # fresh from the buffer path
+        param.drain[1] = nslots
     end
     pos = param.pos[1]
     spikes = presynaptic_spikes(c)
@@ -91,7 +88,7 @@ function _forward_spike_ring!(c::SpikingSynapse, param::SpikingSynapseDelayParam
     resize!(cur, length(spikes))
     copyto!(cur, spikes)
     nxt = pos + 1 == nslots ? 0 : pos + 1
-    arr = ring[nxt+1]                  # emitted d steps ago ((pos - d) mod nslots); `cur` itself when d == 0
+    arr = ring[mod(pos - d, nslots)+1] # emitted d steps ago; `cur` itself when d == 0
     ptr = _syn_chunk_ptr(c.chunkptr, Npost, colptr, I, arr)
     _ring_deliver!(g, W, _efficacy_or_nothing(c), I, colptr, ptr, arr, Npost)   # function barrier on the efficacy
     if param.drain[1] > 0
@@ -131,9 +128,10 @@ end
         if length(ring) == ns && Npost > 0
             @unpack colptr, I, W = c
             buffer, pos = param.buffer, param.pos[1]
-            for a ∈ 1:(ns-1)
+            d = _dconst(param) >= 0 ? _dconst(param) : ns - 1
+            for a ∈ 1:d                                       # emitted a steps ago
                 list = ring[mod(pos - a, ns)+1]
-                off = mod(pos + ns - 1 - a, ns) * Npost       # column pos + d - a, d = ns - 1
+                off = mod(pos + d - a, ns) * Npost            # column pos + d - a
                 @inbounds for j ∈ list
                     for s ∈ colptr[j]:(colptr[j+1]-1)
                         buffer[off+I[s]] += W[s]
