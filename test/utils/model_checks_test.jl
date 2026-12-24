@@ -85,3 +85,14 @@ end
     end
     @test Matrix(matrix(c)) == A
 end
+
+@testset "Records of a population without neurons" begin
+    E = IF(N = 0)
+    monitor!(E, :v)
+    sim!([E]; duration = 1ms)
+    message = try; record(E, :v); ""; catch e; sprint(showerror, e); end
+    @test occursin("no elements", message)
+    F = IF(N = 2)
+    monitor!(F, :v)                                   # not simulated yet
+    @test occursin("holds no samples", try; record(F, :v); ""; catch e; sprint(showerror, e); end)
+end

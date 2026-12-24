@@ -178,6 +178,7 @@ function Population(param::HetRecParameter; N=100, kwargs...)
         r = rs_values,
         τd = τd_values,
         @symdict(rowptr, colptr, I, J, index, W)...,
+        kwargs...,
     )
 end
 

@@ -1263,6 +1263,10 @@ function _check_recorded(p, sym::Symbol)
     end
     start_time = get(p.records, :start_time, nothing)
     has_samples = start_time isa AbstractDict ? haskey(start_time, sym) : true
+    # a sampled variable of a population without neurons, or of a connection without synapses
+    if has_samples && p.records[sym] isa AbstractMatrix && size(p.records[sym], 1) == 0
+        throw(ArgumentError("`$sym` of $name was sampled but has no elements (no neurons or no synapses): there is nothing to read."))
+    end
     if !has_samples || (p.records[sym] isa AbstractArray && isempty(p.records[sym]))
         with_data = [k for k in _recorded_keys(p) if start_time isa AbstractDict && haskey(start_time, k)]
         throw(ArgumentError(
