@@ -81,6 +81,50 @@
 
 - `BalancedParameter`: the standard deviation of the rate noise as a function of `dt`, and the initial transient (18 % more excitatory spikes in the first second).
 - Turnover: the mean of the new weights is larger than `μ` because of the truncation (3.16 for `μ = 3`, 0.29 for `μ = 0.1`).
+### Fixed: analysis (changes results)
+
+- **`compute_cross_correlogram`, `compute_covariance_density`: the lag had the opposite sign** of the documented one. It is `t2 - t1`: a second train that fires 10 ms after the first has its peak at +10 ms. *Changes results*: mirror old lags (`lags -> -lags`); autocorrelograms are unchanged.
+- **`compute_covariance_density`: wrong chance level.** The expected number of pairs of two independent trains in a lag bin of width `Δ` is `λx λy Δ (T - |lag|)`. The function subtracted `λx λy n_bins Δ`, without the second factor `Δ` of the two counts
+  (`λ Δ` each), and did not take into account that fewer bins overlap at long lags. *Changes results*: at `bin_width = 1ms` by the fraction `|lag| / T` of the chance level; at another `bin_width` the subtracted value was wrong by the factor `1 / bin_width` (in ms).
+- **`FanoFactor`, `asynchronous_state`: one bin after the data was counted.** The elements of `interval` are now the bin edges, and only complete bins count: `0:100ms:1s` gives 10 bins (it gave 11, the last one empty if the data end at 1 s). *Changes results*: a regular train had the Fano factor 1 with 10 bins,
+  it is now 0; for `n` bins the excess was about (mean count) / n. The synchrony index changes in the same way. `bin_spiketimes` still has one bin per element. An interval without a complete bin is an `ArgumentError`.
+- **`average_firing_rate(spiketimes)` returned the matrix of the rates** (neurons x time); it returns one mean per neuron, over the bins between the edges, as documented. `is_attractor_state` uses the same mean: the last sample of the interval does not count any more (*changes results* slightly).
+- **`firing_rate` was `NaN` for bins longer than 10 `τ`** of the kernel: it is the mean rate in each bin (`alpha_kernel`).
+- **`firing_rate(populations)` without `interval`** made one time grid per population and returned the last one. All populations are on one grid, up to the last spike of all. *Changes results* for populations that stopped firing earlier (longer rates).
+- **`subpopulations`: stimuli with the same name** (the default name of all Poisson stimuli) overwrote each other; the entry of a name now has the neurons of all of them.
+- **`spatial_activity`**: `N = n` gave `n + 1` cells for some `n` (49, 98, ...), and neurons on the upper edge of the grid were in no cell; they belong to the last one. *Changes results* for neurons exactly on that edge.
+- **`perturbation_record(obj, :fire, ...)`**: the spikes of the first and of the last perturbed step were taken from the run without perturbation. They come from the perturbed run, and spikes outside the requested `interval` are not returned any more. *Changes results* in these steps.
+
+### Fixed: records (changes results)
+
+- **Wrong time axis after `clear_records!(obj, sym)`** and **after a run with another `dt`**: the new samples kept the start time of the deleted ones. *Changes results*: the time axis (`record`, `interpolated_record`). The warning on a new `dt` says which samples are deleted; records stored as snapshots
+  (`Float64` or integer variables) also start again, their samples were not evenly spaced.
+- **A record of `:W` (or another per-synapse variable) when the number of synapses changed**: `DimensionMismatch` in the middle of the run, or, with one synapse left, its value copied to all the rows. A record with samples of another size is now an `ArgumentError` at the start of the run that names the variable and
+  `clear_records!`; without samples the record takes the new size. Recorded synapse indices that do not exist any more are an `ArgumentError` too.
+- **Spikes of the last step before `reset_time!(model)` were recorded again** at time 0 when the records had been cleared. *Changes results*: the recorded spikes at time 0. The spikes are still delivered. For the same reason, flags `fire` set by hand before the first step are not recorded.
+- `record` of a variable with a single sample gives a message that says how to read it.
+- `monitor!` of a variable that is already recorded for other indices gives a warning (the new indices were ignored silently).
+
+### Fixed: saved models
+
+- **Models of different parameters shared a folder.** The name came from DrWatson's `savename`, which keeps 3 significant digits of a number and leaves out vectors, tuples, dictionaries, ...: `I = 100.01` and `I = 100.04` overwrote each other, and `load_model` and `load_or_run` returned the model of the other parameters.
+  `SNNfolder` now gives a different folder to every `info`: the readable name as before if it holds all the values exactly, else with a hash of the values appended (`net-I=100.0-seed=3-1f0c...`). `save_config` and `write_config(...; name)` use the same names.
+  - *Who is affected*: every project that saves models with parameters of more than 3 significant digits, or with parameters that are not numbers or strings. Compare `config.jl` in the folder with the parameters you expect.
+  - *Existing folders* are found under their old name. Their parameters (in `config.jl`) are compared with the requested ones: a model of other parameters is not returned (warning), and not overwritten: the new one goes to the folder with the hash.
+  - Files hold a fingerprint of `info` and `config`. Saving again for the same `info` with another `config` gives a warning.
+- **`load_or_run` returned the model the first time and `(model = ..., config = ...)` later.** It always returns the stored entries. *Changes the first call*: use `.model`. It accepts `count` and `suffix`, and throws an `ArgumentError` if the stored model has another `config` than the one given.
+- `config.jl` (`write_config`) is valid Julia for nested dictionaries, strings with quotes or `$`, matrices, empty containers and `Float32` numbers (`0.1f0`).
+- `data2model` writes the format entry into the file.
+
+### Fixed: composition and weights
+
+- `compose` with an argument that is not a component (`compose(; E, dt = 1)`) never returned; it is an `ArgumentError`.
+- One object under two names in `compose` was simulated twice per step; it is an `ArgumentError`.
+- A connection or stimulus whose population is not in the model gives a warning, also with `silent = true`.
+- `connect!` with weight 0 creates the synapse.
+- `NaN` weights are an `ArgumentError` in the constructors, `update_sparse_matrix!`, `connect!` and `update_weights!` (a random draw of `NaN` weights gave an empty connection).
+- `matrix` works for the connections without row pointers (`RateSynapse`, `SpikeRateSynapse`, `RateSpikeSynapse`, FORCE-type); `connect!` and `update_sparse_matrix!` on them say that their synapses are fixed.
+- `print_model` with names in Greek or other non-ASCII letters.
 
 ## 2.6.4 - 2026-12-23
 

@@ -148,6 +148,8 @@ function SpikingSynapse(
     _check_int32_count(Npost, "number of postsynaptic neurons")
     _check_int32_count(n, "number of synapses of one connection")
 
+    _check_weights(w)
+
     # CSC order: by presynaptic neuron, then postsynaptic neuron; a stable sort keeps equal pairs in input order
     perm = sortperm(Int64.(j) .* Int64(Npost) .+ Int64.(i); alg = MergeSort)
     I = Int32.(i[perm])
@@ -415,6 +417,12 @@ end
 # Guards of the operations that do not know the receptor and delay tables
 
 _check_rewirable(c) = nothing
+
+# connections without the row pointers that a change of the synapses needs
+const _FixedConnection = Union{RateSynapse,SpikeRateSynapse,RateSpikeSynapse,FLSparseSynapse,PINningSparseSynapse,FLSynapse,PINningSynapse}
+_check_rewirable(c::_FixedConnection) = throw(ArgumentError(
+    "the synapses of a $(nameof(typeof(c))) are fixed at construction: build a new one with the weights you need"))
+
 _check_rewirable(c::SpikingSynapse) = c.param isa SpikingSynapseReceptorParameter && throw(ArgumentError(
     "update_sparse_matrix! is not supported for a multi-receptor SpikingSynapse (its receptor and delay tables follow the synapse order)"))
 

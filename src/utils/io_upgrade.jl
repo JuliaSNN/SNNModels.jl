@@ -126,6 +126,68 @@ function JLD2.rconvert(::Type{T}, nt::NamedTuple) where {T<:GLIF}
 end
 
 
+# --- parameters of a file without fingerprint (SNNModels <= 2.6.4) ---
+
+# Whether the text of `info` in the `config.jl` of a folder of an earlier version is that of the parameters `info`; nothing if there is no such file.
+function _same_config_text(config_file, info)
+    isfile(config_file) || return nothing
+    lines = readlines(config_file)
+    first_line = findfirst(==("info = ("), lines)
+    isnothing(first_line) && return nothing
+    last_line = findnext(==(")"), lines, first_line)
+    isnothing(last_line) && return nothing
+    expected = sprint() do io
+        for (key, value) in _info_pairs(info)
+            string(key) in ("study", "models") && continue      # not written
+            _write_value_264(io, key, value, "    ")
+        end
+    end
+    return _sort_dict_lines(lines[(first_line+1):(last_line-1)]) == _sort_dict_lines(split(expected, '\n'; keepempty = false))
+end
+
+# the entries of a dictionary (consecutive lines `:key => value`) in alphabetical order
+function _sort_dict_lines(lines)
+    lines = filter(!isempty, String.(lines))
+    is_entry(line) = occursin(r"^\s*:.* => ", line)
+    first_entry = 1
+    for i in 1:(length(lines)+1)
+        i <= length(lines) && is_entry(lines[i]) && continue
+        sort!(view(lines, first_entry:(i-1)))
+        first_entry = i + 1
+    end
+    return lines
+end
+
+# `write_value` of SNNModels <= 2.6.4: the text to compare with, not always valid Julia
+function _write_value_264(io, key, value, indent = "", sign = "=")
+    if value isa Number
+        println(io, "$indent$key $sign $value,")
+    elseif value isa String
+        println(io, "$indent$key $sign \"$value\",")
+    elseif value isa Symbol
+        println(io, "$indent$key $sign :$value,")
+    elseif value isa AbstractRange
+        println(io, "$indent$key $sign $(first(value)):$(step(value)):$(last(value)),")
+    elseif value isa Union{Tuple,Array}
+        left, right = value isa Tuple ? ('(', ')') : ('[', ']')
+        println(io, "$indent$key $sign $left")
+        foreach(v -> _write_value_264(io, "", v, indent * "    ", ""), value)
+        println(io, "$indent$right,")
+    elseif value isa Dict
+        println(io, "$indent$key = Dict(")
+        for (k, v) in value
+            println(io, v isa Number ? "$indent    :$k => $v" : "$indent    :$k => \"$v\",")
+        end
+        println(io, "$indent),")
+    elseif value isa Union{Function,Type,Module}
+        println(io, "$indent$key $sign $value,")               # had no readable form
+    else
+        println(io, "$indent$key $sign $(value isa NamedTuple ? "" : nameof(typeof(value)))(")
+        foreach(f -> _write_value_264(io, f, getfield(value, f), indent * "    "), fieldnames(typeof(value)))
+        println(io, "$indent),")
+    end
+end
+
 # --- format version ---
 
 """
