@@ -313,3 +313,17 @@ end
         @test phase_bytes(pm.parts[2], Ref(PDT)) == 0
     end
 end
+
+@testset "the stream after `gather!` depends on the private streams of all partitions" begin
+    streams = map(0:2) do k
+        Random.seed!(1)
+        E = IF(; N = 128, name = "E")
+        net = network([E], [], [PoissonStimulus(E, :ge; param = PoissonFixed(rate = 2kHz, μ = 1.0f0))])
+        pm = partition(net..., 2; dt = PDT, streams = :independent)
+        sim!(pm, 1.0f0; workers = 1)
+        k > 0 && rand(last(only(pm.parts[k].noise)))                           # one more number from the stream of partition k
+        gather!(pm)
+        copy(Random.default_rng())
+    end
+    @test allunique(streams)
+end

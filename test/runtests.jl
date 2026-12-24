@@ -220,7 +220,10 @@ end
 
 # ── Partitioned runs (the checks that need several workers run with `julia -t N`, N > 1) ────
 @testset "Partition" verbose = true begin
+    _ts("partition_full_differences", "partition/full_differences_test.jl")
     _ts("partition_requests",     "partition/requests.jl")
+    _ts("partition_correspondence", "partition/correspondence.jl")
+    _ts("partition_threads",      "partition/threads.jl")
     _ts("partition_layout",       "partition/layout.jl")
     _ts("partition_identifiers",  "partition/checks/identifiers.jl")
     _ts("partition_shared",       "partition/checks/shared_objects.jl")
@@ -260,6 +263,7 @@ end
     _ts("partition_clock",        "partition/clock.jl")
     _ts("partition_single",       "partition/single_partition.jl")
     _ts("partition_records",      "partition/records.jl")
+    _ts("partition_random_models", "partition/random_models.jl")
     _ts("partition_allocations",  "partition/allocations.jl")
 end
 
