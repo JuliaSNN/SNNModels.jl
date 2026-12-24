@@ -198,6 +198,30 @@ end
     end
 end
 
+# Increments of removed pairs are in flight when the model is partitioned, and still so when the gathered model gets another time step, which drops them.
+@testset "another time step after a rewiring and a run in partitions" begin
+    build() = begin
+        net = plastic_network((NoLTP(), NoSTP(), NoLTP()), :het)
+        # the pairs that stay have 0.1 ms, one step with both time steps; the others 1 ms, 10 and 5 steps
+        net.C[1].param.delaytime .= [s <= 200 ? 0.1f0 : 1.0f0 for s in eachindex(net.C[1].W)]
+        net
+    end
+    rewire!(net, clock) = begin
+        run_serial!(net; chunks = in_ms((90,), 0.1f0), plastic = true, dt = 0.1f0, time = clock)
+        EE = net.C[1]
+        PSM.update_sparse_matrix!(EE, PSM.sparse(EE.I[1:200], PSM._presyn_index(EE)[1:200], EE.W[1:200], 300, 300))
+    end
+    serial = serial_run(build, (3,); dt = 0.1f0, prepare! = rewire!)
+    gathered, _ = gathered_run(build, 3, nothing; dt = 0.1f0, steps = (3,), prepare! = rewire!)
+    @test full_differences(serial, gathered) == String[]
+    for net in (serial, gathered)
+        param = net.C[1].param
+        @test any(!iszero, param.buffer) && (param.removed_delays, param.removed_steps) == ([1.0f0], [7])
+        PSM._delay_steps!(param, 0.2f0, 300)
+        @test iszero(param.buffer) && isempty(param.removed_delays)
+    end
+end
+
 @testset "threaded = serial: $name, delay $delay" for (name, rules) in PLASTIC, delay in (8, :het)
     delay === :het && rules[1] isa vSTDPParameter && continue
     build() = plastic_network(rules, delay)

@@ -229,6 +229,8 @@ function _columns_in_flight(param)
     return something(last, 0)
 end
 
+# The pending increments move to a buffer of `nslots` columns, the first of which is that of the next step. None is lost: `nslots` covers the last column that
+# holds one (`_columns_in_flight`).
 function _keep_increments!(param, nslots::Int)
     old, ncols = param.buffer, size(param.buffer, 2)
     new = zeros(eltype(old), size(old, 1), nslots)

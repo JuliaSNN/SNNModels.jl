@@ -100,20 +100,58 @@ end
     c.STPParam isa NoSTP || @test (c.STPVars.u, c.STPVars.x) == (reference.STPVars.u, reference.STPVars.x)
 end
 
+# The synapse `c` and the clock, written to a file and read again.
+function saved_and_loaded(c, clock)
+    loaded, loaded_clock = mktempdir() do dir
+        model = compose(; pre = Identity(N = length(c.fireJ), name = "pre"), post = Identity(N = length(c.fireI), name = "post"), c, time = clock, silent = true)
+        save_model(; model, path = dir, name = "rewired", info = (; v = 1))
+        file = load_model(dir, "rewired", (; v = 1))
+        model = hasproperty(file, :model) ? file.model : file
+        (model.syn.c, model.time)
+    end
+    # set by the loading of a model, not by the steps driven by hand
+    foreach(vars -> hasproperty(vars, :last_call) && (vars.last_call .= -Inf), (loaded.LTPVars, loaded.STPVars))
+    return loaded, loaded_clock
+end
+
 # A file written after the rewiring and before the next step, when the delays in steps are not known.
 @testset "a file with a rewired synapse, $(kind[1])" for kind in KINDS, kept in ([2, 4, 5], [2], Int[])
     whole = rewirable_synapse(kind; delays = [12, 5, 12, 5, 5, 9])
     clock = Time()
     deliveries!(whole, 1:5, BUSY; clock)
     keep_only(kept; twin = false)(whole)
-    loaded, loaded_clock = mktempdir() do dir
-        model = compose(; pre = Identity(N = 3, name = "pre"), post = Identity(N = 4, name = "post"), c = whole, time = clock, silent = true)
-        save_model(; model, path = dir, name = "rewired", info = (; v = 1))
-        file = load_model(dir, "rewired", (; v = 1))
-        model = hasproperty(file, :model) ? file.model : file
-        (model.syn.c, model.time)
-    end
-    foreach(vars -> hasproperty(vars, :last_call) && (vars.last_call .= -Inf), (loaded.LTPVars, loaded.STPVars))   # set by the loading, not by hand-driven steps
+    loaded, loaded_clock = saved_and_loaded(whole, clock)
     @test first(deliveries!(loaded, 6:40, BUSY; clock = loaded_clock)) == first(deliveries!(whole, 6:40, BUSY; clock))
     @test loaded.param.delaytime == whole.param.delaytime
+end
+
+# Increments that wait in the buffer keep the delay of the synapse that sent them, also when this synapse is gone: they follow the rule for a new time step. The first
+# synapse has a delay of 1.2 ms, 12 steps of 0.1 ms and 6 of 0.2 ms; that of the others is one step with both. Neuron 1 fires in step 2 and before the new time step.
+@testset "increments of a removed synapse and a new time step" begin
+    others = 2:6
+    install(c) = ASM.with_plasticity(c; LTP = QUIET_RULE)
+    run(new_dt, events) = first(deliveries!(service_synapse(; delays = [12, 1, 1, 1, 1, 1]), 1:40, Dict(2 => [1], new_dt - 1 => [1]);
+                                            events = Dict{Int,Function}(events...), dt = n -> n < new_dt ? 0.1f0 : 0.2f0))
+    remove = keep_only(others; twin = false)
+    sort_columns(c) = (ASM.update_sparse_matrix!(c); c)
+
+    # still in flight at the new time step: all increments are dropped, whenever the synapse was removed and whatever came after
+    for (new_dt, events) in ((6, [6 => remove]), (6, [4 => remove]), (14, [3 => remove]), (9, [3 => remove, 5 => sort_columns, 7 => keep_only(1:4; twin = false)]),
+                             (9, [3 => install, 5 => remove]), (9, [3 => remove, 5 => install]))
+        @test run(new_dt, events) == Dict((3, 2) => 2)
+    end
+    # arrived everywhere: the removed synapse has no effect any more
+    @test run(15, [3 => remove]) == Dict((3, 2) => 2, (14, 1) => 1, (15, 2) => 2)
+    # nothing was in flight when the synapse was removed
+    quiet = first(deliveries!(service_synapse(; delays = [12, 1, 1, 1, 1, 1]), 1:20, Dict(5 => [1]); events = Dict{Int,Function}(3 => remove), dt = n -> n < 6 ? 0.1f0 : 0.2f0))
+    @test quiet == Dict((6, 2) => 2)
+end
+
+@testset "a file between the removal and the new time step" begin
+    c = service_synapse(; delays = [12, 1, 1, 1, 1, 1])
+    clock = Time()
+    deliveries!(c, 1:3, Dict(2 => [1]); clock)
+    keep_only(2:6; twin = false)(c)
+    loaded, loaded_clock = saved_and_loaded(c, clock)
+    @test isempty(first(deliveries!(loaded, 4:40, Dict{Int,Vector{Int}}(); clock = loaded_clock, dt = n -> 0.2f0)))
 end

@@ -126,6 +126,7 @@ function _store_delay_buffer!(pm::PartitionedModel, c::SpikingSynapse, k::Int, s
         end
     end
     _add_last_period!(buffer, pm, c, source)
+    _forget_removed_delays!(param)                          # all increments were sent by the synapses of the slices
 
     param.buffer = buffer
     empty!(param.spike_ring)

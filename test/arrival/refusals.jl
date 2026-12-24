@@ -126,3 +126,25 @@ end
         @test_throws "tpre is monitored" run!(pre, post, c)
     end
 end
+
+# The rule is another one than the state was made for: refused before the rewiring has changed anything.
+@testset "a rule assigned to the field, then a rewiring" begin
+    pairs = ASM.SparseArrays.sparse([1, 2, 3, 1], [1, 1, 2, 2], Float32[1, 2, 4, 8], 5, 4)
+    more = ASM.SparseArrays.sparse([1, 2, 3, 4, 5], [1, 1, 2, 2, 3], Float32[1, 2, 4, 8, 16], 5, 4)
+    rewire(c) = ASM.update_sparse_matrix!(c, more)
+    turn_over(c) = ASM.synaptic_turnover!(c; p_values = zeros(Float32, length(c.W)), p_rewire = 0.5)
+    for change! in (rewire, ASM.update_sparse_matrix!, turn_over)
+        c = SpikingSynapse(Identity(N = 4), Identity(N = 5), :g; conn = pairs, LTPParam = STDPTriplet(A3_minus = 0.0, Wmax = 100.0), delay_dist = ASM.Uniform(0.5, 1.5))
+        clock = Time()
+        update_time!(clock, 0.1f0)
+        ASM.prepare_spikes!(c)
+        ASM.forward!(c, c.param, 0.1f0, clock)
+        plasticity!(c, c.param, 0.1f0, clock)
+        ASM.release_spikes!(c)
+
+        c.LTPParam = STDPTriplet(A3_minus = 0.1, Wmax = 100.0)            # reads a second trace, which is not stored
+        before = map(copy, (c.I, c.colptr, c.rowptr, c.W, c.param.delaytime, c.LTPVars.r1))
+        @test_throws "update_plasticity!" change!(c)
+        @test (c.I, c.colptr, c.rowptr, c.W, c.param.delaytime, c.LTPVars.r1) == before
+    end
+end

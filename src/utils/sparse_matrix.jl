@@ -624,13 +624,13 @@ in the second form every stored synapse keeps its values (its CSC position may c
 The plasticity variables are per neuron and are not affected, except the presynaptic traces of a synapse with a long-term rule and one delay per pair, which
 are per synapse and move with it (0 for a new synapse). Spikes in flight arrive through the new connectivity, except those of a synapse with one delay per pair,
 no rule and constant weights (see `SpikingSynapseDelayParameter`), which arrive where and as they were sent.
-If the time step changes too, before the next step of the synapse, the spikes in flight
-follow the rule for a new `dt` of the same docstring. For a `SpikingSynapse`, an efficacy
-`ρ` that is not stored stays not stored, `J`/`index` are rebuilt only if they were present or a
+If the time step changes while spikes are in flight, before or after the rewiring, they
+follow the rule for a new `dt` of the same docstring. For a `SpikingSynapse`, an efficacy `ρ` that is not stored stays not stored, `J`/`index` are rebuilt only if they were present or a
 rule needs them. A synapse with one delay per pair keeps one per pair, even if all of them are now equal.
 """
 function update_sparse_matrix!(c::S, W::SparseMatrixCSC) where {S<:AbstractConnection}
     _check_rewirable(c)
+    _check_traces_can_move(c)
     sync_weights!(c)   # per-synapse deferred state (vSTDPParameter snapshots) is not reordered: materialise it first
     old_I, old_J = copy(c.I), (has_transpose(c) ? copy(c.J) : _presyn_index(c))
     colptr, I, V = _csc_int32(W)
@@ -653,6 +653,7 @@ end
 
 function update_sparse_matrix!(c::S) where {S<:AbstractConnection}
     _check_rewirable(c)
+    _check_traces_can_move(c)
     sync_weights!(c)
     _columns_unchanged(c) && return _sort_columns!(c)
     Npost, Npre = length(c.rowptr) - 1, length(c.colptr) - 1
@@ -804,6 +805,7 @@ end
 function _remap_delays!(param, perm, nold)
     _has_pair_delays(param) || return nothing
     delays, old = param.delaytime, param.delaytime[1:nold]
+    _remember_removed_delays!(param, old[setdiff(1:nold, perm)])      # their increments in flight still arrive
     new_delay = isempty(old) ? 0.0f0 : allequal(old) ? old[1] : Float32(sum(old) / length(old))
     resize!(delays, length(perm))
     for s in eachindex(perm)

@@ -247,6 +247,7 @@ function synaptic_turnover!(
     μ = 3.0,
     p_values = nothing,
 ) where {S<:AbstractConnection}
+    _check_traces_can_move(C)
     sync_weights!(C)   # deferred weight updates (vSTDPParameter) are materialised before the synapses move
     expect_weight_changes!(C)
     p_values = isnothing(p_values) ? rand(Uniform(0, 1), length(C.W)) : p_values

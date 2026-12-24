@@ -54,6 +54,11 @@ _ensure_pair_traces!(c, ::AbstractSpikingSynapseParameter) = nothing
     return _change_trace_storage!(c, param)
 end
 
+# Before a rewiring, which moves the traces with their synapses: the rule must have those that it reads. Refused here, and not by the next step, because the arrays of
+# the synapse would then have been changed.
+_check_traces_can_move(c) = nothing
+_check_traces_can_move(c::SpikingSynapse) = (_has_pair_traces(c.param) && _ensure_pair_traces!(c); nothing)
+
 # The mark `pair_traces` is in the delay parameter, the traces are in the state of the rule: either, and the rule itself, may have been replaced by the user.
 @inline _have_one_entry_per_synapse(c) = _have_length(c.LTPVars, c.LTPParam, length(c.W), _presynaptic_traces(c.LTPVars)...)
 @inline _have_length(vars, rule, n) = true

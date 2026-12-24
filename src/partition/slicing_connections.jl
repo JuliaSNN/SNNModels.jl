@@ -176,7 +176,8 @@ function _delay_for_slices(c::SpikingSynapse, dt::AbstractFloat, shift::Int)
     if shift == 0
         # the arrays that `_delay_steps!` writes are copied; it replaces the buffer if its size changes
         q = _delay_parameter(p.delaytime; delaysteps = copy(p.delaysteps), dt = copy(p.dt), pos = copy(p.pos), drain = copy(p.drain),
-                             buffer = p.buffer, spike_ring = copy(p.spike_ring), efficacy_ring = copy(p.efficacy_ring), p.weights_change, p.pair_traces)
+                             buffer = p.buffer, spike_ring = copy(p.spike_ring), efficacy_ring = copy(p.efficacy_ring), p.weights_change, p.pair_traces,
+                             removed_delays = copy(p.removed_delays), removed_steps = copy(p.removed_steps))
         _delay_steps!(q, dt, length(c.fireI))
         return q
     end

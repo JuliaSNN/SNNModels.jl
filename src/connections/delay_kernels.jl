@@ -71,8 +71,14 @@ _holds_unseen_spikes(c, param::SpikingSynapseDelayParameter) = _is_plastic(c) &&
     if nslots > 1
         param.drain[1] = nslots - 1                       # the columns ahead of the present one
     else
-        param.buffer = zeros(eltype(buffer), 0, nslots)
+        _release_buffer!(param, nslots)
     end
+    return nothing
+end
+
+function _release_buffer!(param, nslots::Int)
+    param.buffer = zeros(eltype(param.buffer), 0, nslots)
+    _forget_removed_delays!(param)
     return nothing
 end
 
@@ -83,9 +89,39 @@ function _drain_buffer!(g, param)
         buffer[i, column] = 0
     end
     param.drain[1] -= 1
-    param.drain[1] == 0 && (param.buffer = zeros(eltype(buffer), 0, length(param.spike_ring)))
+    _count_removed_steps!(param)
+    param.drain[1] == 0 && _release_buffer!(param, length(param.spike_ring))
     return nothing
 end
+
+# ---- increments of synapses that have been removed ------------------------------------------------------------------------------------------
+# An increment in the buffer does not tell with which delay it was sent. A new time step needs this delay (`_keeps_delay_steps`), so that of a removed synapse is
+# kept until the last increment that it can have sent has arrived.
+
+# `delays` belong to synapses that are being removed, after a step of `param.dt` and before the next one.
+function _remember_removed_delays!(param, delays)
+    any(!iszero, param.buffer) || return nothing                  # nothing in flight
+    dt = param.dt[1]
+    for delay in unique(delays)
+        steps = _delay_in_steps(delay, dt)                        # a spike of the last step arrives in the `steps`-th step from now
+        steps > 0 || continue
+        push!(param.removed_delays, delay)
+        push!(param.removed_steps, steps)
+    end
+    return nothing
+end
+
+# at the end of a step
+@inline function _count_removed_steps!(param)
+    isempty(param.removed_steps) && return nothing
+    param.removed_steps .-= 1
+    arrived = findall(iszero, param.removed_steps)
+    deleteat!(param.removed_steps, arrived)
+    deleteat!(param.removed_delays, arrived)
+    return nothing
+end
+
+_forget_removed_delays!(param) = (empty!(param.removed_delays); empty!(param.removed_steps); nothing)
 
 # ---- one delay per pair, constant weights --------------------------------------------------------------------------------------------------
 

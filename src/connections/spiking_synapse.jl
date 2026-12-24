@@ -14,7 +14,7 @@ struct SpikingSynapseParameter <: AbstractSpikingSynapseParameter end
 Parameter of a `SpikingSynapse` with per-synapse transmission delays (not exported; built by
 the `SpikingSynapse` constructor when `delay_dist` is given). Each delay is rounded up to whole
 steps, `ceil(delay / dt)`, at the first `forward!` and whenever `dt` changes. If a new `dt` changes the number of steps of any delay, the spikes in flight are
-dropped; otherwise they arrive after the same number of steps.
+dropped; otherwise they arrive after the same number of steps. The delay of a removed synapse counts too, as long as an increment that it sent can be in `buffer`.
 
 One delay common to all synapses: the spike lists of the last steps wait in a ring, and the list that arrives is delivered with the
 weight ``W_{ij}`` and the efficacy ``\rho_{ij}`` of the arrival step; the plasticity rules read the same list (`arrival/spike_ring.jl`).
@@ -27,11 +27,11 @@ For weights that you change yourself during a run, call `SNNModels.expect_weight
 # Fields
 - `delaytime::Vector{FT}`: delay of each synapse (ms) in the CSC order of `W`, or one value common to all synapses.
 - `delaysteps::Vector{Int32}`: the same in steps of the `dt` of the last `forward!`; empty after a rewiring, until the next `forward!`.
-- `buffer::Matrix{FT}`: `Npost x (max(delaysteps) + 1)` ring of pending increments, indexed from `pos` (one delay per pair and constant weights). It keeps more
-  columns if increments with a longer delay were pending when the synapse was rewired; so does `spike_ring`.
+- `buffer::Matrix{FT}`: `Npost x nslots` ring of pending increments, indexed from `pos` (one delay per pair and constant weights; no rows otherwise). `nslots` is
+  `max(delaysteps) + 1`, or more if increments with a longer delay were pending when the synapse was rewired. It then stays so until the next rewiring or new `dt`.
 - `dt::Vector{FT}`: the step `delaysteps` was computed for (`NaN` before the first `forward!`).
 - `pos::Vector{Int}`: ring slot (0-based) of the current step.
-- `spike_ring::Vector{Vector{Int32}}`: spike lists of the last `max(delaysteps) + 1` steps (not if the increments wait in `buffer`).
+- `spike_ring::Vector{Vector{Int32}}`: spike lists of the last `nslots` steps, this one included (empty if the increments wait in `buffer`).
 - `drain::Vector{Int}`: steps left to deliver the increments of `buffer` after a change from the buffer to the spike lists.
 - `stored::Bool`: whether the spikes of the present step are in the ring, which has not turned yet; `false` between two steps.
 - `flags::Vector{Bool}`: scratch of `arriving_flags`.
@@ -39,6 +39,8 @@ For weights that you change yourself during a run, call `SNNModels.expect_weight
 - `weights_change::Bool`: whether something else than a plasticity rule changes the weights (`expect_weight_changes!`).
 - `pair_traces::Bool`: whether the long-term rule has one presynaptic trace per synapse (one delay per pair).
 - `idle::Int`: steps in which the short-term state does not advance yet, in a partition that gets the spikes late (`src/partition/arrival_state.jl`); 0 otherwise.
+- `removed_delays::Vector{FT}`, `removed_steps::Vector{Int32}`: delays (ms) of removed synapses whose increments can still be in `buffer`, and the number of steps
+  until the last of them has arrived.
 - `events::ArrivalEvents`: queues of the spikes in flight, which follow from the other fields (made again when a model is loaded).
 """
 SpikingSynapseDelayParameter
@@ -58,6 +60,8 @@ const SpikeRing = Vector{Vector{Int32}}   # spike lists of the last steps (arriv
     weights_change::Bool = false
     pair_traces::Bool = false
     idle::Int = 0
+    removed_delays::VFT = similar(delaytime, 0)
+    removed_steps::VIT = Int32[]
     events::ArrivalEvents{VFT} = ArrivalEvents{typeof(delaytime)}()
 end
 
@@ -74,15 +78,17 @@ function _drop_spikes_in_flight!(param::SpikingSynapseDelayParameter)
     empty!(param.spike_ring)
     empty!(param.efficacy_ring)
     param.buffer = zeros(eltype(param.buffer), size(param.buffer))
+    _forget_removed_delays!(param)
     return nothing
 end
 
 # Whether every delay has the same number of steps with `dt` as with the last time step, so that the spikes in flight keep their arrival steps. The delays are
-# those of the present synapses, also after a rewiring.
+# those of the present synapses, also after a rewiring, and those of removed synapses with increments in flight, which arrive although the synapse is gone.
 function _keeps_delay_steps(param::SpikingSynapseDelayParameter, dt::AbstractFloat)
     last_dt = param.dt[1]
     (isnan(last_dt) || last_dt == dt) && return true              # `NaN`: no step yet
-    return all(delay -> _delay_in_steps(delay, last_dt) == _delay_in_steps(delay, dt), param.delaytime)
+    same_steps(delay) = _delay_in_steps(delay, last_dt) == _delay_in_steps(delay, dt)
+    return all(same_steps, param.delaytime) && all(same_steps, param.removed_delays)
 end
 
 # The synapses have been rewired: their delays in steps are computed at the next step. `dt` stays, it is the time step of the spikes in flight.
@@ -680,6 +686,7 @@ function forward!(c::SpikingSynapse, param::SpikingSynapseDelayParameter, dt::Ab
     ptr = _delivery_chunk_ptr(c, Npost, spikes, Npost >> 2)
     # function barrier on the efficacy (vector or `nothing`) and on `ptr` (matrix or `nothing`)
     _forward_delay!(g, W, _efficacy_or_nothing(c), I, colptr, ptr, spikes, Npost, delaysteps, buffer, pos, nslots)
+    _count_removed_steps!(param)
     param.pos[1] = pos + 1 == nslots ? 0 : pos + 1
 end
 
