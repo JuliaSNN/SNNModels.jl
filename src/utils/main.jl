@@ -15,7 +15,7 @@ Simulate a network with plasticity for `duration` (ms) with time step `dt` (ms).
 3. for every population: `update_traces!`, `integrate!`, `plasticity!`, `record!`;
 4. for every connection: `update_traces!`, `forward!`, `plasticity!`, `record!`.
 The spike list of a population (`spike_index`) is built once per step and shared by its connections and recorder.
-A step that throws is a fatal error: discard the run.
+A step that throws is a fatal error: discard the run. A model whose partitions have run since the last [`gather!`](@ref) is an `ArgumentError`: its state is in them.
 
 `sim!` runs the same sequence without `update_traces!` and `plasticity!`, so weights and STP
 variables only change under `train!` (long-term STDP/iSTDP/vSTDP rules, short-term
@@ -48,9 +48,10 @@ plasticity, metaplasticity components).
   are those of the serial run, up to the rounding of the last bit in small slices (see [`partition`](@ref)). Each call splits the model again: use long runs.
   If the partitions do not support a component, a monitor or the `perturbation!` (which must be a [`LocalPerturbation`](@ref)), one warning names all of
   them and the run is serial. More partitions than threads or neurons, `neurons_per_thread > 0`, or a wrong option are an `ArgumentError`; so is `:auto`,
-  which is not available.
+  which is not available. A function declared [`LocalPerturbation`](@ref) that turns out not to be local is an error too.
 - `exchange = :in_step`, `streams = :replay`, `D = :auto`: options of [`partition`](@ref) for `parallel = n`; not used by a serial run. With another value the
   results may differ from the serial run, as described there.
+- `pin = :auto`: whether the threads of `parallel = n` are pinned to one core each, see [`run_partitioned!`](@ref); not used by a serial run.
 
 Recording buffers are sized before the loop from `duration` (see `monitor!`). If the model
 time is 0, a first sample of every record is taken before the first step.
@@ -85,10 +86,11 @@ function train!(
     exchange::Symbol = :in_step,
     streams::Symbol = :replay,
     D = :auto,
+    pin = :auto,
 ) where {TP<:AbstractPopulation,TC<:AbstractConnection,TS<:AbstractStimulus}
     dt = float_type(time)(dt)
     parallel === :off ||
-        return _run_parallel!(true, P, C, S, dt, duration, time, perturbation!, pbar, neurons_per_thread, flush_subnormals, parallel; exchange, streams, D)
+        return _run_parallel!(true, P, C, S, dt, duration, time, perturbation!, pbar, neurons_per_thread, flush_subnormals, parallel; exchange, streams, D, pin)
     return _run!(_train_step!, P, C, S, dt, duration, time, perturbation!, pbar, neurons_per_thread, flush_subnormals)
 end
 
@@ -100,6 +102,9 @@ function _run!(step!::F, P, C, S, dt::AbstractFloat, duration::Real, time::Time,
     nsteps = _step_count(duration, grid[1])
     _check_run(time, nsteps, grid...)             # step counter and clock can hold the run
     _check_float32_times(S, grid[1])              # spike lists and intervals given in Float32
+    _check_state_is_whole(time, "sim!/train!")    # not in partitions that have run
+    nsteps == 0 && return time                    # changes nothing, not even the buffers of the records
+    _count_run!(time)
     _allocate_records!(P, C, S, dt, duration)
     start_time = get_time(time)
     dtr = Ref(dt)
@@ -210,6 +215,8 @@ function train!(
     dt::AbstractFloat,
     T::Time,
 ) where {TP<:AbstractPopulation,TC<:AbstractConnection,TS<:AbstractStimulus}
+    _check_state_is_whole(T, "train!")
+    _count_run!(T)
     _train_step!(P, C, S, _dtarg(dt, Val(isconcretetype(TP) && isconcretetype(TC) && isconcretetype(TS))), T)
     return nothing
 end
@@ -302,7 +309,7 @@ Each step runs:
 3. for every population: `integrate!(p, p.param, dt)`, `record!`;
 4. for every connection: `forward!(c, c.param, dt, T)`, `record!`.
 The spike list of a population (`spike_index`) is built once per step and shared by its connections and recorder.
-A step that throws is a fatal error: discard the run.
+A step that throws is a fatal error: discard the run. A model whose partitions have run since the last [`gather!`](@ref) is an `ArgumentError`: its state is in them.
 
 No plasticity is applied: `sim!` never calls `update_traces!` or `plasticity!`, so weights
 and short-term plasticity variables stay constant even if a synapse carries an `LTPParam`
@@ -335,9 +342,10 @@ or `STPParam`. Use [`train!`](@ref) for plastic networks.
   are those of the serial run, up to the rounding of the last bit in small slices (see [`partition`](@ref)). Each call splits the model again: use long runs.
   If the partitions do not support a component, a monitor or the `perturbation!` (which must be a [`LocalPerturbation`](@ref)), one warning names all of
   them and the run is serial. More partitions than threads or neurons, `neurons_per_thread > 0`, or a wrong option are an `ArgumentError`; so is `:auto`,
-  which is not available.
+  which is not available. A function declared [`LocalPerturbation`](@ref) that turns out not to be local is an error too.
 - `exchange = :in_step`, `streams = :replay`, `D = :auto`: options of [`partition`](@ref) for `parallel = n`; not used by a serial run. With another value the
   results may differ from the serial run, as described there.
+- `pin = :auto`: whether the threads of `parallel = n` are pinned to one core each, see [`run_partitioned!`](@ref); not used by a serial run.
 
 Recording buffers are sized before the loop (see `monitor!`). If the model time is 0, a first
 sample of every record is taken before the first step. Simulations can be continued by
@@ -375,10 +383,11 @@ function sim!(
     exchange::Symbol = :in_step,
     streams::Symbol = :replay,
     D = :auto,
+    pin = :auto,
 ) where {TP<:AbstractPopulation,TC<:AbstractConnection,TS<:AbstractStimulus}
     dt = float_type(time)(dt)
     parallel === :off ||
-        return _run_parallel!(false, P, C, S, dt, duration, time, perturbation!, pbar, neurons_per_thread, flush_subnormals, parallel; exchange, streams, D)
+        return _run_parallel!(false, P, C, S, dt, duration, time, perturbation!, pbar, neurons_per_thread, flush_subnormals, parallel; exchange, streams, D, pin)
     return _run!(_sim_step!, P, C, S, dt, duration, time, perturbation!, pbar, neurons_per_thread, flush_subnormals)
 end
 
@@ -401,6 +410,8 @@ function sim!(
     dt::AbstractFloat,
     T::Time,
 ) where {TP<:AbstractPopulation,TC<:AbstractConnection,TS<:AbstractStimulus}
+    _check_state_is_whole(T, "sim!")
+    _count_run!(T)
     _sim_step!(P, C, S, _dtarg(dt, Val(isconcretetype(TP) && isconcretetype(TC) && isconcretetype(TS))), T)
     return nothing
 end

@@ -6,8 +6,8 @@ Purpose: the time of a model, exact for any run length. The integer step counter
 from it at every step and is never accumulated, so it carries no error that grows with the run.
 
 Inputs: the time step `dt` of every call of `update_time!`.
-Outputs: `Time` and its readers (`get_time`, `get_step`, `get_dt`, `get_interval`), its writers (`update_time!`, `reset_time!`), and
-the time grid and step count of a run (`_time_grid`, `_elapsed`, `_step_count`, `_check_run`) used by the loop of `sim!` and `train!`.
+Outputs: `Time` and its readers (`get_time`, `get_step`, `get_dt`, `get_interval`), its writers (`update_time!`, `reset_time!`), the
+count of the runs of a model (`_count_run!`, `_check_state_is_whole`), and the time grid and step count of a run (`_time_grid`, `_elapsed`, `_step_count`, `_check_run`) used by the loop of `sim!` and `train!`.
 Every limit (`dt`, duration, Int64 counter, resolution of the Float64 time) is an `ArgumentError` raised before it is crossed.
 
 The time grid. A base `(t0, tt0)` and the step `dt` define the time of every later step, with `n = tt - tt0`:
@@ -112,6 +112,8 @@ the written values; for an earlier time see [`reset_time!`](@ref).
 - `dt::FT`: time step (ms) of the last update. Writing it rebuilds the time grid; the next `update_time!` sets it to the step of the run.
 - `t0`, `tt0`, `dt64`, `steps_per_ms`: base of the time grid: `t[1] = t0 + (tt[1] - tt0) / steps_per_ms`, or
   `t0 + (tt[1] - tt0) * dt64` if 1 ms is not a whole number of steps (`steps_per_ms = 0`). `dt64` is the decimal value of `dt`.
+- `nruns`, `is_in_partitions`: number of runs of the model on this clock, serial or partitioned, and whether the partitions that made the last one
+  still hold its result (see [`gather!`](@ref)). A reset of the clock does not change them.
 
 # Example
 ```julia
@@ -129,10 +131,12 @@ mutable struct Time{FT<:AbstractFloat}
     tt0::Int64
     dt64::Float64
     steps_per_ms::Float64
+    nruns::Int
+    is_in_partitions::Bool
 
     # the values of `t` and `tt` are taken as they are (also those of a file written with a Float32 clock)
     function Time{FT}(t::AbstractVector{<:Real}, tt::AbstractVector{<:Integer}, dt::Real) where {FT<:AbstractFloat}
-        T = new{FT}(Vector{Float64}(t), Vector{Int64}(tt), FT(dt), 0.0, 0, _time_grid(dt)...)
+        T = new{FT}(Vector{Float64}(t), Vector{Int64}(tt), FT(dt), 0.0, 0, _time_grid(dt)..., 0, false)
         return _set_base!(T)
     end
 end
@@ -189,7 +193,8 @@ beginning of every `sim!`/`train!` step, before the stimuli. When `dt` changes, 
 clock continues from its current time and counter. No allocation while `dt` stays the same. An `ArgumentError`
 is thrown instead of passing the limit of the counter.
 
-The second method copies the whole clock `other` (time, counter, `dt`) into `T`; the two may have different precisions.
+The second method copies the time, the counter and `dt` of the clock `other` into `T`; the two may have different precisions. The runs of the
+model are those of `T`, as before.
 """
 function update_time!(T::Time{FT}, dt::AbstractFloat) where {FT}
     (FT(dt) == T.dt && T.t[1] == _grid_time(T)) || _rebase!(T, FT(dt))
@@ -213,6 +218,23 @@ function reset_time!(T::Time)
     T.t0, T.tt0 = 0.0, 0
     return nothing
 end
+
+## Runs of the model
+# Partitions (src/partition/) are copies of a model. The clock, which the model and its partitions have in common, tells whether they still belong
+# together: every run that changes the state of the model increases `nruns`, and `partition` and the partitioned runs keep the number that they have seen.
+# While the state is in the partitions, the original model holds that of an earlier time.
+
+# A run of the serial loop starts on this clock. Counted at its start: a run that fails has changed the model too.
+@inline function _count_run!(T::Time)
+    T.nruns += 1
+    return nothing
+end
+
+# `what` would use the state of the model: refused while this state is in the partitions.
+@inline _check_state_is_whole(T::Time, what::String) = T.is_in_partitions ? _state_in_partitions_error(what) : nothing
+@noinline _state_in_partitions_error(what) = throw(ArgumentError(
+    "$what: the partitions of this model have run since the last `gather!`: the model holds the state before their run. Call `gather!(pm)` first (if the " *
+    "partitions are lost, or were stopped by an error, build or load the model again)"))
 
 ## Readers
 
