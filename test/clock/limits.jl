@@ -122,10 +122,12 @@ end
     @test SNNModels._check_int32_count(2^31 - 2, "number of neurons") == 2^31 - 2
 end
 
-@testset "Delays beyond an Int32 number of steps" begin
+# `UInt16`: the steps of a `SpikingSynapse` (test/arrival/delay_limit.jl); `Int32`: those of a multi-receptor synapse
+@testset "Delays beyond the largest number of steps, stored as $Stored" for (Stored, too_long) in (UInt16 => 7e3, Int32 => 3e8)
     for FT in (Float32, Float64)
-        @test SNNModels._delay_in_steps(FT(1.5), FT(0.1)) === Int32(15) && SNNModels._delay_in_steps(FT(0), FT(0.1)) === Int32(0)
-        @test all(d -> occursin("synaptic delay", _error_message(() -> SNNModels._delay_in_steps(FT(d), FT(0.1)))), (3e8, Inf, NaN))
+        in_steps(delay) = SNNModels._delay_in_steps(Stored, FT(delay), FT(0.1))
+        @test in_steps(1.5) === 15 && in_steps(0) === 0
+        @test all(d -> occursin("synaptic delay", _error_message(() -> in_steps(d))), (too_long, Inf, NaN))
     end
     E = IF(N = 2)
     syn = SpikingSynapse(E, E, :ge; conn = [0 1; 1 0], delay_dist = SNNModels.Dirac(3.0f8))
