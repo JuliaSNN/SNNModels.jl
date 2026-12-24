@@ -34,6 +34,53 @@
 ### Documentation
 
 - `Tripod`: with synaptic input the scheme is of first order (it was described as second order), with the size of the error; the exponential of the soma is `(1 + x/256)^256`, with the size of its effect; the largest time step.
+- **`compute_connections` gave fewer connections than asked** (changes results). With `type = :gaussian` the mean probability is `ϵ p`, but probabilities above 1 at the centre of a narrow profile were
+  cut in the draw and lost. The cut is now compensated: the top of the profile is flat at probability 1 and the profile is wider, so that the mean is `ϵ p`; a warning gives the fraction of pairs with probability 1.
+  - *Who is affected*: calls with `ϵ p` above about `π σx σy / (Lx Ly)`. In a box of 0.936 x 0.464 mm: 0.10 obtained 0.095 and 0.395 obtained 0.19 at σ = 0.1 mm; 0.395 obtained 0.36 and 0.79 obtained 0.52 at σ = 0.2 mm; 0.79
+    obtained 0.75 at σ = 0.4 mm.
+  - *All `:gaussian` calls*: the probabilities were 1 % too low, (199/200)^2, because the two edges of the periodic box, which are the same place, were both counted in the mean of the profile.
+  - *How to recognise it*: `maximum(P) > 1` in the returned `P`. `P` now holds the probabilities used for the draw, also for `:critical_distance` (it was 0).
+  - An `ArgumentError` is thrown if `ϵ p` cannot be reached: above 1, or above the fraction of the box where the profile is not 0 (0.18 at σ = 0.05 mm and 0.61 at σ = 0.1 mm in the box above).
+  - `:critical_distance`: a short-range or long-range probability above 1 is an `ArgumentError` that gives the largest possible `p` (the excess was lost). For `dc` above half of the shorter side of the box, the area of the short range is that of the disc
+    on the periodic box (it was `π dc²`, larger than the real one).
+  - An unknown `spatial.type` is an `ArgumentError` (it returned `nothing`). `grid_size` can be given in `Float64`.
+- **`ActivityDependentTurnover` moved too many synapses** (changes results). All synapses at or below the `fraction`-quantile of the co-activity moved, with all their ties: 75 % instead of 10 % with half of the neurons silent, 100 % without activity.
+  Exactly `round(fraction * n)` of the `n` synapses are now selected, those with the lowest co-activity, ties at random. The count without ties can differ by one from before.
+- **Turnover created autapses** (changes results) in recurrent `SpikingSynapse`s, which are built without them. If a presynaptic neuron has fewer free targets than selected synapses, those with the lowest co-activity move (it was the first ones in storage order).
+- **Turnover ignored the weight bounds of the long-term rule** (changes results for synapses with `Wmin`, `Wmax`). The new weights are drawn between the bounds.
+- **Order of the connections** (changes results): `compose` puts the rules that act on whole synapses (`SynapseNormalization`, `AggregateScaling`, `Turnover`) after all synapses. They were sorted by name with them, so that a rule whose name comes before that of
+  its synapse ran before the plasticity of the step.
+- **Order of the stimuli** (changes results for models with several stimuli of the same name, e.g. the default `"Poisson"`): `compose` sorts them by name and key. Stimuli of the same name came in an order that changed when an unrelated component was added, and with it the
+  random numbers of each stimulus at a fixed seed.
+- **`compose` without `name` drew the name from the random stream of the simulation** (changes results of models composed without a name after `Random.seed!`), as `save_config` and `data2model` did. Names have their own source of randomness.
+- **`:LogNormal` weights with a negative `μ`** (changes results). `μ` is the mean of the logarithm, so a negative one means a median below 1. It was read as a sign: the weights were negative with the median `exp(|μ|)`. They are now positive with the median `exp(μ)`. For negative
+  weights use the new keyword `sign = -1` of the connectivity, valid for every distribution. The other distributions keep the sign of `μ`.
+- **`sample_spikes` with bins that are not a whole number of `dt`** (changes results): the last fraction of every bin was dropped and the time axis shrank (bins of 1 ms with `dt = 0.3`: 10 % shorter, 10 % fewer spikes). A sub-step that overlaps several bins now has their mean rate. Results for whole ratios are
+  unchanged.
+- **`infer_spikes` never used the last sub-step of a bin** when the rounding of `dt` was unfavourable (10 ms bins with `dt = 0.1f0`: 99 of 100 sub-steps) (changes results in these cases). For other ratios the sub-steps are counted from the start of the interval.
+- **A current into an `Identity` population was lost** if a spike list or Poisson stimulus was connected to the same population (changes results).
+
+### Changed: wrong input is an error
+
+- `neurons` of `PoissonStimulus` and `CurrentStimulus` can be a Boolean mask with one entry per neuron. A mask was read as the indices 0 and 1, and an index outside the population was accepted: the stimulus wrote outside the vectors of the population
+  (wrong results or a crash). Both, and a mask of another length, are an `ArgumentError`. A neuron given twice receives two independent trains from `PoissonStimulus`, and is an error for `CurrentStimulus`.
+- `indices`, `update_weights!`, `presynaptic` and `postsynaptic` accept masks and check the indices in the same way.
+- `CurrentStimulus`: `I_base` and `α` of a `CurrentNoise` must have one entry per neuron. Shorter vectors, such as the empty default of `α`, were read beyond their end.
+- `SpikeTimeStimulus` and `update_spikes!`: input neurons outside `1:N`, or lists of different lengths.
+- Rates that are negative, infinite or `NaN`, at construction, in `set_variable!` or at the start of a run; a vector of rates longer than the population. A `PoissonVariable` whose function returns `NaN` or `Inf` stops the run (a negative value means no input).
+- `RandomTurnover` and `ActivityDependentTurnover` without `rate` or `τ` (they rewired at every step), or with values that are not positive. A turnover rule on a multi-receptor synapse is refused when it is built; it threw after overwriting the synapse. On an empty synapse a rule does nothing
+  (`ActivityDependentTurnover` threw).
+- `rule = :PowerLaw` with a small `γ` threw an `InexactError`: the degree is limited before it is rounded.
+
+### New warnings
+
+- Sources that fire at most once per step (`PoissonPopulation`, `VariablePoisson`, `HetRec`, Poisson layers, `sample_spikes`) warn once if `rate * dt > 1`.
+- Negative delays drawn from `delay_dist` are set to 0, as before in the transmission; a warning gives their fraction.
+
+### Documentation
+
+- `BalancedParameter`: the standard deviation of the rate noise as a function of `dt`, and the initial transient (18 % more excitatory spikes in the first second).
+- Turnover: the mean of the new weights is larger than `μ` because of the truncation (3.16 for `μ = 3`, 0.29 for `μ = 0.1`).
 
 ## 2.6.4 - 2026-12-23
 

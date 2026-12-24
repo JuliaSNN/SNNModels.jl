@@ -20,6 +20,7 @@ include("timed.jl")
 include("balanced.jl")
 include("stimulus_group.jl")
 include("float32_times.jl")
+include("rate_checks.jl")
 
 """
     stimulate!(stim, param, time::Time, dt::Float32)
@@ -60,7 +61,7 @@ Change a parameter of a stimulus at runtime.
   `rates`) is updated in place (`getfield(stim.param, var) .= value`); a scalar field of a
   mutable parameter (`PoissonFixed.rate`, `PoissonInterval.rate`, `PoissonLayer.rate`) is
   replaced (`setproperty!`); a scalar field of an immutable parameter raises an
-  `ArgumentError`.
+  `ArgumentError`. A new rate (`rate`, `rates`) must be finite and not negative.
 - Otherwise a warning is emitted and nothing changes.
 
 # Example
@@ -80,6 +81,7 @@ function set_variable!(stim::G, var::Symbol, value) where {G<:AbstractStimulus}
     elseif  hasfield(typeof(stim), :param) && hasfield(typeof(stim.param), var)
         @info "Setting variable $var to $value for stimulus $(stim.name)"
         field = getfield(stim.param, var)
+        var in (:rate, :rates) && _check_rate(stim.name, value)
         if field isa AbstractArray
             field .= value
         elseif ismutable(stim.param)
