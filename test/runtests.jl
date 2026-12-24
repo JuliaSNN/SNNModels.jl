@@ -161,6 +161,12 @@ end
     _ts("rate_connections",  "syn/rate_connections.jl")
     _ts("receptor_views",    "syn/receptor_views.jl")
     _ts("rate_precision_regression", "syn/rate_precision_regression.jl")
+    _ts("plasticity_pause", "syn/plasticity_pause.jl")
+    _ts("rule_checks", "syn/rule_checks.jl")
+    _ts("set_delays", "syn/set_delays.jl")
+    _ts("vstdp_rewire", "syn/vstdp_rewire.jl")
+    _ts("normalization_sign", "syn/normalization_sign.jl")
+    _ts("aggregate_scaling_bounds", "syn/aggregate_scaling_bounds.jl")
 end
 
 # ── Analysis ──────────────────────────────────────────────────────────────────

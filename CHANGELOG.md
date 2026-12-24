@@ -1,5 +1,41 @@
 # SNNModels changelog
 
+## Unreleased
+
+### Fixed (RESULTS CHANGE)
+
+- **`AggregateScaling`: the target sum `WT` grew without limit above `Wmax`, and fell without limit below the reachable sums** (changes results). The factor `1 - WT/Wmax` multiplied both directions of the change. It now bounds
+  the growth only, as `max(0, 1 - WT/Wmax)`; the decrease of a neuron above its target rate has no such factor, and `WT` stays at or above `n Wmin`, the smallest sum that the rescaling gives.
+  - *Who is affected*: every model with `AggregateScaling` whose neurons fire above their target rate at some time. The decrease is faster by the factor `1 / (1 - WT/Wmax)`: 1.1, 2 and 10 times at `WT` = 0.1, 0.5 and 0.9 `Wmax`
+    (at twice the target rate and `τe = 100ms`: -10 per second at any `WT`, before -9.2, -5.1 and -1.0). The growth below the target rate is bit-identical for `WT` between `n Wmin` and `Wmax`.
+    A rate estimate that fluctuates settles below the target rate, see the docstring of `AggregateScaling`.
+  - *How to recognise the error*: a neuron with an input sum above `Wmax` and a rate above its target received more and more input (from 500 to 1706 in 5 s with the defaults); after a period above the target
+    rate the input of a silent neuron did not grow for a long time (38 s after 5 s at ten times the target rate).
+- **`SynapseNormalization` and `AggregateScaling` with negative weights** (changes results). The sums are now sums of absolute values and no weight changes its sign. `MultiplicativeNorm` left neurons with a negative sum
+  unnormalized, and with mixed signs the factor could be negative or very large (weights 4 and -3.9 became -40 and 39). `AdditiveNorm` stops a weight at 0; a weight smaller than the offset became negative before.
+  Results are bit-identical for non-negative weights, except `AdditiveNorm` where a weight would cross 0.
+- **`set_LTP!(syn, false)` stopped the time of the rule** (changes results). After `set_LTP!(syn, true)` a spike before the pause was paired with one after it as if the pause had not taken place. The traces now decay during the
+  time that `train!` runs with the rule off, the spikes of that time leave no trace, and the filters of the potential (vSTDP, `iSTDPPotential`) go on following it. The same for `u` and `x` of `MarkramSTPParameterTimestep` with `set_STP!`.
+  `sim!` does not change the state of a rule, as before. No cost while a rule is on.
+- **`vSTDPParameter` switched off with `set_LTP!` in `train!`** (changes results): spikes were transmitted without the potentiation since the last presynaptic spike. The current weight is transmitted.
+- **Delays given as a whole number of steps arrived one step late** (changes results) for 26 % of the delays above 2054 steps at `dt` = 0.02, 0.01 and 0.005 ms (from 41.08, 20.54 and 10.27 ms). The tolerance of the
+  rounding now follows the precision of `Float32` at that number of steps. Same for multi-receptor synapses. Below 420 steps nothing changes.
+- **Increments in flight were lost when `update_sparse_matrix!` removed the synapse with the longest delay** (changes results); they arrive at their step now.
+
+### Fixed
+
+- `MarkramSTPParameterEvent` and `MarkramSTPParameterHet` gave `NaN` for `τF = Inf` or `τD = Inf` (no relaxation).
+- `vSTDPParameter` read and wrote outside its snapshots when the weights were read, or materialised, after `update_sparse_matrix!` had added synapses and before the next step.
+- `vSTDPParameter` with `dt` close to `τx`: the accumulator lost its digits within an epoch (weight change wrong by 67 % at `dt/τx` = 0.96 and `epoch = 25`). The epoch is shortened there; it is unchanged for `epoch = 10` and
+  `dt/τx` below 0.9.
+- Values that a component cannot use are an `ArgumentError` when it is built: `Wmin > Wmax` and time constants that are not positive in the plasticity rules, target rates that are not positive in `AggregateScalingParameter`
+  (weights became `NaN`), a number of target rates other than the number of neurons in `AggregateScaling`, vectors of the wrong length in `MarkramSTPParameterHet`, and negative delays. At the first step: `dt > τ` in the rules with
+  Euler-integrated traces.
+
+### Added
+
+- `set_delays!(syn, delays)` sets the transmission delays of a synapse, one for all or one per synapse, also between runs. A write to `syn.param.delaytime` after the first step has no effect; this is now said in the docstring.
+
 ## 2.6.4 - 2026-12-23
 
 ### Fixed (RESULTS CHANGE)
