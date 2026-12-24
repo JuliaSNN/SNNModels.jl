@@ -18,7 +18,7 @@ Which fields are read depends on the model:
 - `τabs::FT = 2ms`: absolute refractory period (ms). It is converted to an integer number of
   steps, [`refractory_steps`](@ref)`(τabs, dt)`, when a spike occurs.
 - `up::FT = 1ms`: duration of the action potential (multicompartment models only); these models
-  set the refractory counter to `round(Int, (up + τabs) / dt)` (ms).
+  count the steps of `up` and of `τabs` separately, at least one each (ms).
 
 # Example
 ```julia
