@@ -412,6 +412,7 @@ function _allocate_each!(objs, span::Base.RefValue{_RunSpan})
     for obj in objs
         (obj isa AbstractPopulation || obj isa AbstractConnection || obj isa AbstractStimulus) || continue
         isempty(getfield(obj, :records)) && continue   # unmonitored: nothing to allocate
+        _check_records!(obj, span)
         _allocate_component!(obj, span)
     end
     return nothing
@@ -434,50 +435,68 @@ end
 
 ## Checks at the start of a run, against the records of the runs before
 
+# `obj` is not specialised here and below: reading a field by a variable name would copy the whole component
+function _check_records!(@nospecialize(obj), span::Base.RefValue{_RunSpan})
+    records = getfield(obj, :records)
+    haskey(records, :data) && haskey(records, :meta) && haskey(records[:meta], :mode) || return nothing
+    meta = records[:meta]
+    for key in records[:data]::Vector{Symbol}
+        key === :fire && continue
+        _check_record_dt!(obj, records, meta[:dt], key, span[].dt)
+        _check_record_size!(obj, records, meta, key)
+    end
+    return nothing
+end
+
 _size_changed_error(name, key::Symbol, old, new) = throw(ArgumentError(
     "the record of :$key in $name holds samples of size $old, and the variable now has size $new (e.g. the number of synapses changed). " *
     "Read or save the record, then call `clear_records!` to start a new one."))
 
-# Size of the variable `key` of `obj` as it is now
-function _current_size(obj, key::Symbol, var_map)
-    haskey(var_map, key) || return size(_model_field(obj, key))
-    parent, sub = var_map[key]
-    return size(getfield(getfield(obj, parent), sub))
+# the array behind the variable `key` of `obj` as it is now, for its size
+function _live_variable(@nospecialize(obj), key::Symbol, var_map::Dict{Symbol,Tuple{Symbol,Symbol}})
+    if haskey(var_map, key)
+        parent, sub = var_map[key]
+        return getfield(getfield(obj, parent), sub)
+    end
+    return _derived_record(obj, key) ? _model_field(obj, key) : getfield(obj, key)
 end
+
+# function barrier (no allocation at the start of a run)
+_has_size(variable, old::Tuple) = size(variable) == old
 
 _has_samples(records, key::Symbol) = !isnan(get(records[:start_time], key, NaN))
 
 # The number of synapses can change between two runs (`update_sparse_matrix!`, `connect!`). A record without samples takes the new size;
 # one with samples of another size is an error.
-function _check_record_size!(obj, records, meta, key::Symbol)
-    now = _current_size(obj, key, meta[:var_map])
-    ind = get(records[:indices], key, Int[])
-    if !isempty(ind)
-        checkbounds(Bool, 1:first(now), ind) || throw(ArgumentError(
-            "monitor!(…, (:$key, indices)) of $(_owner_name(obj)): an index is outside 1:$(first(now)), the size of the variable " *
+function _check_record_size!(@nospecialize(obj), records, meta, key::Symbol)
+    variable = _live_variable(obj, key, meta[:var_map])
+    if haskey(records[:indices], key)
+        checkbounds(Bool, axes(variable, 1), records[:indices][key]) || throw(ArgumentError(
+            "monitor!(…, (:$key, indices)) of $(_owner_name(obj)): an index is outside 1:$(size(variable, 1)), the size of the variable " *
             "(for a connection, the present number of synapses)"))
         return nothing
     end
     if meta[:mode][key] === :dense
         old = meta[:snapshot_size][key]
-        old == now && return nothing
-        _has_samples(records, key) && _size_changed_error(_owner_name(obj), key, old, now)
-        meta[:snapshot_size][key] = now
+        _has_size(variable, old) && return nothing
+        _has_samples(records, key) && _size_changed_error(_owner_name(obj), key, old, size(variable))
+        meta[:snapshot_size][key] = size(variable)
     elseif _has_samples(records, key) && !isempty(records[key]) && last(records[key]) isa AbstractArray
         old = size(last(records[key]))
-        old == now || _size_changed_error(_owner_name(obj), key, old, now)
+        _has_size(variable, old) || _size_changed_error(_owner_name(obj), key, old, size(variable))
     end
     return nothing
 end
 
 # The samples are taken every `period` steps: with another time step they are not evenly spaced any more. The record starts again.
-function _check_record_dt!(obj, records, meta, key::Symbol, dt::Float32)
-    if get(meta[:dt], key, dt) != dt && _has_samples(records, key)
-        @warn "The time step changed from $(meta[:dt][key]) to $dt ms: the record of :$key in $(_owner_name(obj)) starts again, the samples taken " *
+function _check_record_dt!(@nospecialize(obj), records, dts::Dict{Symbol,Float32}, key::Symbol, dt::Float32)
+    get(dts, key, NaN32) == dt && return nothing
+    if haskey(dts, key) && _has_samples(records, key)
+        @warn "The time step changed from $(dts[key]) to $dt ms: the record of :$key in $(_owner_name(obj)) starts again, the samples taken " *
             "until $(records[:end_time][key]) ms are deleted."
         _clear_record!(records, key)
     end
-    meta[:dt][key] = dt
+    dts[key] = dt
     return nothing
 end
 
@@ -497,8 +516,6 @@ function _allocate_keys!(obj, records, meta, span::Base.RefValue{_RunSpan})
             get(mode, key, :legacy) === :dense && _allocate_fire!(obj, meta, N, duration)
             continue
         end
-        _check_record_dt!(obj, records, meta, key, dt)
-        _check_record_size!(obj, records, meta, key)
         get(mode, key, :legacy) === :dense || continue
         # Reconcile period against the real dt now that it is known.
         sr = srs[key]

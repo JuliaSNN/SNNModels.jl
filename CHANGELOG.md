@@ -22,7 +22,7 @@
   (`Float64` or integer variables) also start again, their samples were not evenly spaced.
 - **A record of `:W` (or another per-synapse variable) when the number of synapses changed**: `DimensionMismatch` in the middle of the run, or, with one synapse left, its value copied to all the rows. A record with samples of another size is now an `ArgumentError` at the start of the run that names the variable and
   `clear_records!`; without samples the record takes the new size. Recorded synapse indices that do not exist any more are an `ArgumentError` too.
-- **Spikes of the last step before `reset_time!(model)` were recorded again** at time 0 when the records had been cleared. *Changes results*: the recorded spikes at time 0. The spikes are still delivered.
+- **Spikes of the last step before `reset_time!(model)` were recorded again** at time 0 when the records had been cleared. *Changes results*: the recorded spikes at time 0. The spikes are still delivered. For the same reason, flags `fire` set by hand before the first step are not recorded.
 - `record` of a variable with a single sample gives a message that says how to read it.
 - `monitor!` of a variable that is already recorded for other indices gives a warning (the new indices were ignored silently).
 
