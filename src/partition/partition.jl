@@ -20,7 +20,7 @@ Two exchange modes (keyword `exchange`):
 - `:in_step` (default). Serial order of a step: (A) stimuli, integration and spike detection of all populations; (B) all connections.
   The partitions run A, meet at one barrier, and run B with the spikes of this same step. Any delay is allowed, zero included.
 - `:block`. The partitions meet every `D` steps, `D` <= smallest delay. The spikes of step t are read at step t + D, by synapses whose
-  delay is shortened by `D`, so they arrive on time. A plasticity rule sees the presynaptic spikes `D` steps late.
+  delay is shortened by `D`, so they arrive on time. The plasticity rules act when a spike arrives, so they need it no earlier.
 
 Random numbers: every partition holds a copy of the stream of the model. By default (keyword `streams = :replay`) it consumes all the
 draws of the serial step in the serial order, so the copies stay equal and the results do not depend on the number of partitions. With
@@ -66,6 +66,7 @@ include("records.jl")               # records of a run: rows of the original buf
 include("build.jl")                 # `partition`: checks and construction
 include("runner.jl")                # `run_partitioned!`, `sim!`, `train!`
 include("gather.jl")                # state of the partitions written back: `merged_weights`, `gather!`
+include("arrival_state.jl")         # synapses with one delay per pair and a rule, with an exchange period
 include("gather_block.jl")          # spikes in flight of an exchange period, put in the delay buffers of the synapses
 
 export gather!, merged_weights, partition, partition_layout, PartitionedModel, PartitionLayout, run_partitioned!, merge_records!, min_delay_steps

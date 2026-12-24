@@ -240,12 +240,12 @@ _relax_event(y, last_spike, target, τ, t::Real) =
 # step. The intervals are the same, and so are the efficacies.
 @inline _short_term_spikes(c) = _efficacy_travels(c) ? presynaptic_spikes(c) : arriving_spikes(c)
 
-# Interval between two spikes. With one delay per pair it is a whole number of steps: the difference of two clock times has another last bit when both are shifted
-# by the same delay, and the efficacy of a spike must not depend on that.
-@inline function _spike_interval(c, ::Type{FT}, tnow, last_spike, dt) where {FT}
-    _efficacy_travels(c) || return _time_since(FT, tnow, last_spike)
+# Interval between two spikes (ms, `Float64`). With one delay per pair it is a whole number of steps: the difference of two clock times has another last bit when both
+# are shifted by the same delay, and the efficacy of a spike must not depend on that.
+@inline _spike_interval(c, tnow, last_spike, dt) = _efficacy_travels(c) ? _whole_steps(tnow, last_spike, dt) : max(tnow - last_spike, 0.0)
+@inline function _whole_steps(tnow, last_spike, dt)
     step = _ms64(dt)
-    return FT(max(round((tnow - last_spike) / step), 0.0) * step)
+    return max(round((tnow - last_spike) / step), 0.0) * step
 end
 
 # `ρ[s] = _ρ[j]` for every outgoing synapse of each `j` whose spike arrives, partitioned by postsynaptic range like `forward!`
@@ -276,109 +276,83 @@ end
     end
 end
 
-function update_traces!(
-    c::PT,
-    param::MarkramSTPParameterEvent,
-    variables::MarkramSTPVariables,
-    dt::AbstractFloat,
-    T::Time,
-) where {PT<:AbstractSparseSynapse}
-    @unpack rowptr, colptr, I, J, index, W, v_post, fireJ, g, ρ, index = c
-    @unpack u, x, _ρ = variables
-    @unpack U, τF, τD = param
+# parameter of the presynaptic neuron `j`: one for all, or one per neuron (`MarkramSTPParameterHet`)
+@inline _of_neuron(x::Number, j) = x
+@inline _of_neuron(x::AbstractVector, j) = x[j]
 
-    # @inbounds @simd 
-    FT = eltype(u)
-    tnow, spikes = get_time(T), _short_term_spikes(c)
+"""
+    _emit_efficacies!(vars, param, spikes, interval, t)
+
+One spike of each neuron in `spikes`: advance `u`, `x` and write the efficacy in `_ρ`. `interval(last_spike)` is the time since the last spike (ms, `Float64`: the
+state takes its rounded value), `t` the time of this one. Order of Mongillo, Barak & Tsodyks 2008: u jumps first; release and depletion both use u+.
+"""
+@inline function _emit_efficacies!(vars, param::AbstractMarkramSTPParameterEvent, spikes, interval::F, t) where {F}
+    (; u, x, _ρ, last_spike) = vars
     for j in spikes
-        ΔT = _spike_interval(c, FT, tnow, variables.last_spike[j], dt)
-        variables.last_spike[j] = tnow
+        U, τF, τD = _of_neuron(param.U, j), _of_neuron(param.τF, j), _of_neuron(param.τD, j)
+        ΔT = eltype(u)(interval(last_spike[j]))
+        last_spike[j] = t
         # relax u and x over the interval since the previous spike (exact solution)
         u[j] = U - (U - u[j]) * exp(-ΔT / τF)
         x[j] = 1 - (1 - x[j]) * exp(-ΔT / τD)
-        # Mongillo, Barak & Tsodyks 2008: u jumps first; release and depletion both use u+
         u[j] += U * (1 - u[j])
         _ρ[j] = u[j] * x[j]
         x[j] -= u[j] * x[j]
     end
-    _set_efficacy!(c, spikes, _ρ)
+    return nothing
 end
 
-function update_traces!(
-    c::PT,
-    param::MarkramSTPParameterHet,
-    variables::MarkramSTPVariables,
-    dt::AbstractFloat,
-    T::Time,
-) where {PT<:AbstractSparseSynapse}
-    @unpack rowptr, colptr, I, J, index, W, v_post, fireJ, g, ρ, index = c
-    @unpack u, x, _ρ = variables
-    @unpack U, τF, τD = param
-
-    # @inbounds @simd 
-    FT = eltype(u)
-    tnow, spikes = get_time(T), _short_term_spikes(c)
-    for j in spikes
-        ΔT = _spike_interval(c, FT, tnow, variables.last_spike[j], dt)
-        variables.last_spike[j] = tnow
-        # relax u and x over the interval since the previous spike (exact solution)
-        u[j] = U[j] - (U[j] - u[j]) * exp(-ΔT / τF[j])
-        x[j] = 1 - (1 - x[j]) * exp(-ΔT / τD[j])
-        # Mongillo, Barak & Tsodyks 2008: u jumps first; release and depletion both use u+
-        u[j] += U[j] * (1 - u[j])
-        _ρ[j] = u[j] * x[j]
-        x[j] -= u[j] * x[j]
-    end
-    _set_efficacy!(c, spikes, _ρ)
-end
-
-
-function plasticity!(
-    c::PT,
-    param::MET,
-    variables::MarkramSTPVariables,
-    dt::AbstractFloat,
-    T::Time,
-) where {PT<:AbstractSparseSynapse, MET<:AbstractMarkramSTPParameterEvent}
-end
-
-function plasticity!(
-    c::PT,
-    param::MarkramSTPParameterTimestep,
-    plasticity::MarkramSTPVariables,
-    dt::AbstractFloat,
-    T::Time,
-) where {PT<:AbstractSparseSynapse}
-    @unpack rowptr, colptr, I, J, index, W, v_post, fireJ, g, ρ, index = c
-    @unpack u, x, _ρ = plasticity
-    @unpack U, τF, τD, Wmax, Wmin = param
-
-    # relaxation between spikes (forward Euler); the spike jumps are applied in update_traces!
-    @turbo for j in eachindex(fireJ) # Iterate over all columns, j: presynaptic neuron
-        @fastmath u[j] += dt * (U - u[j]) / τF # facilitation
-        @fastmath x[j] += dt * (1 - x[j]) / τD # depression
-    end
-end
-
-# Mongillo, Barak & Tsodyks 2008 order at a presynaptic spike: u jumps first, the efficacy
-# u+ x- is used by forward! in the same step, then x is depleted by u+ x-.
-function update_traces!(
-    c::PT,
-    param::MarkramSTPParameterTimestep,
-    variables::MarkramSTPVariables,
-    dt::AbstractFloat,
-    T::Time,
-) where {PT<:AbstractSparseSynapse}
-    @unpack colptr, ρ = c
-    @unpack u, x, _ρ = variables
-    @unpack U = param
-    spikes = _short_term_spikes(c)
+# clock-driven rule: `u`, `x` have relaxed in every step (`_relax_short_term!`)
+@inline function _emit_efficacies!(vars, param::MarkramSTPParameterTimestep, spikes, interval, t)
+    (; u, x, _ρ) = vars
+    U = param.U
     @inbounds for j in spikes
         u[j] += U * (1 - u[j])
         _ρ[j] = u[j] * x[j]
         x[j] -= u[j] * x[j]
     end
-    _set_efficacy!(c, spikes, _ρ)
+    return nothing
+end
+
+"""
+    _relax_short_term!(vars, param, dt)
+
+Relaxation of `u`, `x` in one step: forward Euler for the clock-driven rule. The event-driven rules relax at the next spike.
+"""
+_relax_short_term!(vars, param::AbstractMarkramSTPParameterEvent, dt) = nothing
+function _relax_short_term!(vars, param::MarkramSTPParameterTimestep, dt)
+    (; u, x) = vars
+    (; U, τF, τD) = param
+    @turbo for j in eachindex(u) # j: presynaptic neuron
+        @fastmath u[j] += dt * (U - u[j]) / τF # facilitation
+        @fastmath x[j] += dt * (1 - x[j]) / τD # depression
+    end
+    return nothing
+end
+
+# before `forward!`: the spikes of the step are transmitted with the efficacy computed here
+function update_traces!(
+    c::PT,
+    param::AbstractMarkramSTPParameter,
+    variables::MarkramSTPVariables,
+    dt::AbstractFloat,
+    T::Time,
+) where {PT<:AbstractSparseSynapse}
+    tnow, spikes = get_time(T), _short_term_spikes(c)
+    _emit_efficacies!(variables, param, spikes, last -> _spike_interval(c, tnow, last, dt), tnow)
+    _set_efficacy!(c, spikes, variables._ρ)
+end
+
+# after `forward!`: the relaxation until the next step
+function plasticity!(
+    c::PT,
+    param::AbstractMarkramSTPParameter,
+    variables::MarkramSTPVariables,
+    dt::AbstractFloat,
+    T::Time,
+) where {PT<:AbstractSparseSynapse}
+    _waits_for_spikes!(c) || _relax_short_term!(variables, param, dt)
+    return nothing
 end
 
 

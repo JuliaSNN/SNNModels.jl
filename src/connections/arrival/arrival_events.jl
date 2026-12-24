@@ -60,13 +60,12 @@ function _open_queues!(c, param, Npost::Int)
     table === nothing || c.chunkptr.sorted || (table = nothing)    # the chunks of a column need sorted targets
     nc, width = table === nothing ? (1, Npost) : (nchunks(Npost, _BPC[]), _bpc_eff(Npost, _BPC[]) * BATCH)
 
-    if events.valid && size(events.queues) == (nslots, nc) && (events.Npost, events.width) == (Npost, width)
+    if events.valid && (size(events.queues, 1), events.nchunks) == (nslots, nc) && (events.Npost, events.width) == (Npost, width)
         for ch in 1:nc
             _due(events, ch).n = 0                                 # the last step has read them
         end
     else
-        size(events.queues) == (nslots, nc) || (events.queues = [eltype(events.queues)() for _ in 1:nslots, _ in 1:nc])
-        foreach(queue -> queue.n = 0, events.queues)
+        _empty_queues!(events, nslots, nc)
         events.Npost, events.width, events.valid = Npost, width, true
         _queue_spikes_in_flight!(c, param, table)
     end
@@ -85,7 +84,7 @@ function _queue_spikes_in_flight!(c, param, table)
     for age in (nslots-1):-1:1
         slot = mod(now - age, nslots) + 1
         spikes, efficacies = param.spike_ring[slot], _carried_efficacies(c, param, slot)
-        for ch in axes(events.queues, 2)
+        for ch in 1:events.nchunks
             _queue_spikes!(events.queues, ch, now, age, spikes, efficacies, c.colptr, table, param.delaysteps)
         end
     end
@@ -170,6 +169,17 @@ function _send_efficacies!(param, spikes, _ρ)
         efficacies[k] = _ρ[spikes[k]]
     end
     return nothing
+end
+
+# Whether the step is one of the first of a partition that gets the presynaptic spikes late (`src/partition/arrival_state.jl`): its state is then already that of a
+# later step.
+@inline _waits_for_spikes!(c) = false
+@inline _waits_for_spikes!(c::SpikingSynapse) = _waits_for_spikes!(c.param)
+@inline _waits_for_spikes!(param::AbstractSpikingSynapseParameter) = false
+@inline function _waits_for_spikes!(param::SpikingSynapseDelayParameter)
+    param.idle > 0 || return false
+    param.idle -= 1
+    return true
 end
 
 # ---- changes ------------------------------------------------------------------------------------------------------------------------------

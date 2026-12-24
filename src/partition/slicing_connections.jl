@@ -21,13 +21,6 @@ function _check_connection(c::SpikingSynapse)
     return nothing
 end
 
-# With one delay per pair the short-term state and the traces of a slice follow the emission or the arrival of the spikes, and a period of `:block` moves the
-# emission only: this is not supported.
-_check_block_connection(c) = nothing
-_check_block_connection(c::SpikingSynapse) = _is_plastic(c) && _has_pair_delays(c.param) && !isempty(c.W) && throw(ArgumentError(
-    "partition: synapse $(c.name) has a plasticity rule and a different delay for each pair: not supported with exchange = :block; use exchange = :in_step, or one " *
-    "delay common to all its synapses"))
-
 _check_connection(::Union{SynapseNormalization,AggregateScaling,SpikeRateSynapse,RateReader}) = nothing
 _check_connection(::EmptySynapse) = nothing
 function _check_connection(c::Turnover)
@@ -156,6 +149,7 @@ function _slice_synapse(c::SpikingSynapse, layout::PartitionLayout, proxy::Ident
     what = "synapse $(c.name)"
     _check_slice(layout, c, q, cut, what; skipped = (:param,))
     delay === nothing || _check_part(layout.roles.param, delay, q.param, cut, "$what.param")
+    _start_late!(q)
     return q
 end
 
@@ -189,8 +183,9 @@ function _delay_for_slices(c::SpikingSynapse, dt::AbstractFloat, shift::Int)
 
     (any(!iszero, p.buffer) || any(!isempty, p.spike_ring)) && _refuse_spikes_in_flight(c)
     delays = _delay_steps_of(c, dt)
-    all(==(shift), delays) && return nothing                  # nothing left to wait for
-    return _delay_parameter(eltype(p.delaytime)[(d - shift) * dt for d in delays]; p.weights_change)
+    # nothing left to wait for; a synapse that follows every arrival by itself keeps its queues and its traces per synapse
+    all(==(shift), delays) && !_uses_arrival_events(c, p) && return nothing
+    return _shortened_delays(c, delays, shift, dt)
 end
 
 _delay_for_slices(c, dt::AbstractFloat, shift::Int) = nothing

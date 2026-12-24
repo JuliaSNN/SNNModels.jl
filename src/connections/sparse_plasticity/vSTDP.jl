@@ -443,6 +443,9 @@ if ``j`` fired, LTD on its outgoing synapses and clamp at
 outgoing synapses and clamp at `Wmax`. At the first call, the voltage traces ``u`` and ``v`` are
 set to the current postsynaptic potential.
 
+With one transmission delay per pair the trace ``x`` is stored per synapse and updated in two steps (decay, then the arriving spikes): the equations are the same, the
+rounding is not, so a synapse equals one with a common delay up to rounding errors and not bit for bit.
+
 # Fields
 - `A_LTD::FT = 8 * 10e-5pA / mV` (= 8e-4): LTD amplitude per mV.
 - `A_LTP::FT = 14 * 10e-5pA / (mV * mV)` (= 1.4e-3): LTP amplitude per mV².

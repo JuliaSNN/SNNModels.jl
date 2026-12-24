@@ -23,6 +23,9 @@ const PAIR_RULES = [
     [("STDPGerstner with $short", LONG_TERM_RULES[1][2], stp) for (short, stp) in SHORT_TERM_RULES]
 ]
 
+# with a delay of the potential that drives its filters (not in the reference)
+delayed_potential_rule(FT) = vSTDPDenseParameter(; FT, VOLTAGE_RULE..., delay_uv = 0.7)
+
 # ---- against the reference -----------------------------------------------------------------------------------------------------------
 
 @testset "against the reference: $name, $FT, dt $dt" for (name, ltp, stp) in PAIR_RULES, FT in (Float32, Float64), dt in (0.1, 0.125)
@@ -53,7 +56,8 @@ end
 # are stored as those of the other rules: the last bits differ.
 const OTHER_ROUNDING = (iSTDPPotential, vSTDPDenseParameter)
 
-@testset "each synapse as with its delay for all pairs: $name, $mode" for (name, ltp, stp) in PAIR_RULES,
+@testset "each synapse as with its delay for all pairs: $name, $mode" for (name, ltp, stp) in
+    [PAIR_RULES; ("vSTDPDenseParameter, delay_uv", delayed_potential_rule, no_short_term_rule)],
     (mode, plastic) in ("train!" => n -> true, "sim! and train! in turn" => n -> isodd(n ÷ 70))
 
     # The long-term rules follow the mode at the arrival. The short-term state follows that at the emission, another definition than with a common delay.

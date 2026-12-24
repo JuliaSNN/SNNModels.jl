@@ -13,6 +13,7 @@ So at the end of a run:
   - nothing else is in flight.
 The serial state is made from both: the buffers of the slices are copied to the whole buffer, and the spikes of the last period are added after them,
 step by step and by ascending neuron, which is the order of the serial run, so that the sums of the increments have the same rounding.
+Increments are kept only for constant weights; the spike lists are delivered with the weight at the arrival.
 =#
 
 # ---- what cannot be gathered ---------------------------------------------------------------------------------------------------
@@ -58,15 +59,14 @@ end
 function _spike_history(pm::PartitionedModel, source::Int, slice, nslots::Int, ring_path::Bool)
     lists = Vector{Vector{Int32}}(undef, nslots)
     for m in 0:(nslots-1)
-        lists[m+1] = m < pm.D || slice === nothing ? _emitted_before_end(pm, source, m) : _slice_ring_list(slice, m - pm.D)
+        lists[m+1] = m < pm.D || slice === nothing ? _emitted_before_end(pm, source, m) : _slice_ring_list(slice, slice.spike_ring, m - pm.D)
     end
     return lists
 end
 
-# Spikes of `back` steps before the end of the run in the ring of a slice, whose current slot is `pos`.
-function _slice_ring_list(slice::SpikingSynapseDelayParameter, back::Int)
-    ring = slice.spike_ring
-    length(ring) > back || return Int32[]               # the slice has not run: nothing in flight
+# Entry of `back` steps before the end of the run in a ring of a slice (spike lists, or their efficacies), whose current slot is `pos`.
+function _slice_ring_list(slice::SpikingSynapseDelayParameter, ring, back::Int)
+    length(ring) > back || return eltype(ring)()        # the slice has not run: nothing in flight
     return copy(ring[mod(slice.pos[1] - 1 - back, length(ring))+1])
 end
 
@@ -90,7 +90,9 @@ function _deliver_synapse!(pm::PartitionedModel, c::SpikingSynapse, k::Int)
     source = findfirst(==(pre), pm.sources)
     slice = _delayed_slice(pm, k)
     if _use_spike_ring(c) || _uses_arrival_events(c, param)
-        _store_spike_ring!(param, _spike_history(pm, source, slice, nslots, true), nslots)
+        lists = _spike_history(pm, source, slice, nslots, true)
+        _store_spike_ring!(param, lists, nslots)
+        _advance_emissions!(pm, c, slice, lists)            # short-term rule with one delay per pair (`arrival_state.jl`)
     else
         _store_delay_buffer!(pm, c, k, source, slice, nslots)
     end

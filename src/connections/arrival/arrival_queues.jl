@@ -28,9 +28,12 @@ ArrivalQueue{VFT}() where {VFT} = ArrivalQueue{VFT}(Int32[], VFT(), 0)
 """
     ArrivalEvents{VFT}()
 
-Queues of a synapse with one delay per pair. All of it follows from the spike lists and the delays: it is not saved, and made again when it is not `valid`.
+Queues of a synapse with one delay per pair. All of it follows from the spike lists and the delays: it is made again when it is not `valid`, as after loading a
+model (the queues that a file contains are not read).
 
-- `queues::Matrix{ArrivalQueue}`: `queues[slot + 1, chunk]`; the slots are those of the ring of spike lists.
+- `queues::Matrix{ArrivalQueue}`: `queues[slot + 1, chunk]`; the slots are those of the ring of spike lists. Queues of chunks that are not in use are kept with
+  their memory: a synapse near the limit between serial and threaded steps changes often.
+- `nchunks::Int`: number of chunks in use.
 - `slot::Int`: slot (0-based) of the queue that is due in this step, set by the delivery.
 - `Npost`, `width`: number of targets, and targets per chunk.
 - `threaded::Bool`: whether the kernels of this step run in threads.
@@ -38,17 +41,18 @@ Queues of a synapse with one delay per pair. All of it follows from the spike li
 """
 mutable struct ArrivalEvents{VFT}
     queues::Matrix{ArrivalQueue{VFT}}
+    nchunks::Int
     slot::Int
     Npost::Int
     width::Int
     threaded::Bool
     valid::Bool
 end
-ArrivalEvents{VFT}() where {VFT} = ArrivalEvents{VFT}(Matrix{ArrivalQueue{VFT}}(undef, 0, 0), 0, 0, 0, false, false)
+ArrivalEvents{VFT}() where {VFT} = ArrivalEvents{VFT}(Matrix{ArrivalQueue{VFT}}(undef, 0, 0), 0, 0, 0, 0, false, false)
 
 # queue of chunk `ch` that is due in this step
 @inline _due(events::ArrivalEvents, ch) = @inbounds events.queues[events.slot+1, ch]
-Base.isempty(events::ArrivalEvents) = all(ch -> _due(events, ch).n == 0, axes(events.queues, 2))
+Base.isempty(events::ArrivalEvents) = all(ch -> _due(events, ch).n == 0, 1:events.nchunks)
 
 """
     foreach_arrival_chunk(f, events)
@@ -57,10 +61,22 @@ Call `f(ch, targets)` for every chunk of targets, in threads or one after the ot
 """
 @inline function foreach_arrival_chunk(f::F, events::ArrivalEvents) where {F}
     events.threaded && return foreach_chunk_c(f, events.Npost)
-    nc = size(events.queues, 2)
+    nc = events.nchunks
     for ch in 1:nc
         f(ch, ((ch-1)*events.width+1):(ch == nc ? events.Npost : ch * events.width))
     end
+    return nothing
+end
+
+# Room for `nslots` slots and `nchunks` chunks, all of them empty. Queues that exist are used again.
+function _empty_queues!(events::ArrivalEvents, nslots::Int, nchunks::Int)
+    old = events.queues
+    if size(old, 1) != nslots || size(old, 2) < nchunks
+        kept(k, ch) = k <= size(old, 1) && ch <= size(old, 2)
+        events.queues = [kept(k, ch) ? old[k, ch] : eltype(old)() for k in 1:nslots, ch in 1:max(nchunks, size(old, 2))]
+    end
+    foreach(queue -> queue.n = 0, events.queues)
+    events.nchunks = nchunks
     return nothing
 end
 

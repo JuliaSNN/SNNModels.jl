@@ -54,11 +54,11 @@ _ensure_pair_traces!(c, ::AbstractSpikingSynapseParameter) = nothing
     return _change_trace_storage!(c, param)
 end
 
-# The mark `pair_traces` is in the delay parameter, the traces are in the state of the rule: either may have been replaced by the user. The first trace is always used.
-@inline function _have_one_entry_per_synapse(c)
-    names = _presynaptic_traces(c.LTPVars)
-    return isempty(names) || length(getfield(c.LTPVars, first(names))) == length(c.W)
-end
+# The mark `pair_traces` is in the delay parameter, the traces are in the state of the rule: either, and the rule itself, may have been replaced by the user.
+@inline _have_one_entry_per_synapse(c) = _have_length(c.LTPVars, c.LTPParam, length(c.W), _presynaptic_traces(c.LTPVars)...)
+@inline _have_length(vars, rule, n) = true
+@inline _have_length(vars, rule, n, name, others...) =
+    (length(getfield(vars, name)) == n || !_uses_trace(rule, name)) && _have_length(vars, rule, n, others...)
 
 @noinline function _change_trace_storage!(c, param)
     names = _presynaptic_traces(c.LTPVars)
@@ -68,9 +68,8 @@ end
         "delay. Install the rule again with `with_plasticity`"))
     for name in names
         x = getfield(c.LTPVars, name)
+        _check_trace_storage(c, name, length(x))
         per_neuron = copy(x)
-        length(x) == length(c.colptr) - 1 || throw(ArgumentError(
-            "synapse $(c.name): the trace $name of its plasticity rule has $(length(x)) entries, neither one per presynaptic neuron nor one per synapse"))
         resize!(x, _uses_trace(c.LTPParam, name) ? length(c.W) : 0)
         isempty(x) && continue
         for j in 1:(length(c.colptr)-1), s in c.colptr[j]:(c.colptr[j+1]-1)
@@ -78,6 +77,17 @@ end
         end
     end
     param.pair_traces = pair
+    return nothing
+end
+
+# A trace that can be given to the synapses: one entry per presynaptic neuron, and no monitor of this size.
+function _check_trace_storage(c, name, n)
+    n == length(c.colptr) - 1 || throw(ArgumentError(
+        "synapse $(c.name): the trace $name of its plasticity rule has $n entries, neither one per presynaptic neuron nor one per synapse. If the rule was " *
+        "assigned to the field `LTPParam`, use `update_plasticity!`, or `with_plasticity` for another type of rule: they make the state that it needs"))
+    Symbol(:LTPVars_, name) in get(c.records, :data, ()) && n != length(c.W) && throw(ArgumentError(
+        "synapse $(c.name): the trace $name is monitored, with one value per presynaptic neuron, and now needs one per synapse, for the different delays that the " *
+        "synapse was given. Set the delays before `monitor!`, or build a new synapse with them"))
     return nothing
 end
 

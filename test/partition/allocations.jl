@@ -106,5 +106,9 @@ end
 @testset "bytes per step with an exchange period" begin
     for owners in (nothing, random_owners)
         @test partitioned_bytes(ei_network(; delay = 8, stimuli = random_input), false; exchange = :block, owners) == 0
+        # plastic steps: the same rules with one common delay and with one delay per pair
+        for delay in (8, :het)
+            @test partitioned_bytes(ei_network(; delay, ltp = STDPGerstner(), stp = MarkramSTPParameterEvent()), true; exchange = :block, owners) == 0
+        end
     end
 end

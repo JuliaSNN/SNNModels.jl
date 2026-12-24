@@ -101,6 +101,9 @@ trace of `v_post`):
 
 Plasticity is applied only under `train!`. The loops are plain `@simd` loops, as in `iSTDPRate`.
 
+With one transmission delay per pair the trace `tpre` of every synapse is stored scaled, as in `iSTDPRate`: the equations are the same, the rounding is not, so a synapse
+equals one with a common delay up to rounding errors and not bit for bit.
+
 See also: [Plasticity: conventions and implementation notes](https://juliasnn.github.io/SpikingNeuralNetworks.jl/dev/catalogue/plasticity_conventions/).
 """
 iSTDPPotential

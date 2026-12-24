@@ -244,6 +244,7 @@ end
     _ts("activity_turnover",      "partition/activity_turnover.jl")
     _ts("partition_continuation", "partition/continuation.jl")
     _ts("partition_gather_block", "partition/gather_block.jl")
+    _ts("partition_arrival_plasticity", "partition/arrival_plasticity.jl")
     _ts("partition_perturbation", "partition/perturbation.jl")
     _ts("partition_save_load",    "partition/save_load.jl")
     _ts("partition_clock",        "partition/clock.jl")

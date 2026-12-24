@@ -13,7 +13,8 @@ struct SpikingSynapseParameter <: AbstractSpikingSynapseParameter end
 
 Parameter of a `SpikingSynapse` with per-synapse transmission delays (not exported; built by
 the `SpikingSynapse` constructor when `delay_dist` is given). Each delay is rounded up to whole
-steps, `ceil(delay / dt)`, at the first `forward!` and whenever `dt` changes.
+steps, `ceil(delay / dt)`, at the first `forward!` and whenever `dt` changes. If a new `dt` changes the number of steps of any delay, the spikes in flight are
+dropped; otherwise they arrive after the same number of steps.
 
 One delay common to all synapses: the spike lists of the last steps wait in a ring, and the list that arrives is delivered with the
 weight ``W_{ij}`` and the efficacy ``\rho_{ij}`` of the arrival step; the plasticity rules read the same list (`arrival/spike_ring.jl`).
@@ -35,7 +36,8 @@ ring buffer indexed by arrival step. For weights that you change yourself during
 - `efficacy_ring::Vector{Vector{FT}}`: efficacy of every spike in `spike_ring` (one delay per pair and a short-term rule).
 - `weights_change::Bool`: whether something else than a plasticity rule changes the weights (`expect_weight_changes!`).
 - `pair_traces::Bool`: whether the long-term rule has one presynaptic trace per synapse (one delay per pair).
-- `events::ArrivalEvents`: queues of the spikes in flight, which follow from the other fields (not saved).
+- `idle::Int`: steps in which the short-term state does not advance yet, in a partition that gets the spikes late (`src/partition/arrival_state.jl`); 0 otherwise.
+- `events::ArrivalEvents`: queues of the spikes in flight, which follow from the other fields (made again when a model is loaded).
 """
 SpikingSynapseDelayParameter
 
@@ -53,6 +55,7 @@ const SpikeRing = Vector{Vector{Int32}}   # spike lists of the last steps (arriv
     efficacy_ring::Vector{VFT} = Vector{typeof(delaytime)}()
     weights_change::Bool = false
     pair_traces::Bool = false
+    idle::Int = 0
     events::ArrivalEvents{VFT} = ArrivalEvents{typeof(delaytime)}()
 end
 
@@ -64,15 +67,27 @@ end
     return max(Int32(0), unsafe_trunc(Int32, steps))
 end
 
+# A new time step that changes the delay in steps of a synapse: the arrival steps of the spikes in flight no longer exist.
+function _drop_spikes_in_flight!(param::SpikingSynapseDelayParameter)
+    empty!(param.spike_ring)
+    empty!(param.efficacy_ring)
+    param.buffer = zeros(eltype(param.buffer), size(param.buffer))
+    return nothing
+end
+
 # Round the delays to steps of `dt` (up) and size the ring buffer; a no-op while `dt` and the delays are unchanged.
 function _delay_steps!(param::SpikingSynapseDelayParameter, dt::AbstractFloat, Npost::Int)
     @unpack delaytime, delaysteps = param
     (param.dt[1] == dt && length(delaysteps) == length(delaytime)) && return nothing
     same_dt = isnan(param.dt[1]) || param.dt[1] == dt      # `NaN` after a rewiring
+    same_delays = length(delaysteps) == length(delaytime)
     resize!(delaysteps, length(delaytime))
     for s in eachindex(delaytime)
-        delaysteps[s] = _delay_in_steps(delaytime[s], dt)
+        steps = _delay_in_steps(delaytime[s], dt)
+        same_delays &= delaysteps[s] == steps
+        delaysteps[s] = steps
     end
+    same_dt || same_delays || _drop_spikes_in_flight!(param)
     nslots = Int(isempty(delaysteps) ? 0 : maximum(delaysteps)) + 1
     size(param.buffer, 2) == nslots || (param.buffer = zeros(eltype(param.buffer), 0, nslots))   # rows: _delay_buffer!
     # other delays for the same step: the spikes in flight are kept; with another step their arrival steps no longer exist
@@ -585,6 +600,7 @@ presynaptic_spikes(c::SpikingSynapse) = spike_list!(c.pre_spikes, c.fireJ)
 postsynaptic_spikes(c::SpikingSynapse) = spike_list!(c.post_spikes, c.fireI)
 
 # A plastic synapse (long- or short-term rule) has one gate per step: delivery, STDP and STP take the same side (see `gate_step!`).
+@inline _is_plastic(c) = false
 @inline _is_plastic(c::SpikingSynapse) = !(c.LTPParam isa NoLTP && c.STPParam isa NoSTP)
 
 # Operations of one step of a plastic synapse, those of the kernels that can run threaded: the spikes times fan-out of the delivery

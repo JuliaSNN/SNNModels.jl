@@ -143,8 +143,7 @@ end
 end
 
 @testset "a run with plasticity is gathered and continued" begin
-    # WAITS FOR PHASE 4 (`exchange = :block` with a rule and one delay per pair, refused until then): `delay = :het`
-    B, clock = ei_network(; delay = 8, ltp = STDPGerstner()), Time()
+    B, clock = ei_network(; delay = :het, ltp = STDPGerstner()), Time()
     pm = partition(B.P, B.C, B.S, 3; dt = PDT, exchange = :block, D = 4, time = clock)
     train!(pm, 24.0f0; workers = available_workers(3), pin = false)
     gather!(pm)

@@ -149,8 +149,8 @@ partitions. To continue on the same streams, run `pm` again instead.
 
 With `exchange = :block` the partitions hold the spikes of the last period in their exchange buffers, and their synapses hold delays that are
 shorter by the period. The gathered synapses have the state of the serial run: delay buffer or ring of spike lists, with the spikes of the last
-period in it (`gather_block.jl`). With plasticity the weights of those spikes are the current ones, not those of their emission, as the partitions
-hold them. A multi-receptor synapse is not supported (`ArgumentError`). A model with spikes in flight can be partitioned again only with
+period in it (`gather_block.jl`), and the short-term state after these spikes (`arrival_state.jl`). Spike lists are delivered with the weight at
+the arrival. A multi-receptor synapse is not supported (`ArgumentError`). A model with spikes in flight can be partitioned again only with
 `exchange = :in_step`.
 
 With one partition the model already has this state: only the random stream is set.

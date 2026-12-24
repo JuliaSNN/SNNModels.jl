@@ -76,6 +76,26 @@ if Threads.nthreads() > 1
             end
         end
 
+        # A synapse whose number of operations is near the limit changes between serial and threaded steps: the queues of both keep their memory.
+        @testset "bytes per step when the step after a threaded one is serial: $name" for (name, ltp, stp) in ALLOCATION_RULES[[1, 6, 13, 16]]
+            c = make_synapse(Float32, initial_weights(npost = NPOST_THREADED), delays_of(:pair, NPOST_THREADED), 0.1; ltp, stp)
+            p, clock = test_protocol(0.1; npost = NPOST_THREADED), Time()
+            steps = [(Matrix{Bool}(p.pre[:, n:n]), Matrix{Bool}(p.post[:, n:n])) for n in 1:202]
+            function in_turn!(n)
+                for k in 1:n
+                    ASM.SYN_MIN_OPS[] = isodd(k) ? 0 : typemax(Int)
+                    run_steps!(c, steps[k]..., clock, 0.1f0, 1, true)
+                    c.chunkptr.threaded == isodd(k) == (c.param.events.nchunks > 1) || error("the step $k did not take the side of its limit")
+                end
+            end
+            in_turn!(202)                                                        # compilation of all branches
+            reserve_spikes_in_flight!(c.param)
+            bytes(n) = @allocated in_turn!(n)
+            bytes(2)
+            @test bytes(202) - bytes(2) <= 200 * 500                             # the forks, no queue
+            ASM.SYN_MIN_OPS[] = 0
+        end
+
         # The kernels fork as often as without delay, or once more per trace; the memory of a fork does not depend on the number of spikes.
         @testset "bytes per threaded step, one delay per pair: $name, $FT" for (name, ltp, stp) in ALLOCATION_RULES, FT in (Float32, Float64)
             ltp(FT) isa vSTDPParameter && continue

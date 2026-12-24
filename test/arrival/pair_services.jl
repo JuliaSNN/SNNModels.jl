@@ -148,6 +148,62 @@ end
     @test received == Dict((26, 2) => 2)                                     # 0.3 ms: 6 steps; 1.2 ms: 24 steps, step 44
 end
 
+# One rule for every synapse: the spikes in flight are dropped if a delay has another number of steps, also when the longest one has not, and stay otherwise.
+@testset "another time step, the same longest delay: $name" for (name, ltp, stp, weights_change) in (
+    ("a rule", QUIET_RULE, NoSTP(), false), ("both kinds of rules", QUIET_RULE, MarkramSTPParameterEvent(), false),
+    ("no rule", NoLTP(), NoSTP(), false), ("no rule, weights that change", NoLTP(), NoSTP(), true))
+
+    # delays of 1 and 0.4 ms: with 0.25 ms 4 and 2 steps, with 0.3 ms 4 and 2 steps, with 0.32 ms 4 and 2, with 0.45 ms 3 and 1
+    build() = begin
+        c = service_synapse(; ltp, stp, delays = [10, 4, 10, 10, 4, 4])
+        weights_change && ASM.expect_weight_changes!(c)
+        c
+    end
+    steps_of(dt) = [ASM._delay_in_steps(d, dt) for d in (1.0f0, 0.4f0)]
+    @test steps_of(0.25f0) == steps_of(0.3f0) == [4, 2] && steps_of(0.2f0) == [5, 2] && steps_of(0.34f0) == [3, 2] && steps_of(0.4f0) == [3, 1]
+    emitted = Dict(2 => [1], 12 => [1])
+    arrivals(first_dt, second_dt) = sort!(collect(keys(first(deliveries!(build(), 1:20, emitted; dt = n -> n < 4 ? first_dt : second_dt)))))
+    @test arrivals(0.25f0, 0.3f0) == [(4, 2), (6, 1), (14, 2), (16, 1)]        # the same steps: nothing changes
+    @test arrivals(0.34f0, 0.4f0) == [(13, 2), (15, 1)]                       # 3 steps for the longest delay before and after, but 1 instead of 2
+    @test arrivals(0.25f0, 0.2f0) == [(14, 2), (17, 1)]
+end
+
+@testset "another time step, one common delay" begin
+    build() = SpikingSynapse(Identity(N = 1), Identity(N = 1), :g; conn = ones(Float32, 1, 1), delay_dist = ASM.Dirac(1.0), LTPParam = STDPGerstner(τpre = 20.0, Wmax = 9.0),
+                             STPParam = MarkramSTPParameterEvent())
+    emitted = Dict(2 => [1], 12 => [1])
+    function arrivals(second_dt)
+        c = build()
+        received, _ = deliveries!(c, 1:20, emitted; dt = n -> n < 4 ? 0.25f0 : second_dt)
+        return sort!(collect(keys(received))), trace_values(c, :tpre)
+    end
+    @test arrivals(0.3f0)[1] == [(6, 1), (16, 1)]                             # 4 steps for both
+    @test arrivals(0.2f0)[1] == [(17, 1)]
+    # the trace: one spike seen at step 17, decayed by the end of step 20
+    @test arrivals(0.2f0)[2] ≈ [exp(-4 * 0.2 / 20)]
+end
+
+@testset "the clock is set back with spikes in flight" begin
+    for (delays, set_back!) in Iterators.product((LONGEST_DELAY, mixed_delays()), (reset_time!, clock -> (clock.t[1] = 3.0; clock.tt[1] = 30)))
+        dt, p = 0.1, test_protocol(0.1; delay = LONGEST_DELAY)
+        make() = make_synapse(Float32, initial_weights(), delays, dt; ltp = LONG_TERM_RULES[6][2], stp = SHORT_TERM_RULES[1][2])
+        whole, c = make(), make()
+        g = drive!(whole, p)
+        # `drive!` does not run the components' reaction to the clock, which `train!` calls in every step
+        follow!(clock) = ASM.follow_clock!(c, ASM.ClockReading(clock), get_time(clock))
+        clock = Time()
+        follow!(clock)
+        first_part = drive!(c, p; steps = 1:317, clock)
+        follow!(clock)
+        set_back!(clock)
+        follow!(clock)
+        second_part = drive!(c, p; steps = 318:nsteps(p), clock)
+        @test hcat(first_part, second_part) ≈ g rtol = 1e-6
+        @test c.W ≈ whole.W rtol = 1e-5
+        delays isa Matrix && @test c.ρ == whole.ρ                             # intervals in whole steps: the efficacies do not feel the clock
+    end
+end
+
 # Three spikes of different steps arrive together at one target. Their sum depends on the order of the additions: that of the emissions, also if the queues are made again.
 @testset "the order of the spikes in flight when they are queued again" begin
     pre, post = Identity(N = 3), Identity(N = 1)
@@ -181,6 +237,15 @@ end
 
 @testset "copy" begin
     continued((c, clock) -> deepcopy((c, clock)))
+end
+
+@testset "modelcopy" begin
+    continued() do c, clock
+        pre, post = Identity(N = NPRE, name = "pre"), Identity(N = NPOST, name = "post")
+        copied = ASM.modelcopy(compose(; pre, post, c, time = clock, silent = true))
+        @test copied.syn.c.param !== c.param && copied.syn.c.param.spike_ring[1] !== c.param.spike_ring[1]
+        (copied.syn.c, copied.time)
+    end
 end
 
 @testset "file" begin

@@ -92,9 +92,37 @@ end
     @test_throws "one presynaptic trace per synapse" one_step!(c)
 end
 
-@testset "partitions that exchange their spikes by blocks" begin
-    pre, post = Identity(N = 20), IF(N = 256)
-    c = SpikingSynapse(pre, post, :ge; conn = (p = 0.5, μ = 1.0), delay_dist = PAIR_DELAYS, LTPParam = STDPGerstner())
-    @test_throws "different delay for each pair" partition([pre, post], [c], [], 2; dt = 0.1f0, exchange = :block)
-    @test partition([pre, post], [c], [], 2; dt = 0.1f0) isa ASM.PartitionedModel
+# a trace that the first rule did not need: `update_plasticity!` makes it, an assignment cannot
+@testset "a rule assigned to the field" begin
+    pair_triplet(A3_minus) = STDPTriplet(; A3_minus)
+    c = synapse_with(; delay_dist = PAIR_DELAYS, LTPParam = pair_triplet(0.0))
+    one_step!(c)
+    c.LTPParam = pair_triplet(0.1f0)
+    @test_throws "update_plasticity!" one_step!(c)
+    ASM.update_plasticity!(c; LTP = pair_triplet(0.1f0))
+    one_step!(c)
+    @test length(c.LTPVars.r2) == length(c.W)
+end
+
+@testset "delays written before and after monitor!" begin
+    build() = (pre = Identity(N = NPRE); post = Identity(N = NPOST);
+               (pre, post, SpikingSynapse(pre, post, :g; conn = ones(Float32, NPOST, NPRE), delay_dist = ONE_DELAY, LTPParam = STDPGerstner())))
+    pair_delays = collect(range(0.5f0, 2.0f0; length = NPOST * NPRE))
+    run!(pre, post, c) = train!([pre, post], [c]; duration = 5ms, dt = 0.1f0)
+
+    # before: one value per synapse is recorded
+    pre, post, c = build()
+    c.param.delaytime = copy(pair_delays)
+    monitor!(c, [:tpre], :LTPVars; sr = 1000Hz)
+    run!(pre, post, c)
+    @test size(c.records[:LTPVars_tpre], 1) == NPOST * NPRE
+    run!(pre, post, c)                                                               # a second run goes on
+
+    for has_run in (false, true)
+        pre, post, c = build()
+        monitor!(c, [:tpre], :LTPVars; sr = 1000Hz)
+        has_run && run!(pre, post, c)
+        c.param.delaytime = copy(pair_delays)
+        @test_throws "tpre is monitored" run!(pre, post, c)
+    end
 end

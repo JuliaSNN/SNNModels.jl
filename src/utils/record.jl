@@ -818,6 +818,7 @@ function monitor!(
     monitor_rate = nothing,
     verbose = false
 ) where {Item<:Union{AbstractPopulation,AbstractStimulus,AbstractConnection}}
+    _is_plastic(obj) && _ensure_pair_traces!(obj)          # delays may have been written after the construction: the traces take the size that is recorded
     _init_records!(obj.records)
     meta = obj.records[:meta]
     monitor_time === nothing || isfinite(monitor_time) || throw(ArgumentError("monitor_time = $monitor_time ms is not finite"))
