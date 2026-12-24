@@ -358,8 +358,8 @@ function integrate!(p::Multipod{D}, param::DendNeuronParameter, dt_::AbstractFlo
     @unpack τabs, up = spike
 
     # refractory counters in steps; each period lasts at least one step
-    n_abs = max(1, round(Int, τabs / dt))
-    n_ref = max(1, round(Int, up / dt)) + n_abs
+    n_abs = max(1, refractory_steps(τabs, dt))
+    n_ref = max(1, refractory_steps(up, dt)) + n_abs
 
     _check_state_lengths(N, p.v_s, p.w_s, p.fire, p.θ, p.tabs, p.I, p.I_d, _v_dends(p)...)
     for dend in _dendrites(p)

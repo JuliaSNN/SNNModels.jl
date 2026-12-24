@@ -119,8 +119,8 @@ function integrate!(p::BallAndStick, param::DendNeuronParameter, dt_::AbstractFl
     @unpack spike, soma_syn, dend_syn = p
     @unpack τabs, up = spike
     # refractory counters in steps; each period lasts at least one step
-    n_abs = max(1, round(Int, τabs / dt))
-    n_ref = max(1, round(Int, up / dt)) + n_abs
+    n_abs = max(1, refractory_steps(τabs, dt))
+    n_ref = max(1, refractory_steps(up, dt)) + n_abs
     _check_state_lengths(N, p.v_s, p.w_s, p.v_d, p.fire, p.θ, p.tabs, p.d.gax, p.d.C)
     (size(p.Δv, 1) >= N && size(p.Δv, 2) >= 3 && size(p.Δv_temp, 1) >= N && size(p.Δv_temp, 2) >= 3) ||
         throw(DimensionMismatch("Δv and Δv_temp must have N rows and 3 columns"))

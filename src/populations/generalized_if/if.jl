@@ -89,7 +89,7 @@ One call of `integrate!` (see `AbstractGeneralizedIF`) updates the synapses, com
   (it stays at ``V_r``);
 - otherwise one forward-Euler step
   `v += dt / τm * (-(v - El) + R * (-w + I) - R * syn_curr)`;
-  if `v > Vt` the neuron fires: `v = Vr`, `tabs = round(Int, spike.τabs / dt)`.
+  if `v > Vt` the neuron fires: `v = Vr`, `tabs = refractory_steps(spike.τabs, dt)`.
 Then, only if `τw > 0`, for every neuron `w += b` if it fired and
 `w += dt * (a * (v - El) - w) / τw` (forward Euler, using the updated ``v``).
 `tabs` is initialised to 1, so the first step is skipped by every neuron.
@@ -217,7 +217,7 @@ function update_neuron!(
     @unpack τm, El, R, Vt, Vr = param
     @unpack τabs = p.spike
     _check_state_lengths(N, v, w, I, tabs, fire, syn_curr)
-    nabs = round(Int, τabs / dt)    # refractory steps, loop invariant
+    nabs = refractory_steps(τabs, dt)    # refractory steps, loop invariant
     FT = eltype(v)
 
     # branchless so that the loop vectorises: the update is discarded for the refractory neurons

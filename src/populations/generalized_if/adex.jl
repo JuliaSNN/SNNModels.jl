@@ -96,8 +96,8 @@ Forward Euler, per neuron and per step (`update_neuron!`):
    (exponential term omitted if `ΔT < 0`, a feature of `AdEx` only);
 5. `θ += dt * (Vt - θ) / τA`;
 6. if `v >= 0mV`: `fire = true`, `v = 20mV`, `w += b`, `θ += At`,
-   `tabs = round(Int, τabs / dt)`.
-After a spike the neuron is therefore clamped for `round(Int, τabs / dt) - 1` steps.
+   `tabs = refractory_steps(τabs, dt)`.
+After a spike the neuron is therefore clamped for `refractory_steps(τabs, dt) - 1` steps.
 
 # Fields
 - `name::String = "AdEx"`, `id::String = randstring(12)`.
@@ -204,7 +204,8 @@ function update_neuron!(
     @unpack τm, Vt, Vr, El, R, ΔT, τw, a, b = param
     @unpack At, τA, τabs = p.spike
     _check_state_lengths(N, v, w, fire, θ, I, tabs, syn_curr)
-    nabs = round(Int, τabs / dt)    # refractory steps, loop invariant
+    nabs = refractory_steps(τabs, dt)    # refractory steps, loop invariant
+    amp, width = exponential_term(ΔT)
     useexp = !(ΔT < zero(FT))       # the exponential term is removed by a negative slope factor
 
     @inbounds @simd for i ∈ rng
@@ -247,7 +248,7 @@ function update_neuron!(
     @unpack τm, Vt, Vr, El, R, ΔT, τw, a, b = param
     @unpack At, τA, τabs = p.spike
     _check_state_lengths(N, v, w, fire, θ, I, tabs, syn_curr, τm, Vt, Vr, El, R, ΔT, τw, a, b)
-    nabs = round(Int, τabs / dt)
+    nabs = refractory_steps(τabs, dt)
 
     @inbounds @simd for i ∈ rng
         vi = ifelse(fire[i], Vr[i], v[i])

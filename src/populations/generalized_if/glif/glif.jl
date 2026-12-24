@@ -35,7 +35,7 @@ The model is linear between spikes and is integrated exactly for an input held c
 3. the neuron spikes if ``V > V_t + \theta_s + \theta_v`` with the new values. It is then reset with the voltage that
    crossed the threshold, ``V \leftarrow E_l + f_v (V - E_l) + \delta_v`` (``V_r`` without R),
    ``\theta_s \leftarrow \theta_s e^{-b_s t_{ref}} + a_s``, ``I_j \leftarrow r_j I_j e^{-k_j t_{ref}} + \delta I_j``, and
-   stays refractory for `round(t_ref / h)` steps, during which ``V``, ``\theta_s``, ``\theta_v`` and ``I_j`` are frozen
+   stays refractory for [`refractory_steps`](@ref)`(t_ref, h)` steps, during which ``V``, ``\theta_s``, ``\theta_v`` and ``I_j`` are frozen
    (their decay over ``t_{ref}`` is the one applied at the reset). The synapses keep evolving.
    With R the reset depends on how far the voltage overshot the threshold in the step: a large one-step input (an
    overshoot of tens of mV) gives a reset that can lie above the threshold, and the neuron fires again right after the

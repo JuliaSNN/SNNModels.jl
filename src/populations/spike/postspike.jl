@@ -16,7 +16,7 @@ Which fields are read depends on the model:
 - `AP_membrane::FT = 20mV`: somatic membrane potential imposed during the action potential
   (multicompartment models only) (mV).
 - `τabs::FT = 2ms`: absolute refractory period (ms). It is converted to an integer number of
-  steps `round(Int, τabs / dt)` when a spike occurs.
+  steps, [`refractory_steps`](@ref)`(τabs, dt)`, when a spike occurs.
 - `up::FT = 1ms`: duration of the action potential (multicompartment models only); these models
   set the refractory counter to `round(Int, (up + τabs) / dt)` (ms).
 

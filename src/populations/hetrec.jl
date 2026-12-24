@@ -74,7 +74,7 @@ for each neuron, one forward-Euler step of the somatic equation,
 `v_s += dt / τm * Σ_d (W v_d - v_s)` (with ``k_i`` connected dendrites the soma relaxes to their
 mean with time constant ``τ_m / k_i``); `tabs` decreases by 1 down to 0, `fire = false`,
 `trace += dt * (-trace / τrate)`; if not refractory, `trace += dt * (v_s - trace) / τrate` and
-the neuron fires with the probability above, which sets `tabs = round(Int, τabs / dt)` and
+the neuron fires with the probability above, which sets `tabs = refractory_steps(τabs, dt)` and
 `trace += 1`.
 
 # Fields
@@ -224,7 +224,7 @@ function integrate!(p::HetRec, param::HetRecParameter, dt::Float32)
         trace[i] += dt * (v_s[i]-trace[i])/τrate
         if randcache[i] < r[i] * (1 / (1 + exp(-steepness * (v_s[i] - trace[i]))))  * dt
             fire[i] = true
-            tabs[i] = round(Int, τabs/dt)
+            tabs[i] = refractory_steps(τabs, dt)
             trace[i] += 1.0f0
         end
     end

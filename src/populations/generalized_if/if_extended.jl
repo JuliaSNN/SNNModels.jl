@@ -68,7 +68,7 @@ Spike when ``v > V_t``, then ``v \leftarrow V_r`` and refractoriness for `τabs`
 # Integration
 `integrate!` first decays the three conductances (forward Euler), then updates each neuron:
 if `tabs > 0` the neuron is refractory (`fire = false`, `tabs -= 1`, ``v`` unchanged); otherwise
-one forward-Euler step of ``v``, threshold test, reset to `Vr` and `tabs = round(Int, τabs / dt)`.
+one forward-Euler step of ``v``, threshold test, reset to `Vr` and `tabs = refractory_steps(τabs, dt)`.
 
 # Fields
 - `id::String = randstring(12)`, `name::String = "ExtendedIF"`.
@@ -128,7 +128,7 @@ function update_neuron!(p::ExtendedIF, param::ExtendedIFParameter, dt::AbstractF
     @unpack N, v, g_Exc, g_PV, g_SST, w, I, tabs, fire = p
     @unpack El, E_i, E_e, gl, α, Vt, Vr, τabs, Cm = param
     _check_state_lengths(N, v, g_Exc, g_PV, g_SST, I, tabs, fire)
-    nabs = convert(eltype(tabs), round(Int, τabs / dt))    # refractory steps, loop invariant
+    nabs = convert(eltype(tabs), refractory_steps(τabs, dt))    # refractory steps, loop invariant
     one_ = one(eltype(tabs))
     @inbounds @simd for i = 1:N
         ti = tabs[i]

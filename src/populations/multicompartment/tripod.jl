@@ -92,7 +92,7 @@ Spike: when the predicted somatic potential ``V_s + dt\,\dot V_s`` reaches `Vspi
 (population field, default ``0`` mV; `adex.Vt` is only the resting value of ``\theta``), the
 neuron fires: ``V_s \leftarrow`` `AP_membrane`,
 ``w_s \leftarrow w_s + b``, ``\theta \leftarrow \theta + A_t``, and the refractory counter is set
-to `n_up + n_abs` steps, with `n_up = max(1, round(up/dt))` and `n_abs = max(1, round(τabs/dt))`.
+to `n_up + n_abs` steps, with `n_up = max(1, refractory_steps(up, dt))` and `n_abs = max(1, refractory_steps(τabs, dt))`.
 The soma is clamped at `AP_membrane` until the counter reaches `n_abs` (back-propagation
 period; the spike step itself counts as one), then at `adex.Vr` for `n_abs` steps. In both periods
 ``w_s`` is not integrated, and the dendrites are integrated in full (leak, all synaptic currents including NMDA, axial
@@ -243,8 +243,8 @@ function integrate!(p::Tripod, param::DendNeuronParameter, dt_::AbstractFloat)
     @unpack spike, adex, soma_syn, dend_syn = p
     @unpack τabs, up = spike
     # refractory counters in steps; each period lasts at least one step
-    n_abs = max(1, round(Int, τabs / dt))
-    n_ref = max(1, round(Int, up / dt)) + n_abs
+    n_abs = max(1, refractory_steps(τabs, dt))
+    n_ref = max(1, refractory_steps(up, dt)) + n_abs
     _check_state_lengths(N, p.v_s, p.w_s, p.v_d1, p.v_d2, p.fire, p.θ, p.tabs, p.d1.gax, p.d1.C, p.d2.gax, p.d2.C)
     (size(p.Δv, 1) >= N && size(p.Δv, 2) >= 4 && size(p.Δv_temp, 1) >= N && size(p.Δv_temp, 2) >= 4) ||
         throw(DimensionMismatch("Δv and Δv_temp must have N rows and 4 columns"))
