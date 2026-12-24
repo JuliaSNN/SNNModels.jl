@@ -237,9 +237,11 @@ end
 
 # One queue per (chunk of the target, ring slot). A change of the chunking (`set_neurons_per_thread!`) moves the synapses in flight to the new chunks;
 # the order of the synapses of one target is kept (a target belongs to one chunk, whose queue keeps the emission order).
+# `w`: targets per chunk; the width of the present queues is that of the table of the last step (`param.groups.w`, built after them).
 function _pending_layout!(param::SpikingSynapseReceptorParameter, I, nc::Int, w::Int)
     pend, nslots = param.pending, param.nslots
-    (length(pend) == nc && length(pend[1]) == nslots) && return nothing
+    same_chunks = length(pend) == nc && (nc == 1 || param.groups.w == w)
+    same_chunks && length(pend[1]) == nslots && return nothing
     new = [[Int32[] for _ in 1:nslots] for _ in 1:nc]
     for old in pend, slot in eachindex(old), s in old[slot]
         ch = nc == 1 ? 1 : (Int(I[s]) - 1) ÷ w + 1

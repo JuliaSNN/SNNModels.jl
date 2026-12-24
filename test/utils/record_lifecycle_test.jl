@@ -44,7 +44,7 @@ end
     one = sparse([1], [2], Float32[9], 3, 3)
     for FT in (Float32, Float64), (before, after) in ((ring, one), (one, ring))
         E = IF(N = 3; VFT = Vector{FT})
-        EE = SpikingSynapse(IF(N = 3; VFT = Vector{FT}), E, :ge; conn = before, name = "ring")
+        EE = SpikingSynapse(E, E, :ge; conn = before, name = "ring")
         monitor!(EE, [:W])
         model = (pop = (; E), syn = (; EE), stim = (;), name = "m", time = Time())
         sim!(model, 2ms)
@@ -56,21 +56,22 @@ end
         sim!(model, 2ms)
         @test getvariable(EE, :W) == repeat(nonzeros(after), 1, 2)
     end
+    E = IF(N = 3)
     # before the first sample nothing has to be cleared
-    EE = SpikingSynapse(IF(N = 3), IF(N = 3), :ge; conn = one)
+    EE = SpikingSynapse(E, E, :ge; conn = one)
     monitor!(EE, [:W])
     SNNModels.update_sparse_matrix!(EE, ring)
-    sim!([IF(N = 3)], [EE]; duration = 1ms)
+    sim!([E], [EE]; duration = 1ms)
     @test size(getvariable(EE, :W), 1) == 3
     # recorded synapses that do not exist any more
-    EE = SpikingSynapse(IF(N = 3), IF(N = 3), :ge; conn = ring)
+    EE = SpikingSynapse(E, E, :ge; conn = ring)
     monitor!(EE, [(:W, [1, 3])])
     SNNModels.update_sparse_matrix!(EE, one)
-    @test_throws ArgumentError sim!([IF(N = 3)], [EE]; duration = 1ms)
+    @test_throws ArgumentError sim!([E], [EE]; duration = 1ms)
     # a change in the middle of a run is not filled with the single value left
-    EE = SpikingSynapse(IF(N = 3), IF(N = 3), :ge; conn = ring)
+    EE = SpikingSynapse(E, E, :ge; conn = ring)
     monitor!(EE, [:W])
-    @test_throws ArgumentError sim!([IF(N = 3)], [EE]; duration = 2ms,
+    @test_throws ArgumentError sim!([E], [EE]; duration = 2ms,
         perturbation! = (; C, t, kw...) -> t == 1 && SNNModels.update_sparse_matrix!(C[1], one))
 end
 

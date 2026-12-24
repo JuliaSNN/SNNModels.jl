@@ -394,6 +394,7 @@ export @symdict, @snn_kw
 """
     @update base begin
         path.to.field = value
+        path.to.number += value
         ...
     end
 
@@ -404,7 +405,9 @@ are rebuilt through their keyword constructor: they keep their floating-point ty
 field follow it (a new `τd` of a `Receptor` changes its `gsyn` and `α`), except those that were given explicitly, see
 [`rebuild_parameter`](@ref).
 
-The single-assignment form `@update base a.b = v` is equivalent to a block with one line.
+`+=`, `-=`, `*=`, `/=` and `^=` combine the present value of the field with the right-hand side. The lines of a block are applied in
+their order, so a line sees the values of the lines before it. Any other form (`÷=`, `.=`, `b[1] = v`, `a => v`) is an error when the
+macro is expanded. The single-assignment form `@update base a.b = v` is equivalent to a block with one line.
 
 # Example
 ```julia
@@ -412,76 +415,57 @@ using SpikingNeuralNetworks
 config = (a = 1, b = (c = 2, d = 3))
 new_config = @update config begin
     b.c = 5
-    b.d = 6
+    b.d *= 2
 end
 # new_config == (a = 1, b = (c = 5, d = 6)); config is unchanged
 ```
 """
 macro update(base, update_expr)
-    # Verify if the expr is a block or a line
-    if update_expr.head == :block
-        # if a block, extract the expressions
-        updates = update_expr.args
+    return _updated_config("@update", base, update_expr)
+end
 
-        # Start with the base configuration
-        # The :($(esc(base))) is used to ensure the base is evaluated in the correct context (the macro's context)
-        current_config = :($(esc(base)))
+const _UPDATE_OPERATORS = (:+=, :-=, :*=, :/=, :^=)
 
-        # Process each update expression in the block
-        for update_expr in updates
-            isa(update_expr, LineNumberNode) && continue  # Ensure it's an expression
+# Expression of the configuration `base` with the updates of `update_expr` (one line, or a block of lines applied in their order).
+# Code of the macros `@update` and `@update!` (`name`).
+function _updated_config(name, base, update_expr)
+    is_block = update_expr isa Expr && update_expr.head == :block
+    lines = is_block ? filter(line -> !(line isa LineNumberNode), update_expr.args) : [update_expr]
 
-            # Extract the left-hand side and right-hand side, the left-hand side is the field to update, the right hand side is the new value
-            lhs, rhs = update_expr.args
-
-            # Escape the value to ensure it's evaluated in the correct context
-            value = :($(esc(rhs)))
-
-            # Assert the left-hand side has the correct structure
-            # if isa(lhs, Symbol)
-            #     pushfirst!(fields, lhs)  # Add the first part
-            # else
-            # @assert lhs.head == Symbol(".")
-            fields = []
-            while !isa(lhs, Symbol)
-                pushfirst!(fields, lhs.args[2].value)  # Collect the field names
-                lhs = lhs.args[1]  # Move to the next part of the path
-            end
-            pushfirst!(fields, lhs)  # Add the first part
-
-            # Convert the field names into symbols
-            field_syms = [Symbol(f) for f in fields]
-
-            # Apply the update to the current config using the helper function
-            current_config = :(update_with_merge($current_config, $field_syms, $value))
+    config = esc(base)
+    for line in lines
+        is_update = line isa Expr && (line.head == :(=) || line.head in _UPDATE_OPERATORS)
+        path = is_update ? _field_path(line.args[1]) : nothing
+        path === nothing && throw(ArgumentError(
+            "$name: `$line` is not an update. Write `path.to.field = value`, or one of $(join(_UPDATE_OPERATORS, ", ")) in place of `=`."))
+        value = esc(line.args[2])
+        if line.head == :(=)
+            config = :(update_with_merge($config, $path, $value))
+        else
+            operator = Symbol(chop(string(line.head)))         # `+` of `+=`
+            config = :(_update_with_operator($config, $path, $(GlobalRef(Base, operator)), $value))
         end
-        return current_config
-    else
-        # Extract the left-hand side and right-hand side, the left-hand side is the field to update, the right hand side is the new value
-        lhs, rhs = update_expr.args
-
-        # Escape the value to ensure it's evaluated in the correct context
-        value = :($(esc(rhs)))
-
-        # Assert the left-hand side has the correct structure
-        # if isa(lhs, Symbol)
-        #     pushfirst!(fields, lhs)  # Add the first part
-        # else
-        # @assert lhs.head == Symbol(".")
-        fields = []
-        while !isa(lhs, Symbol)
-            pushfirst!(fields, lhs.args[2].value)  # Collect the field names
-            lhs = lhs.args[1]  # Move to the next part of the path
-        end
-        pushfirst!(fields, lhs)  # Add the first part
-
-        # Convert the field names into symbols
-        field_syms = [Symbol(f) for f in fields]
-
-        # Apply the update to the base config using the helper function
-        return :(update_with_merge($(esc(base)), $field_syms, $value))
     end
-    # end
+    return config
+end
+
+# The names of `a.b.c` as `[:a, :b, :c]`; nothing if the expression has another form
+_field_path(ex::Symbol) = [ex]
+function _field_path(ex)
+    ex isa Expr && ex.head == :. && length(ex.args) == 2 && ex.args[2] isa QuoteNode || return nothing
+    parent = _field_path(ex.args[1])
+    return parent === nothing ? nothing : push!(parent, ex.args[2].value)
+end
+
+# `@update config path += value`: the new value is `operator(present value, value)`
+function _update_with_operator(config, path::Vector{Symbol}, operator, value)
+    present = config
+    for name in path
+        hasproperty(present, name) || throw(ArgumentError(
+            "@update: `$(join(path, "."))` has no present value to combine with (`$name` does not exist); assign it with `=`"))
+        present = getproperty(present, name)
+    end
+    return update_with_merge(config, path, operator(present, value))
 end
 
 """
@@ -662,7 +646,7 @@ end
 
 In-place counterpart of `@update`: computes the updated configuration and rebinds the variable
 `base` to it (`base = update_with_merge(...)`). The single-assignment form
-`@update! base a.b = v` also works.
+`@update! base a.b = v` also works, and so do `+=`, `-=`, `*=`, `/=` and `^=`.
 
 # Example
 ```julia
@@ -675,37 +659,7 @@ config.b.c  # 7
 ```
 """
 macro update!(base, update_expr)
-    if update_expr.head == :block
-        updates = update_expr.args
-        current_config = :($(esc(base)))
-
-        # Process each update expression in the block
-        for update_expr in updates
-            isa(update_expr, LineNumberNode) && continue  # Ensure it's an expression
-            lhs, rhs = update_expr.args
-            value = :($(esc(rhs)))
-            fields = []
-            while !isa(lhs, Symbol)
-                pushfirst!(fields, lhs.args[2].value)  # Collect the field names
-                lhs = lhs.args[1]  # Move to the next part of the path
-            end
-            pushfirst!(fields, lhs)  # Add the first part
-            field_syms = [Symbol(f) for f in fields]
-            current_config = :(update_with_merge($current_config, $field_syms, $value))
-        end
-        # return current_config
-    else
-        lhs, rhs = update_expr.args  # Extract the left-hand side and right-hand side
-        fields = []
-        while !isa(lhs, Symbol)
-            pushfirst!(fields, lhs.args[2].value)  # Collect the field names
-            lhs = lhs.args[1]  # Move to the next part of the path
-        end
-        pushfirst!(fields, lhs)  # Add the first part
-        field_syms = [Symbol(f) for f in fields]
-        current_config = :(update_with_merge($(esc(base)), $field_syms, $(esc(rhs))))
-    end
-    return Expr(:(=), esc(base), :($current_config))
+    return Expr(:(=), esc(base), _updated_config("@update!", base, update_expr))
 end
 
 """

@@ -3,7 +3,7 @@
     InhomogeneousPoissonParam{FT = Float32}(; β = 0, τ = 50ms, r0 = 1kHz, rate_timescale = 400ms)
 
 Parameters of `InhomogeneousPoisson`.
-- `β::FT = 0.0`: gain of the filtered noise on the rate.
+- `β::FT = 0.0`: gain of the filtered noise on the rate. Its effect depends on `dt`, see `InhomogeneousPoisson`.
 - `τ::FT = 50ms`: time constant of the noise low-pass filter (ms).
 - `r0::FT = 1kHz`: target rate of each neuron.
 - `rate_timescale::FT = 400ms`: time constant of the feedback that keeps the mean rate at `r0`.
@@ -45,6 +45,19 @@ Per neuron and step: the noise is advanced with `η = (η - ξ)(1 - dt/τ) + ξ`
 step with the clipped ``\nu_i``; the spike probability is the exact ``1 - e^{-\nu_i dt}`` (not the Bernoulli
 approximation ``\nu_i dt``). The spikes are then sampled sparsely: by thinning at the largest probability of the step, or, when
 that probability is at least 3 % (`_POP_DENSE_SPIKE_P`), with one uniform draw per neuron.
+
+# Rate statistics
+- The noise is a sum of independent draws, one per step, with weight ``dt/\tau``, so its stationary standard deviation depends on the time step:
+```math
+\mathrm{SD}(\eta) = \sqrt{\frac{1}{12}\,\frac{dt}{2\tau - dt}} \approx \sqrt{\frac{dt}{24\,\tau}}
+```
+  (0.0102 at ``dt`` = 0.125 ms, ``\tau`` = 50 ms). The rate fluctuations, proportional to ``\beta\,\eta``, grow as ``\sqrt{dt}``: a value of
+  `β` belongs to one time step. To keep the statistics at another step, multiply `β` by ``\sqrt{dt_{old}/dt_{new}}``.
+- ``F`` jumps from 1 to 0 at ``\eta = 0``: for ``0 < \beta\eta < 1`` the rate is below its value for ``\eta \le 0``.
+- The offset ``\rho`` starts at ``r_0`` and the rate relaxes to a mean of ``r_0`` with the time constant `rate_timescale`. With `β = 0`,
+  ``\nu(t) = r_0\,(1 + \tfrac12 e^{-t/\tau_{rate}})``: 1.5 ``r_0`` at the first step, and ``r_0\,\tau_{rate}/2`` spikes per neuron more than in the
+  steady state in total (18 % more in the first second with the default 400 ms). Discard the first 5 `rate_timescale`, or set the field `r` of
+  the population to ``r_0/2``, its stationary value for `β = 0`.
 
 # Fields
 - `id`, `param`, `name = "InhomogeneousPoisson"`, `N::Int32 = 100`, `fire::Vector{Bool}`.

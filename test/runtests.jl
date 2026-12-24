@@ -50,6 +50,7 @@ _suite_t0 = time()
     _ts("rebuild_parameter", "utils/rebuild_parameter_test.jl")
     _ts("util",           "utils/util_test.jl")
     _ts("model_checks",   "utils/model_checks_test.jl")
+    _ts("readme",         "utils/readme_test.jl")
     _ts("inline_math",    "utils/inline_math_test.jl")
     _ts("io",             "utils/io_test.jl")
     _ts("saved_models",   "utils/saved_models_test.jl")
@@ -189,6 +190,7 @@ end
 
 # ── Simulation control ────────────────────────────────────────────────────────
 _ts("sim_control", "sim/sim_control.jl")
+_ts("run_checks", "sim/run_checks.jl")
 _ts("random_stream", "sim/random_stream.jl")
 _ts("sweep_fixes", "sim/sweep_fixes.jl")
 _ts("subnormals", "sim/subnormals.jl")
@@ -212,6 +214,7 @@ end
     _ts("threading",           "threading.jl")
     _ts("threading_synapses",  "threading_synapses.jl")
     _ts("threading_gate",      "threading_gate.jl")
+    _ts("concurrent_runs",     "sim/concurrent_runs.jl")
 end
 
 # ── Timing report ─────────────────────────────────────────────────────────────
