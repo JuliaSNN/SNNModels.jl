@@ -123,8 +123,12 @@ _spread_weights!(rng, W::AbstractVector{T}) where {T} = (foreach(k -> W[k] *= 1 
 function _what_must_stay(whole)
     structure = [_is_transmitting(c) || hasfield(typeof(c), :colptr) ? (copy(c.I), copy(c.colptr)) : nothing for c in [whole.C; whole.S]]
     arrays = [Any[(f, getfield(x, f)) for f in fieldnames(typeof(x)) if getfield(x, f) isa AbstractArray] for x in [whole.P; whole.C; whole.S]]
-    return (; structure, arrays)
+    has_delay_steps = [_has_delay_steps(c) for c in whole.C]
+    return (; structure, arrays, has_delay_steps)
 end
+
+# Whether the delays of `c` have been converted to steps; setting them again undoes it. A multi-receptor synapse without delays never has any.
+_has_delay_steps(c) = c isa SpikingSynapse && hasfield(typeof(c.param), :dt) && !isnan(first(c.param.dt))
 
 function _check_what_must_stay(whole, before, t)
     for (c, structure) in zip([whole.C; whole.S], before.structure)
@@ -135,8 +139,8 @@ function _check_what_must_stay(whole, before, t)
         getfield(x, f) === array || _perturbation_error(t, "puts another array in the field `$f` of the $(_place_of(x)), while other components keep the " *
                                                            "one that was there: change it in place (`x.$f .= ...`)")
     end
-    for c in whole.C
-        c isa SpikingSynapse && hasfield(typeof(c.param), :dt) && isnan(first(c.param.dt)) && _perturbation_error(t,
+    for (c, had_delay_steps) in zip(whole.C, before.has_delay_steps)
+        had_delay_steps && !_has_delay_steps(c) && _perturbation_error(t,
             "sets the delays of the synapse $(c.name) again, which drops the spikes in flight: not supported in partitions")
     end
     return nothing
