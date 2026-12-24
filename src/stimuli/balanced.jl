@@ -12,7 +12,7 @@ g^{I}_n \leftarrow g^{I}_n + w\, w_{IE}\, k^{I}_n, \qquad k^{I}_n \sim \mathrm{P
 ```
 The excitatory rate ``r^{E}`` is driven by a noise variable ``\eta`` and an adaptive
 offset ``r`` (``u`` uniform on ``[-1/2, 1/2]``, ``[x]_+ = \max(x, 0)``, and ``R(x)`` = ``x``
-if ``x > 0`` else 1):
+if ``x > 0``, else 1):
 ```math
 \eta \leftarrow (\eta - u)(1 - \Delta t/\tau) + u, \qquad
 r^{E} = \Big[\tfrac{r_0}{2}\, R(\beta\,\eta) + r\Big]_+, \qquad
@@ -21,8 +21,22 @@ r \leftarrow r + \frac{r_0 - r^{E}}{400\,\mathrm{ms}}\,\Delta t
 and the excitatory target of neuron ``n`` receives ``w\,k^{E}_n`` with
 ``k^{E}_n \sim \mathrm{Poisson}(r^{E}_n\,\Delta t)`` (one draw per neuron and step). With
 `same_input = true` a single rate process (``\eta``, ``r``, ``r^E`` shared by all neurons) is used
-and every neuron draws its own Poisson count at that rate. Note the rule ``R(x)`` (1 for
-``x \le 0``), transcribed from the code.
+and every neuron draws its own Poisson count at that rate.
+
+# Rate statistics
+- The noise is a sum of independent draws, one per step, with weight ``\Delta t/\tau``. Its stationary standard deviation depends on the time
+  step:
+```math
+\mathrm{SD}(\eta) = \sqrt{\frac{1}{12}\,\frac{\Delta t}{2\tau - \Delta t}} \approx \sqrt{\frac{\Delta t}{24\,\tau}}
+```
+  (0.0102 at ``\Delta t`` = 0.125 ms, ``\tau`` = 50 ms). The rate fluctuations, proportional to ``\beta\,\eta``, grow as
+  ``\sqrt{\Delta t}``: a value of `β` belongs to one time step. To keep the statistics at another step, multiply `β` by
+  ``\sqrt{\Delta t_{old}/\Delta t_{new}}``.
+- ``R`` jumps from 1 to 0 at ``\eta = 0``: for ``0 < \beta\eta < 1`` the rate is below its value for ``\eta \le 0``.
+- The offset ``r`` starts at ``r_0`` and the excitatory rate relaxes to a mean of ``r_0`` with a time constant of 400 ms. With `β = 0`,
+  ``r^E(t) = r_0\,(1 + \tfrac12 e^{-t/400\,\mathrm{ms}})``: 1.5 ``r_0`` at the first step, 200 ms ``\times r_0`` spikes per neuron more
+  than in the steady state in total (18 % more in the first second). The inhibitory rate is ``k_{IE}\,r_0`` from the start. Discard the first 2 s,
+  or set the field `r` of the stimulus to ``r_0/2``, its stationary value for `β = 0`.
 
 # Fields
 - `kIE::Float32 = 1.0`: ratio of the inhibitory rate to `r0`.
@@ -49,6 +63,12 @@ BalancedParameter
     w::FT = 1.0
     wIE::FT = 1.0
     same_input::Bool = false
+end
+
+function snn_kw_finalize(::Type{<:BalancedParameter}, f::NamedTuple)
+    _check_rate("BalancedParameter, r0", f.r0)
+    _check_rate("BalancedParameter, kIE", f.kIE)
+    return f
 end
 
 """
