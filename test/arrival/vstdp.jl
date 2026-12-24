@@ -102,6 +102,35 @@ end
     @test trace[:, 2] ≈ (1 - 0.1 / 15) .^ (77 .- delays[:, 2]) ./ 15
 end
 
+# All synapses are brought up to date in blocks of presynaptic columns, in threads for a synapse that is large enough. With the same amplitude for all synapses of a
+# neuron, the result is that of the synapse with one amplitude per neuron.
+@testset "all weights brought up to date at once, in blocks of columns" begin
+    npre, npost, rng = 512, 400, MersenneTwister(5)
+    build(delays) = SpikingSynapse(Identity(N = npre), Identity(N = npost), :g; conn = Float32.(rand(MersenneTwister(6), npost, npre) .< 0.5), delay_dist = delays,
+                                   LTPParam = vSTDPParameter(Wmax = 1.005))
+    common, pairs = build(ASM.Dirac(1.0)), build(ASM.Uniform(0.5, 1.5))
+    x, K, read_at = 0.1 .* rand(rng, npre), 1e3 .* rand(rng, npost), rand(rng, length(common.W))
+    for c in (common, pairs)
+        ASM._ev_check!(c, c.LTPVars, c.LTPParam, 0.125f0)
+        c.LTPVars.x .= c === common ? x : x[ASM._presyn_index(c)]
+        c.LTPVars.K .= K
+        c.LTPVars.snap .= read_at .* K[c.I]                       # the accumulator at the last arrival
+        c.LTPVars.pw .= (0.8, 1 / 0.8)
+    end
+    blocks = deepcopy(pairs)
+    foreach(sync_traces!, (common, pairs))
+    set_neurons_per_thread!(64)
+    try
+        @test ASM._col_nchunks(npre, length(blocks.W)) > 1 || Threads.nthreads() == 1
+        sync_traces!(blocks)
+    finally
+        set_neurons_per_thread!(0)
+    end
+    @test pairs.W == common.W && pairs.LTPVars.x == common.LTPVars.x[ASM._presyn_index(common)]
+    @test isequal(synapse_state(blocks), synapse_state(pairs))
+    @test count(==(1.005f0), pairs.W) > 100 && all(iszero, pairs.LTPVars.K)
+end
+
 # ---- constants that change in the middle of a run ----------------------------------------------------------------------------------------
 
 @testset "$what changes with spikes in flight" for (what, change, dt) in (
