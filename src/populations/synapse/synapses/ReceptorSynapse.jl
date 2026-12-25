@@ -3,7 +3,7 @@ abstract type AbstractReceptorVariable <: AbstractSynapseVariable end
 
 @doc raw"""
     ReceptorSynapse(; syn = SomaReceptors, NMDA = NMDAVoltageDependency(),
-                      glu_receptors = [1, 2], gaba_receptors = [3, 4], decay = 64, exact = true)
+                      glu_receptors = <from syn>, gaba_receptors = <from syn>, decay = 64, exact = true)
     ReceptorSynapse(syn::ReceptorArray, NMDA::NMDAVoltageDependency{Float32}; kwargs...)
 
 Conductance-based synapse built from an arbitrary list of receptors (`Receptor`), each with its
@@ -47,8 +47,13 @@ Euler-predicted potential at the second stage), for the point-neuron models the 
   somatic AMPA, NMDA, GABAa, GABAb set `SomaReceptors`.
 - `NMDA::NMDAT = NMDAVoltageDependency()`: parameters of the magnesium block (``b = 3.36``,
   ``k = -0.077`` 1/mV, ``[\mathrm{Mg}] = 1`` mM).
-- `glu_receptors::VIT = [1, 2]`: indices in `syn` driven by the `glu` input.
-- `gaba_receptors::VIT = [3, 4]`: indices in `syn` driven by the `gaba` input.
+- `glu_receptors::VIT`: indices in `syn` driven by the `glu` input.
+- `gaba_receptors::VIT`: indices in `syn` driven by the `gaba` input.
+
+  By default the two lists follow the `target` of the receptors: those with `target = :glu`, and those with `target = :gaba`.
+  Four receptors without a target are taken in the order of `Receptors`, `[AMPA, NMDA, GABAa, GABAb]`: `[1, 2]` and `[3, 4]`. In every
+  other case both lists must be given. Every index must be in `1:length(syn)` and appear once: a receptor cannot be driven twice, by one
+  input or by both (`ArgumentError`). A receptor in neither list is allowed; it never opens, which switches it off.
 - `decay::Int = 64`: exponential used in the conductance update: `64` (default), `32`
   (`exp32o`, the `exp32` of the published Tripod code, which maps inputs below -10 to 0), `256`, or `0` (exact `exp`).
   Used only when `exact = false`. Not available in `MultiReceptorSynapse`.
@@ -80,13 +85,41 @@ ReceptorSynapse
     ## Synapses
     syn::ST=SomaReceptors
     NMDA::NMDAT = NMDAVoltageDependency()
-    glu_receptors::VIT = [1, 2]
-    gaba_receptors::VIT = [3, 4]
+    glu_receptors::VIT = _default_receptor_list(syn, :glu)
+    gaba_receptors::VIT = _default_receptor_list(syn, :gaba)
     decay::Int = 64
     exact::Bool = true
 end
 
-snn_kw_finalize(::Type{<:ReceptorSynapse}, f::NamedTuple) = (_check_exp_approx("ReceptorSynapse decay", f.decay); f)
+function snn_kw_finalize(::Type{<:ReceptorSynapse}, f::NamedTuple)
+    _check_exp_approx("ReceptorSynapse decay", f.decay)
+    _check_receptor_lists("ReceptorSynapse", length(f.syn), (glu = f.glu_receptors, gaba = f.gaba_receptors))
+    return f
+end
+
+# Default index list of the input `input` (`:glu` or `:gaba`), see the fields of `ReceptorSynapse`
+function _default_receptor_list(syn, input::Symbol)
+    targets = [r.target for r in syn]
+    all(t -> t in (:glu, :gaba), targets) && return findall(==(input), targets)
+    # the order of `Receptors(AMPA, NMDA, GABAa, GABAb)`; empty receptors have no target
+    ordered = length(syn) == 4 && all(t -> t in (:glu, :none), targets[1:2]) && all(t -> t in (:gaba, :none), targets[3:4])
+    ordered && return input === :glu ? [1, 2] : [3, 4]
+    throw(ArgumentError("ReceptorSynapse: give both `glu_receptors` and `gaba_receptors` (indices in `syn`); they follow the receptors only " *
+                        "when every `target` is :glu or :gaba, got the targets $targets"))
+end
+
+# Every index of the lists `(input = indices, ...)` is one of the `n` receptors, and no receptor is driven twice
+function _check_receptor_lists(type::String, n::Int, lists::NamedTuple)
+    drivers = [Symbol[] for _ in 1:n]
+    for (input, indices) in pairs(lists), k in indices
+        1 <= k <= n || throw(ArgumentError("$type: the list of `$input` has the receptor $k, but `syn` has $n receptors"))
+        push!(drivers[k], input)
+    end
+    twice = findfirst(d -> length(d) > 1, drivers)
+    twice === nothing ||
+        throw(ArgumentError("$type: receptor $twice is driven more than once, by the inputs $(drivers[twice]); add a second receptor instead"))
+    return nothing
+end
 
 ReceptorSynapse(syn::ReceptorArray, NMDA::NMDAVoltageDependency{Float32}; kwargs...) =
     ReceptorSynapse(; kwargs..., syn = syn, NMDA = NMDA)
@@ -102,7 +135,11 @@ function convert_precision(r::Receptor{S}, ::Type{T}) where {S,T<:AbstractFloat}
     S === T && return r
     d = _from_definition(r, T)
     d === nothing || return d::Receptor{T}
-    return Receptor{T}(map(f -> _convert_value(getfield(r, f), T), fieldnames(typeof(r)))...)
+    # the values that define the receptor are converted, the fields computed from them follow (a `gsyn` given by the user is kept)
+    computed = _stale_fields(r, (; r.τr, r.τd))
+    # in Float64: the constructor computes in the precision of its arguments and rounds to `T`
+    fields = map(x -> _convert_value(x, Float64), _without(_constructor_fields(r), computed))
+    return Receptor(; T, fields...)
 end
 function convert_precision(n::NMDAVoltageDependency{S}, ::Type{T}) where {S,T<:AbstractFloat}
     S === T && return n
@@ -158,7 +195,7 @@ The current is evaluated with the potential of the integration stage being compu
 - `syn::ST = SomaReceptors`: vector of `Receptor`.
 - `NMDA::NMDAT = NMDAVoltageDependency()`: magnesium block parameters.
 - `receptors::REC = infer_receptors(syn)`: `NamedTuple` mapping each target symbol to the
-  indices of the receptors in `syn` (computed, normally not given).
+  indices of the receptors in `syn` (computed, normally not given). Every index must be in `1:length(syn)` and appear once.
 
 The positional form `MultiReceptorSynapse(syn; kwargs...)` is equivalent to
 `MultiReceptorSynapse(; syn, kwargs...)`. State variables: `ReceptorSynapseVars`.
@@ -185,6 +222,9 @@ MultiReceptorSynapse
     NMDA::NMDAT = NMDAVoltageDependency()
     receptors::REC = infer_receptors(syn)
 end
+
+snn_kw_finalize(::Type{<:MultiReceptorSynapse}, f::NamedTuple) =
+    (_check_receptor_lists("MultiReceptorSynapse", length(f.syn), f.receptors); f)
 
 # positional form, equivalent to the keyword form `MultiReceptorSynapse(; syn)`
 MultiReceptorSynapse(syn::ReceptorArray; kwargs...) = MultiReceptorSynapse(; syn = syn, kwargs...)

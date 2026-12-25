@@ -40,7 +40,8 @@ function _legacy_component!(orig_obj, pert_obj, condition::String)
     end
 end
 
-# The reader of SNNModels <= 1.9.1 / 2.0.1, exactly, for the legacy layout.
+# The reader of SNNModels <= 1.9.1 / 2.0.1 for the legacy layout. Dense variables: exactly. `:fire`: the spikes of the first and the last step
+# of a window belong to it, and only spikes strictly inside `interval` are returned.
 function _old_record(obj, variable::Symbol, condition::String, interval::AbstractRange)
     variable === :fire ? _old_record_fire(obj, condition, interval) :
                          _old_record_dense(obj, variable, condition, interval)
@@ -87,9 +88,9 @@ function _old_record_fire(obj, condition::String, interval::AbstractRange)
         tstart, tend = entry["interval"]
         pert_st = entry["data"]::Vector{Vector{Float32}}      # the type stored in that layout
         @inbounds for n in eachindex(result)
-            filter!(t -> !(t > tstart && t < tend), result[n])
+            filter!(t -> !(tstart <= t <= tend), result[n])
             for t in pert_st[n]
-                t > tstart && t < tend && push!(result[n], t)
+                tstart <= t <= tend && first(interval) < t < last(interval) && push!(result[n], t)
             end
             sort!(result[n])
         end

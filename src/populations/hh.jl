@@ -37,6 +37,8 @@ HHParameter
     Ei::FT = -80mV
 end
 
+snn_kw_finalize(::Type{<:HHParameter}, f::NamedTuple) = _require_positive("HHParameter", f, :Cm, :τe, :τi)
+
 @snn_kw mutable struct HH{VFT = Vector{Float32},VBT = Vector{Bool}} <: AbstractPopulation
     name::String = "HH"
     id::String = randstring(12)

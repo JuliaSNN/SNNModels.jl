@@ -67,7 +67,7 @@ end
     pm = run_partitions!(B, 3; chunks = [40.0f0, 30.0f0], plastic = true, time = clock, assignment = assign(B, 3, owners))
     gather!(pm)
     run_serial!(B; chunks = [30.0f0], plastic = true, time = clock)
-    @test isempty(serial_differences(A, B))
+    @test isempty(full_differences(A, B))
     @test all(PSM.plasticity_value(a, :W) == PSM.plasticity_value(b, :W) for (a, b) in zip(A.C, B.C) if a isa SpikingSynapse)
     for (a, b) in zip(A.S, B.S)
         a isa PoissonStimulus && a.param isa PoissonVariable && @test a.param.variables == b.param.variables
@@ -88,7 +88,7 @@ end
     run_serial!(B; chunks = [30.0f0], plastic = true, time = clock)
     gather!(run_partitions!(B, 3; chunks = [40.0f0], plastic = true, time = clock))
     run_serial!(B; chunks = [30.0f0], plastic = true, time = clock)
-    @test isempty(serial_differences(A, B))
+    @test isempty(full_differences(A, B))
     @test A.C[1].W == B.C[1].W && isequal(PSM._traces_per_synapse(A.C[1]), PSM._traces_per_synapse(B.C[1]))
 end
 
@@ -105,7 +105,7 @@ end
     for (owners, duration) in ((random_owners, 30.0f0), (nothing, 30.0f0), (descending_owners, 40.0f0))
         gather!(run_partitions!(B, 3; chunks = [duration], plastic = true, time = clock, assignment = assign(B, 3, owners)))
     end
-    @test isempty(serial_differences(A, B))
+    @test isempty(full_differences(A, B))
 end
 
 @testset "steps of a run" begin

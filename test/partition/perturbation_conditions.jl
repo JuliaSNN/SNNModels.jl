@@ -21,7 +21,7 @@ function baseline_model(; monitors = [:v])
     return model
 end
 network_of(model) = network(PSM._args_model((), model)...)
-model_differences(A, B) = [serial_differences(network_of(A), network_of(B)); get_time(A.time) == get_time(B.time) ? String[] : ["clock"]]
+model_differences(A, B) = [full_differences(network_of(A), network_of(B)); get_time(A.time) == get_time(B.time) ? String[] : ["clock"]]
 
 inhibit = LocalPerturbation((; P, t, kwargs...) -> (t > 5 && (P[2].v .-= 0.1f0)))
 kick!(m) = (m.pop.E.v .-= 2.0f0)
@@ -131,9 +131,9 @@ end
     seen = zeros(Bool, 5)
     look(k) = (; perturbation! = (; kwargs...) -> (seen[k] = get_zero_subnormals(); yield()))
     for mode in modes()
-        fill!(seen, !flush)
+        fill!(seen, true)
         results = perturbation_tests(model, 300ms, ["$k" => look(k) for k in 1:5]; dt = 0.1f0, flush_subnormals = flush, mode..., distribute = :conditions)
-        @test all(==(flush), seen)
+        @test !any(seen)                                    # flushed within the steps only: the function runs in the mode of the caller
         @test all(m -> any(issubnormal, m.pop.X.x) == !flush, results)
         # every thread is as before
         modes_after = fill(true, Threads.nthreads())

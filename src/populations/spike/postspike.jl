@@ -16,9 +16,9 @@ Which fields are read depends on the model:
 - `AP_membrane::FT = 20mV`: somatic membrane potential imposed during the action potential
   (multicompartment models only) (mV).
 - `τabs::FT = 2ms`: absolute refractory period (ms). It is converted to an integer number of
-  steps `round(Int, τabs / dt)` when a spike occurs.
+  steps, [`refractory_steps`](@ref)`(τabs, dt)`, when a spike occurs.
 - `up::FT = 1ms`: duration of the action potential (multicompartment models only); these models
-  set the refractory counter to `round(Int, (up + τabs) / dt)` (ms).
+  count the steps of `up` and of `τabs` separately, at least one each (ms).
 
 # Example
 ```julia
@@ -36,6 +36,10 @@ PostSpike
     τabs::FT = 2ms # Absolute refractory period
     up::FT = 1ms
 end
+
+# `τabs = 0` and `up = 0` are allowed: no refractory period
+snn_kw_finalize(::Type{<:PostSpike}, f::NamedTuple) =
+    _require_nonnegative("PostSpike", _require_positive("PostSpike", f, :τA), :τabs, :up)
 
 convert_precision(x::PostSpike, ::Type{T}) where {T<:AbstractFloat} = _convert_float_struct(x, T)
 

@@ -182,7 +182,6 @@ function _delay_for_slices(c::SpikingSynapse, dt::AbstractFloat, shift::Int)
         return q
     end
 
-    (any(!iszero, p.buffer) || any(!isempty, p.spike_ring)) && _refuse_spikes_in_flight(c)
     delays = _delay_steps_of(c, dt)
     # nothing left to wait for; a synapse that follows every arrival by itself keeps its queues and its traces per synapse
     all(==(shift), delays) && !_uses_arrival_events(c, p) && return nothing
@@ -191,8 +190,15 @@ end
 
 _delay_for_slices(c, dt::AbstractFloat, shift::Int) = nothing
 
-_refuse_spikes_in_flight(c) = throw(ArgumentError(
-    "partition: synapse $(c.name) has spikes in flight: a model that has run can be partitioned only with exchange = :in_step"))
+# With an exchange period the partitions start with empty buffers.
+function _check_no_spikes_in_flight(c)
+    c isa SpikingSynapse && _has_spikes_in_flight(c.param) && throw(ArgumentError(
+        "partition: synapse $(c.name) has spikes in flight: a model that has run can be partitioned only with exchange = :in_step"))
+    return nothing
+end
+_has_spikes_in_flight(param) = false
+_has_spikes_in_flight(p::SpikingSynapseDelayParameter) = any(!iszero, p.buffer) || any(!isempty, p.spike_ring)
+_has_spikes_in_flight(p::SpikingSynapseReceptorParameter) = any(!isempty, p.spike_ring) || any(queues -> any(!isempty, queues), p.pending)
 
 _slice_field(::Rebuilt, x::ArrivalEvents, cut::Cut, what) = typeof(x)()
 

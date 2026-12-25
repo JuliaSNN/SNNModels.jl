@@ -313,6 +313,10 @@ function make_heterogeneous(param::GLIFParameter, N::Int; kwargs...)
         after_spike_currents = param.after_spike_currents, adapting_threshold = param.adapting_threshold)
 end
 
+# `rebuild_parameter`: the constructor takes the fields and the precision `FT`
+_type_keywords(p::GLIFParameter, stale = ()) = (; FT = float_type(p)), (;)
+_match_field(::GLIFParameter, ::Symbol, value::Real) = value      # a number is a valid form of every neuron field
+
 # the same parameters in another precision
 convert_precision(x::GLIFParameter, ::Type{T}) where {T<:AbstractFloat} = float_type(x) === T ? x :
     GLIFParameter(; FT = T, (k => getfield(x, k) for k in fieldnames(typeof(x)))...)

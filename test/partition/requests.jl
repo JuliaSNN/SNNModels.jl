@@ -154,9 +154,9 @@ struct FaultyCores <: AbstractVector{Int} end          # has no size: any use of
 @testset "a failure in the set-up of a worker stops the others" begin
     barrier = PSM.PartitionBarrier(2)
     pm = split_network(ei_network(), 2)
-    @test_throws MethodError PSM._run_worker!(pm, 1, 1:1, 1, barrier, false, FaultyCores())
+    @test_throws MethodError PSM._run_worker!(pm, 1:1, 1, barrier, false, FaultyCores())
     # the other worker then leaves the barrier with an error; without the flag it would wait for ever
     aborted = barrier.aborted.value == 1
     @test aborted
-    aborted && @test_throws "another worker failed" PSM.barrier_wait!(barrier)
+    aborted && @test_throws "another worker failed or was interrupted" PSM.barrier_wait!(barrier)
 end

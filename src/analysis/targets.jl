@@ -14,7 +14,8 @@ Summary statistics of the asynchronous-irregular state of the population `model.
 - `si`: mean of the `N x N` covariance matrix of the binned spike counts of the neurons
   (`cov(bins, dims = 2)`), used as a synchrony index.
 
-`interval` (default `0s:0.5s:get_time(model)`) is an `AbstractRange`; its step is the bin width.
+`interval` (default `0s:0.5s:get_time(model)`) is an `AbstractRange` whose elements are the bin edges: `0s:100ms:2s` gives 20 bins of
+100 ms (an `ArgumentError` for fewer than two edges).
 
 # Example
 ```julia
@@ -30,7 +31,7 @@ cv, ff, si = SNN.asynchronous_state(model, 0s:100ms:2s, :Exc)
 function asynchronous_state(model, interval = nothing, pop = :Exc)
     population = getfield(model.pop, pop)
     interval = interval === nothing ? (0s:0.5s:get_time(model)) : interval
-    bins, _ = bin_spiketimes(population; interval, do_sparse = false)
+    bins, _ = bin_spiketimes(population; interval = _complete_bins(interval), do_sparse = false)
     # Calculate the Coefficient of Variation (CV) of ISIs
     isis = isi(population; interval)
     cv = std.(isis) ./ (mean.(isis) .+ 1e-6)  # Adding a small value to avoid division by zero
@@ -52,7 +53,7 @@ end
 Test whether the time-averaged firing-rate profile over the neurons of `pop` (ordered by index,
 e.g. a ring network) is a single bump.
 
-The per-neuron mean rate over `interval` (from `firing_rate(pop; interval)`) is smoothed with
+The per-neuron mean rate over `interval` (from `average_firing_rate`) is smoothed with
 `gaussian_kernel_estimate(rates, σ; boundary = :continuous)` (periodic). The profile is
 unimodal if `is_unimodal(kde, ratio)` holds for the profile or for the profile shifted by half
 its length.
@@ -71,8 +72,7 @@ function is_attractor_state(
 ) where {T<:AbstractPopulation}
     # Calculate the firing rate over the last N seconds
 
-    rates, r = firing_rate(pop; interval, interpolate = true)
-    ave_rate = mean(rates, dims = 2)[:, 1]
+    ave_rate = average_firing_rate(spiketimes(pop); interval)
     kde = gaussian_kernel_estimate(ave_rate, σ, boundary = :continuous)
     # Check if the firing rate distribution is unimodal
     if (is_unimodal(kde, ratio) || is_unimodal(circshift(kde, length(kde) ÷ 2), ratio))

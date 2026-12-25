@@ -209,15 +209,15 @@ end
     Random.seed!(13)
     w, dt = 3.0, 0.1f0
 
-    # SingleExpSynapse: forward Euler steady state W r (τ - dt)
+    # SingleExpSynapse: steady state W r τ
     R = _fixed_rate_population([6.0])
     r = Float64(R.r[1])
     E = IF(N = 2, synapse = SingleExpSynapse(τe = 5ms, τi = 10ms))
     ce = RateSpikeSynapse(R, E, :ge; conn = fill(w, 2, 1))
     ci = RateSpikeSynapse(R, E, :gi; conn = fill(w, 2, 1))
     sim!([R, E], [ce, ci]; dt = dt, duration = 300ms)
-    @test isapprox(E.synvars.ge, fill(w * r * (5 - 0.1), 2); rtol = 1e-4)
-    @test isapprox(E.synvars.gi, fill(w * r * (10 - 0.1), 2); rtol = 1e-4)
+    @test isapprox(E.synvars.ge, fill(w * r * 5, 2); rtol = 1e-4)
+    @test isapprox(E.synvars.gi, fill(w * r * 10, 2); rtol = 1e-4)
 
     # default DoubleExpSynapse (τre = 1 ms, τde = 6 ms): steady state W r τre τde (the kernel is not normalised)
     R = _fixed_rate_population([6.0])

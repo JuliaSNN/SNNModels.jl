@@ -130,7 +130,7 @@ Fields: `A = 10e-2pA / mV` (= 0.1, amplitude), `τ = 20ms` (trace time constant)
 
 Pre spikes walk their outgoing synapses and post spikes their incoming ones (event-driven);
 only touched weights are clamped. The traces are Euler-integrated (per-step factor `1 - dt/τ`)
-and stored lazily like those of `STDPGerstner`; the spikes of the step are added before the
+and stored lazily like those of `STDPGerstner` (`dt <= τ` is required, an `ArgumentError` at the first step otherwise); the spikes of the step are added before the
 weight update, so same-step pre and post spikes interact. Applied only under `train!`.
 
 # Example
@@ -173,7 +173,8 @@ Per-neuron state of the pair-based STDP rules.
 - `initialized`: set after the one-off clamp of all weights on the first step.
 - `active`: the rule runs only if `any(active)` (see `set_LTP!`).
 - `scale`: factors of the stored `tpre`, `tpost` (`Float64`, in `[1e-6, 1]`).
-- `decay`: cache of `dt`, `τpre`, `τpost` and their one-step decay factors.
+- `decay`: cache of `dt`, `τpre`, `τpost` and their one-step decay factors (rounded to the precision of the synapse: see "Precision of the
+  decay" in `STDP_kernels.jl` for very slow traces).
 - `last_call`: time of the clock at the last step of the synapse (`-Inf` before the first one).
 
 Created by `plasticityvariables(::STDPParameter, Npre, Npost)`.
@@ -286,6 +287,15 @@ current_value(v::STDPVariables, param, key::Symbol, t::Real) = trace_values(v, k
     return nothing
 end
 
+# rule switched off: exact decay without spikes
+function idle_step!(c, param::STDPParameter, variables::STDPVariables, dt::AbstractFloat)
+    @unpack tpre, tpost, scale, decay = variables
+    _never_stepped(decay) && return nothing
+    @unpack τpre, τpost = param
+    _decay_stale(decay, dt, τpre, τpost) && sync_traces!(variables)
+    return _decay_traces!(scale, (tpre, tpost), _decay_factors!(decay, dt, τpre, τpost))
+end
+
 # Event-driven additive pair STDP (Gerstner 1996 / Auryn STDPConnection)
 function plasticity!(
     c::PT,
@@ -353,6 +363,13 @@ function plasticity!(
     end
     _add_passes!(c, f, f, arrivals, spikes_post, Wmin, Wmax)
     return nothing
+end
+
+function idle_step!(c, param::STDPMexicanHat, variables::STDPVariables, dt::AbstractFloat)
+    @unpack tpre, tpost, scale, decay = variables
+    _never_stepped(decay) && return nothing
+    _decay_stale(decay, dt, param.τ, param.τ) && sync_traces!(variables)
+    return _decay_traces!(scale, (tpre, tpost), _euler_factors!(decay, dt, param.τ, param.τ))
 end
 
 # Export the relevant functions and structs

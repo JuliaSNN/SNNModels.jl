@@ -210,7 +210,7 @@ function test_equals_fresh(build; plastic, first_run = 0.0f0, kwargs...)
         run_serial!(net; chunks = [80.0f0], plastic, time)
     end
     @test !isempty(fire_events(A.P[1])[1])
-    @test serial_differences(A, B) == String[]
+    @test full_differences(A, B) == String[]
     return A, before
 end
 
@@ -252,7 +252,7 @@ end
     end
     A = run(false)
     @test !isempty(fire_events(A.P[1])[1])
-    @test serial_differences(A, run(true)) == String[]
+    @test full_differences(A, run(true)) == String[]
 end
 
 # ---- spikes in flight -----------------------------------------------------------------------------------------------------------

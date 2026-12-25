@@ -84,11 +84,12 @@ function _deliver_synapse!(pm::PartitionedModel, c::SpikingSynapse, k::Int, para
 
     source, slice = _source_of(pm, c), _delayed_slice(pm, k)
     if _use_spike_ring(c) || _uses_arrival_events(c, param)
-        lists = _spike_history(pm, source, slice, nslots)
-        _store_spike_ring!(param.spike_ring, lists)
+        # a synapse without entries has no delay and one slot, but its short-term rule needs the spikes of the whole last period
+        lists = _spike_history(pm, source, slice, max(nslots, pm.D))
+        _store_spike_ring!(param.spike_ring, first(lists, nslots))
         param.buffer = zeros(eltype(param.buffer), 0, nslots)
         param.events.valid = false
-        _advance_emissions!(pm, c, slice, lists)            # short-term rule with one delay per pair (`arrival_state.jl`)
+        _advance_emissions!(pm, c, slice, lists, nslots)    # short-term rule with one delay per pair (`arrival_state.jl`)
     else
         _store_delay_buffer!(pm, c, k, source, slice, nslots)
     end

@@ -221,13 +221,15 @@ end
 
 Causal alpha-function kernel sampled with the step of `interval` on `0:step(interval):10τ`, and
 normalised so that `sum(kernel) * step(interval) == 1` (unit area, in 1/ms). Default kernel of
-`firing_rate`.
+`firing_rate`. If the step is longer than `10τ` the whole kernel lies in one bin: the result is `[1 / step(interval)]`, and
+`firing_rate` gives the mean rate in each bin.
 """
 function alpha_kernel(;τ=25ms, interval, kwargs...)
     kernel_length = τ * 10  # Length of the kernel in ms
     bin_width = step(interval) # kernel window in ms
     kernel_time = Float32.(0.0:bin_width:kernel_length)
     τ = Float32(τ)
+    length(kernel_time) == 1 && return [1 / bin_width]   # the only sample would be α(0) = 0
     alpha_kernel = [alpha_function(t, τ) for t in kernel_time]
     alpha_kernel ./= sum(alpha_kernel) * bin_width
     return alpha_kernel
@@ -306,7 +308,8 @@ sets the time grid for binning and convolution. If it is omitted, it is built as
 time.
 
 A population (or stimulus) gives the result of its `spiketimes(p)`. `Float32` trains are accepted as well. The method for a collection of populations (e.g. `model.pop`) returns one rate object per
-population with a `:fire` record (`mean_pop = true` averages each over its neurons).
+population with a `:fire` record (`mean_pop = true` averages each over its neurons), all on the same time grid: without `interval`,
+the grid ends at the last spike of all populations.
 
 # Keyword arguments
 - `interval`: time grid in ms, e.g. `0f0:1f0:1000f0`.
@@ -451,14 +454,12 @@ function firing_rate(
     return firing_rate(spiketimes(population); kwargs...)
 end
 
-function firing_rate(populations; mean_pop = false, kwargs...)
+function firing_rate(populations; mean_pop = false, interval::AbstractVector = [], kwargs...)
     recorded = _with_fire_record(populations)
-    fr_pop = []
-    interval = nothing
-    for p in recorded
-        rates, interval = firing_rate(spiketimes(p); pop_average = mean_pop, kwargs...)
-        push!(fr_pop, rates)
-    end
+    trains = [spiketimes(p) for p in recorded]
+    # one time grid for all populations
+    interval = _retrieve_interval(interval, reduce(vcat, trains; init = Spiketimes()); kwargs...)
+    fr_pop = Any[first(firing_rate(st; pop_average = mean_pop, interval, kwargs...)) for st in trains]
     return fr_pop, interval, String[p.name for p in recorded]
 end
 
@@ -466,8 +467,8 @@ end
     average_firing_rate(spiketimes::Spiketimes; interval = [])
     average_firing_rate(populations; interval)
 
-`Spiketimes` method: per-neuron time average of the convolved rate returned by
-`firing_rate(spiketimes; interval, interpolate = false)` (Hz).
+`Spiketimes` method: a vector with one value per neuron, the time average of the convolved rate returned by
+`firing_rate(spiketimes; interval, interpolate = false)` (Hz) over the bins between the first and the last element of `interval`.
 
 The `populations` method (a population, a vector or a `NamedTuple` of populations) returns
 the histogram of all spike times over the bin edges `interval` and the left bin edges
@@ -482,7 +483,7 @@ function average_firing_rate(
         interval = interval,
         interpolate = false,
     )
-    return mean.(rates)
+    return vec(mean(rates[:, eachindex(_complete_bins(interval))], dims = 2))
 end
 
 function average_firing_rate(populations; interval)
@@ -516,8 +517,8 @@ function compute_cross_correlogram(
     spike_train1, _ = bin_spiketimes(spike_times1; interval, do_sparse = false)
     spike_train2 = auto ? spike_train1 : first(bin_spiketimes(spike_times2; interval, do_sparse = false))
 
-    # Compute the auto-correlation (cross-correlogram with itself)
-    _corr = xcorr(spike_train1, spike_train2)
+    # xcorr(u, v)[k] = sum_n u[n + k] v[n]: the second train comes first, so that the lag is t2 - t1
+    _corr = xcorr(spike_train2, spike_train1)
 
     # Compute time lags
     bins = length(_corr) ÷ 2
@@ -547,11 +548,13 @@ end
                                bin_width = 1ms, max_lag = 200ms)
 
 Return `(lags, C)` with the covariance density
-``C(\tau) = \mathrm{xcorr}(\tau) - \lambda_x \lambda_y\,\Delta\,n_{bins}`` (cross-correlogram
-minus its value for independent trains with rates ``\lambda_x, \lambda_y``; ``\Delta`` =
-`bin_width`).
+``C(\tau) = \mathrm{xcorr}(\tau) - \lambda_x \lambda_y\,\Delta\,(T - |\tau|)``: the cross-correlogram (number of pairs with
+``t_2 - t_1`` in the lag bin ``\tau``) minus its expected value for two independent Poisson trains with rates ``\lambda_x, \lambda_y``.
 
-Both trains are binned on the same interval as in `compute_cross_correlogram`.
+``\Delta`` = `bin_width`. ``T`` is the end of the bin of the last spike of the two trains, which start at 0, and ``\lambda = N / T``
+for a train of ``N`` spikes. The chance level is the sum over the ``(T - |\tau|)/\Delta`` pairs of bins at distance ``\tau`` that
+exist in ``T``, each with the mean ``\lambda_x\Delta\,\lambda_y\Delta``. ``C`` is a number of pairs per lag bin, not divided by ``T`` or
+``\Delta``.
 """
 function compute_covariance_density(
     spike_times1::SpikeTrain,
@@ -566,14 +569,16 @@ function compute_covariance_density(
     spike_train1, _ = bin_spiketimes(spike_times1; interval, do_sparse = false)
     spike_train2, _ = bin_spiketimes(spike_times2; interval, do_sparse = false)
 
-    # Compute mean firing rates
-    λ_x = mean(spike_train1) / bin_width
-    λ_y = mean(spike_train2) / bin_width
+    # Bins up to the last spike (the interval goes on for `max_lag` after it), and mean spike count per bin
+    n_bins = something(findlast(>(0), spike_train1 .+ spike_train2), 1)
+    count_x = sum(spike_train1) / n_bins
+    count_y = sum(spike_train2) / n_bins
 
-    # Compute covariance density
-    covariance_density = cross_corr .- (λ_x * λ_y * bin_width * length(spike_train1))
+    # Pairs of bins at the distance of each lag, times the expected number of pairs of spikes in one of them
+    lag_bins = round.(Int, abs.(lags) ./ bin_width)
+    chance_level = max.(n_bins .- lag_bins, 0) .* (count_x * count_y)
 
-    return lags, covariance_density
+    return lags, cross_corr .- chance_level
 end
 
 
@@ -631,6 +636,13 @@ end
 # grid of time steps: in Float64, 0.3 / 0.1 is just below 3 and needs the slack to fall in the bin that starts at 0.3.
 _bin_grid(::Type{Float32}, interval) = (first(interval), step(interval), zero(step(interval)))
 _bin_grid(::Type{<:AbstractFloat}, interval) = (_ms64(first(interval)), _ms64(step(interval)), 1e-6)
+
+# The bins of `bin_spiketimes` that lie between the elements of `interval` taken as bin edges: all but the one that starts at the last
+# element. Statistics over the bins (mean, variance, covariance) use these: the last one is empty when `interval` ends with the data.
+function _complete_bins(interval::AbstractRange)
+    length(interval) > 1 || throw(ArgumentError("the interval $interval holds no complete bin: give at least two bin edges, first:width:last"))
+    return interval[1:(end-1)]
+end
 
 function bin_spiketimes(spike_times::SpikeTrains; kwargs...)
     sample, r = bin_spiketimes(spike_times[1]; kwargs..., do_sparse = false)
@@ -945,11 +957,11 @@ export ISI_CV
     FanoFactor(spiketimes::Spiketimes; interval::AbstractRange)
     FanoFactor(pop::AbstractPopulation; interval)
 
-Fano factor `var(counts) / mean(counts)` of the spike counts in the bins of `interval`
-(see `bin_spiketimes`; the bin width is `step(interval)`), 0 if undefined. The `Spiketimes` and
-population methods return one value per neuron.
+Fano factor `var(counts) / mean(counts)` of the spike counts in the bins between the elements of `interval`, 0 if undefined.
+The `Spiketimes` and population methods return one value per neuron.
 
-`interval` is a required keyword (an `AbstractRange`).
+`interval` is a required keyword, an `AbstractRange` whose elements are the bin edges: `0:100ms:1s` gives 10 bins of 100 ms (an
+`ArgumentError` for fewer than two edges).
 
 # References
 Softky, W. R., & Koch, C. (1993). The highly irregular firing of cortical cells is inconsistent
@@ -965,7 +977,7 @@ SNN.FanoFactor(st; interval = 0:100ms:1s)
 ```
 """
 function FanoFactor(spiketime::SpikeTrain; interval::AbstractRange)
-    bins, r = bin_spiketimes(spiketime; interval) 
+    bins, _ = bin_spiketimes(spiketime; interval = _complete_bins(interval))
     ff  = var(bins) / mean(bins)
     isnan(ff) && (ff = 0.0)
     return ff
@@ -1100,16 +1112,42 @@ function trolling_mean(a, n::Int)
 end
 
 
+# ---- Spikes in bins of time
+#
+# A rate or a count is given for every bin of `interval`; the spikes are at the ends of sub-steps of `dt`, counted from the start of the first bin.
+# A bin can hold a fractional number of sub-steps (bins of 1 ms, dt = 0.3 ms): a sub-step then overlaps two bins or more.
+
+# Length of a bin in sub-steps: the nearest integer if they agree up to rounding (10 ms / 0.1f0), else a fraction.
+function _substeps_per_bin(interval::AbstractRange, dt64::Float64)
+    ratio = _ms64(step(interval)) / dt64
+    ratio > 0 || throw(ArgumentError("the bins of the interval must have a positive length, got $(step(interval)) ms"))
+    return abs(ratio - round(ratio)) <= 1e-6 * ratio && ratio > 0.5 ? round(ratio) : ratio
+end
+
+# Sum over the bins of `rate` times the part of the sub-step `k`, from `k - 1` to `k`, that lies in the bin.
+function _rate_in_substep(rate, k::Int, per_bin::Float64)
+    total = 0.0
+    i = floor(Int, (k - 1) / per_bin) + 1
+    while i <= length(rate) && (i - 1) * per_bin < k
+        overlap = min(k, i * per_bin) - max(k - 1, (i - 1) * per_bin)
+        total += rate[i] * max(overlap, 0.0)
+        i += 1
+    end
+    return total
+end
+
 """
     sample_spikes(N, rate::Vector, interval::AbstractRange; rate_factor = 1.0f0, dt = 0.125f0) -> Spiketimes
 
 Draw spike trains for `N` independent neurons from a time-varying rate (Bernoulli
 approximation of an inhomogeneous Poisson process).
 
-`rate[i]` is the rate in Hz (a plain number, multiplied by `Hz` internally) during the `i`-th
-step of `interval`; each step of `interval` is divided in `step(interval) / dt` sub-steps, and in
-every sub-step each neuron spikes with probability `rate[i] * Hz * dt * rate_factor`. Spike times
-are the ends of the sub-steps, from `first(interval) + dt` on (`Float64`). `length(rate) == length(interval)` is required.
+`rate[i]` is the rate in Hz (a plain number, multiplied by `Hz` internally) from `interval[i]` to `interval[i] + step(interval)`. Time is divided in
+sub-steps of `dt` from `first(interval)`, and in every sub-step each neuron spikes with probability `rate * Hz * dt * rate_factor`. A bin does not need to
+be a whole number of sub-steps: the rate of a sub-step that overlaps several bins is their mean, weighted by the overlap, so the expected number of
+spikes is the integral of the rate. Spike times (`Float64`) are the ends of the sub-steps, from `first(interval) + dt` to the end of the last bin.
+
+`length(rate) == length(interval)` is required, and rates must be finite and not negative (`ArgumentError`). A warning is given if a probability is above 1.
 
 # Example
 ```julia
@@ -1125,50 +1163,58 @@ function sample_spikes(
     rate_factor = 1.0f0,
     dt = 0.125f0,
 ) where {R<:AbstractRange}
+    length(rate) == length(interval) ||
+        throw(ArgumentError("sample_spikes: $(length(rate)) rates for $(length(interval)) bins, one rate per bin is needed"))
+    grid = _time_grid(dt)
+    _check_bernoulli("sample_spikes", rate .* (Hz * rate_factor), grid[1])
+
     spiketimes = Vector{Float64}[[] for _ = 1:N]
-    @assert length(rate) == length(interval)
-    steps = step(interval) / dt
-    # the time is computed from the number of sub-steps, not accumulated
-    start, grid, k = _ms64(interval[1]), _time_grid(dt), 0
-    for i in eachindex(interval)
-        r = rate[i] * Hz
-        for _ = 1:steps
-            k += 1
-            t = start + _elapsed(k, grid...)
-            for n = 1:N
-                if rand() < r * dt * rate_factor
-                    push!(spiketimes[n], t)
-                end
-            end
+    isempty(rate) && return spiketimes
+    per_bin = _substeps_per_bin(interval, grid[1])
+    start = _ms64(first(interval))
+    stop = start + length(interval) * _ms64(step(interval))
+    for k = 1:ceil(Int, length(interval) * per_bin)
+        p = _rate_in_substep(rate, k, per_bin) * Hz * dt * rate_factor
+        # the time is computed from the number of sub-steps, not accumulated; the last sub-step may be cut by the end of the interval
+        t = k > length(interval) * per_bin ? stop : start + _elapsed(k, grid...)
+        for n = 1:N
+            rand() < p && push!(spiketimes[n], t)
         end
     end
-    spiketimes
+    return spiketimes
 end
 
 """
     infer_spikes(n_spikes::Vector{<:Integer}, interval::AbstractRange; dt = 0.125f0)
 
 Place exactly `n_spikes[i]` spikes, at distinct random sub-steps of size `dt`, inside the `i`-th
-bin of `interval` (`(interval[i], interval[i] + step(interval)]`). Returns a one-element
-`Spiketimes`.
+bin of `interval` (`(interval[i], interval[i] + step(interval)]`). The sub-steps are counted from `first(interval)` and belong to the bin in which they
+end. Returns a one-element `Spiketimes`. An `ArgumentError` is thrown for more spikes than sub-steps in a bin.
 """
 function infer_spikes(
     n_spikes::Vector{In},
     interval::R;
     dt = 0.125f0,
 ) where {R<:AbstractRange, In<:Integer}
+    length(n_spikes) == length(interval) ||
+        throw(ArgumentError("infer_spikes: $(length(n_spikes)) counts for $(length(interval)) bins, one count per bin is needed"))
     spiketimes = Vector{Float64}[[]]
-    @assert length(n_spikes) == length(interval)
+    isempty(interval) && return spiketimes
     grid = _time_grid(dt)
-    substeps = 1:length(dt:dt:step(interval))
+    per_bin = _substeps_per_bin(interval, grid[1])
+    start = _ms64(first(interval))
+    # last sub-step that ends before the end of bin `i`; the margin is the rounding error of the product
+    last_substep(i) = floor(Int, i * per_bin + 1e-6)
     for i in eachindex(interval)
         n_spikes[i] > 0 || continue
-        start = _ms64(interval[i])
+        substeps = (last_substep(i - 1)+1):last_substep(i)
+        n_spikes[i] <= length(substeps) || throw(ArgumentError(
+            "infer_spikes: $(n_spikes[i]) spikes in bin $i, which holds $(length(substeps)) sub-steps of $(grid[1]) ms"))
         for k in sample(substeps, n_spikes[i]; replace = false)
             push!(spiketimes[1], start + _elapsed(k, grid...))
         end
     end
-    spiketimes
+    return spiketimes
 end
 
 """

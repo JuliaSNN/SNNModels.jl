@@ -45,5 +45,5 @@ end
         gather!(run_partitions!(B, nparts; chunks = [duration], plastic = true, time = clock, assignment = assign(B, nparts, owners)))
     end
     run_serial!(B; chunks = [durations[3]], plastic = true, time = clock)
-    @test !isempty(fire_events(A.P[1])[1]) && serial_differences(A, B) == String[]
+    @test !isempty(fire_events(A.P[1])[1]) && full_differences(A, B) == String[]
 end

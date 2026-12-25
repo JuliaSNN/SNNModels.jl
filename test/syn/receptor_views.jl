@@ -90,18 +90,19 @@ end
 
 # A strong input onto `:r1` of a GLIF population moves the potential; the potential of a twin population without input stays constant.
 @testset "the input of every stimulus and connection reaches the potential" begin
+    source = SigmoidRate(N = 5, I = fill(6.0f0, 5))              # presynaptic population of the `RateSpikeSynapse`
     inputs = Dict(
         "PoissonStimulus" => G -> PoissonStimulus(G, :r1; param = PoissonFixed(rate = 1kHz, μ = 5.0f0)),
         "PoissonLayer"    => G -> Stimulus(PoissonLayer(20Hz, N = 500), G, :r1; conn = (p = 0.1, μ = 5.0)),
         "BalancedStimulus" => G -> Stimulus(BalancedParameter(r0 = 1kHz, w = 5.0), G, :r1, :r2),
-        "RateSpikeSynapse" => G -> RateSpikeSynapse(SigmoidRate(N = 5, I = fill(6.0f0, 5)), G, :r1; conn = fill(5.0, 10, 5)),
+        "RateSpikeSynapse" => G -> RateSpikeSynapse(source, G, :r1; conn = fill(5.0, 10, 5)),
     )
     @testset "$label" for (label, make_input) in inputs
         Random.seed!(1)
         G = GLIF(N = 10, param = GLIFParameter(1), synapse = alpha(3))
         monitor!(G, :v)
         input = make_input(G)
-        sim!(model = compose(; G, input, silent = true), duration = 50ms)
+        sim!(model = compose(; G, source, input, silent = true), duration = 50ms)
         v = record(G, :v)
         @test maximum(v) > minimum(v)
     end

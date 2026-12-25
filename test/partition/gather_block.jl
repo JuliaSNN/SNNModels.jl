@@ -27,26 +27,6 @@ const BLOCK_NETWORKS = (
     "stored efficacy, common delay" => (() -> (net = ei_network(; delay = 8); PSM.materialize_efficacy!(net.C[1]) .= rand(Float32, length(net.C[1].W)); net), 4),
 )
 
-# The delay buffers and the rings of spike lists of two serial networks, read from their current slot: the slot of the gathered model is another one.
-function delay_differences(A, B)
-    out = String[]
-    for (a, b) in zip(A.C, B.C)
-        (a isa SpikingSynapse && a.param isa PSM.SpikingSynapseDelayParameter) || continue
-        pa, pb = a.param, b.param
-        size(pa.buffer) == size(pb.buffer) && length(pa.spike_ring) == length(pb.spike_ring) || (push!(out, "$(a.name) sizes"); continue)
-        for ahead in 0:(size(pa.buffer, 2)-1)
-            cols = (mod(pa.pos[1] + ahead, size(pa.buffer, 2)) + 1, mod(pb.pos[1] + ahead, size(pb.buffer, 2)) + 1)
-            size(pa.buffer, 1) == 0 || same(pa.buffer[:, cols[1]], pb.buffer[:, cols[2]]) || push!(out, "$(a.name) buffer +$ahead")
-        end
-        for ahead in 0:(length(pa.spike_ring)-1)
-            lists = (pa.spike_ring[mod(pa.pos[1] + ahead, length(pa.spike_ring))+1], pb.spike_ring[mod(pb.pos[1] + ahead, length(pb.spike_ring))+1])
-            lists[1] == lists[2] || push!(out, "$(a.name) ring +$ahead")
-        end
-    end
-    return out
-end
-block_differences(A, B) = vcat(serial_differences(A, B), delay_differences(A, B))
-
 # All partitions with the period, then `gather!`, then the rest of the run in the serial loop.
 function block_then_serial(build, D, nparts, owners, durations; dt, start)
     B, clock = build(), Time(start; dt)
@@ -65,7 +45,7 @@ end
     A = run_serial!(build(); chunks = durations, dt, time = Time(start; dt))
     for (nparts, owners) in ((2, nothing), (3, random_owners), (8, nothing))
         B, _ = block_then_serial(build, D, nparts, owners, durations; dt, start)
-        @test (nparts, block_differences(A, B)) == (nparts, String[])
+        @test (nparts, full_differences(A, B)) == (nparts, String[])
     end
 end
 
@@ -75,7 +55,7 @@ end
     A = run_serial!(build(); chunks = [duration], dt)
     for (nparts, owners) in ((2, nothing), (3, random_owners))
         B, _ = block_then_serial(build, D, nparts, owners, [duration]; dt, start = 0.0)
-        @test (nparts, block_differences(A, B)) == (nparts, String[])
+        @test (nparts, full_differences(A, B)) == (nparts, String[])
     end
 end
 
@@ -97,9 +77,9 @@ end
     at_gather = run_serial!(dense_network(); chunks = durations[1:1], dt)
     for (nparts, owners) in ((2, nothing), (3, nothing), (3, descending_owners))
         B, _ = block_then_serial(dense_network, 4, nparts, owners, durations; dt, start = 0.0)
-        @test (nparts, block_differences(A, B)) == (nparts, String[])
+        @test (nparts, full_differences(A, B)) == (nparts, String[])
         B, _ = block_then_serial(dense_network, 4, nparts, owners, durations[1:1]; dt, start = 0.0)
-        @test (nparts, block_differences(at_gather, B)) == (nparts, String[])
+        @test (nparts, full_differences(at_gather, B)) == (nparts, String[])
     end
 end
 
@@ -113,7 +93,7 @@ end
     gather!(pm)                                           # the original model is rebuilt, not added to
     again = run_partitions!(B, 2; chunks = [24.0f0], time = clock, assignment = assign(B, 2, random_owners))
     gather!(again)
-    @test serial_differences(A, B) == String[]
+    @test full_differences(A, B) == String[]
 end
 
 @testset "what stays refused" begin
@@ -143,4 +123,25 @@ end
     gather!(pm)
     run_serial!(B; chunks = [12.0f0], plastic = true, time = clock)
     @test all(isfinite, B.C[1].W) && get_time(clock) ≈ 36
+end
+
+@testset "short-term rule of a synapse without entries, delay $delay" for delay in (:het, 8)
+    # it has no delay that could keep the spikes of the last period, but its presynaptic state follows them
+    build() = begin
+        Random.seed!(1)
+        X, E = PoissonPopulation(; N = 64, name = "X", param = PoissonParameter(100Hz)), IF(; N = 64, name = "E")
+        rule = (; STPParam = MarkramSTPParameterTimestep(), delay_keywords(delay)...)
+        empty = SpikingSynapse(X, E, :ge; conn = PSM.spzeros(Float32, 64, 64), name = "empty", rule...)
+        filled = SpikingSynapse(X, E, :ge; conn = (p = 0.2, μ = 1.0), name = "filled", rule...)
+        return network([X, E], [empty, filled])
+    end
+    for (D, steps) in ((3, 399), (5, 400))
+        A = run_serial!(build(); plastic = true, chunks = [steps * Float64(PDT)])
+        @test A.C[1].STPVars.u != build().C[1].STPVars.u
+        B = build()
+        pm = partition(B.P, B.C, B.S, 2; dt = PDT, exchange = :block, D)
+        run_partitioned!(pm, steps; plastic = true, workers = 1)
+        gather!(pm)
+        @test get_step(pm.time) == steps && full_differences(A, B) == String[]
+    end
 end

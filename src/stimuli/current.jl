@@ -26,15 +26,17 @@ correlation time ``\Delta t / (1 - \alpha_i)``. The noise amplitude is not scale
 `dt`: the standard deviation of `I_dist` is the per-step standard deviation.
 
 # Fields
-- `I_base::Vector{Float32}`: baseline current per neuron (pA), indexed by neuron id, so its
-  length must be the size of the target population.
+- `I_base::Vector{Float32}`: baseline current per neuron (pA), indexed by neuron id.
 - `I_dist::Distribution{Univariate,Continuous} = Normal(0.0, 0.0)`: noise distribution (pA).
 - `α::Vector{Float32}`: filter coefficient per neuron (dimensionless, in ``[0, 1]``),
   indexed by neuron id.
 
+`I_base` and `α` have one entry per neuron of the target population (also for a stimulus of some of its neurons): another length is an
+`ArgumentError` when the stimulus is built.
+
 The convenience constructor `CurrentNoise(N; I_base, I_dist, α)` takes the population (or
 its size) and fills `I_base` and `α` with the given scalars (default `α = 0.0`). The keyword
-struct defaults are empty vectors, to be filled by the user.
+struct defaults are empty vectors: give both `I_base` and `α`.
 
 # Example
 ```julia
@@ -82,7 +84,8 @@ parameter type (see [`CurrentNoise`](@ref)).
 
 The stimulus writes (does not add to) the target vector, so two current stimuli on the
 same field and neurons overwrite each other. Neurons that are not in `neurons` are never
-modified. The current keeps its last value after the stimulus stops being called.
+modified. The current keeps its last value after the stimulus stops being called. On the input `:g` of an [`Identity`](@ref) population,
+which is set to 0 at every step, it replaces what the stimuli before it have written to the same neuron in this step.
 
 A subset of neurons is handled: the per-step random
 numbers are indexed by position in `neurons`, while `I`, `I_base` and `α` are indexed by
@@ -90,7 +93,8 @@ neuron id.
 
 # Constructor arguments
 - `post`: target population; `sym = :I`: field of `post` that receives the current.
-- `neurons = :ALL`: `1:post.N`, or a vector of neuron indices.
+- `neurons = :ALL`: all neurons of `post`; a vector of neuron indices; or a Boolean mask with one entry per neuron of `post`. An index outside
+  the population, an index given twice or a mask of another length is an `ArgumentError`.
 - `param` (required): a `CurrentParameter`.
 - remaining keywords (`name = "Current"`, `id`) are forwarded to the struct.
 
@@ -126,6 +130,30 @@ CurrentStimulus
     targets::Dict = Dict()
 end
 
+# `stimulate!` does not check the indices: everything it reads is checked here, for every constructor
+function snn_kw_finalize(::Type{<:CurrentStimulus}, f::NamedTuple)
+    N = length(f.I)
+    owner = "CurrentStimulus $(f.name)"
+    neurons = _neuron_ids(f.neurons, N, owner; repeated = false)
+    _check_current_length(owner, f.param, N)
+    length(f.randcache) >= length(neurons) || throw(ArgumentError("$owner: `randcache` is shorter than `neurons`"))
+    return merge(f, (; neurons))
+end
+
+_check_current_length(owner, param::CurrentParameter, N) = nothing
+function _check_current_length(owner, param::CurrentNoise, N)
+    for (field, vector) in ((:I_base, param.I_base), (:α, param.α))
+        length(vector) == N || throw(ArgumentError(
+            "$owner: `$field` of the CurrentNoise has $(length(vector)) entries, the population has $N neurons. " *
+            "`CurrentNoise(post; I_base, I_dist, α)` builds the vectors from numbers."))
+    end
+    return nothing
+end
+
+# The current is written without a log of the neurons: the input of an `Identity` must then be read for all neurons (see `Identity`).
+_count_writer!(post::AbstractPopulation, sym::Symbol) = nothing
+_count_writer!(post::Identity, sym::Symbol) = (sym === :g && (post.nwriters += 1); nothing)
+
 #### Constructors
 
 function CurrentStimulus(
@@ -135,12 +163,11 @@ function CurrentStimulus(
     param,
     kwargs...,
 ) where {T<:AbstractPopulation}
-    if neurons == :ALL
-        neurons = 1:post.N
-    end
+    neurons = _neuron_ids(neurons, length(getfield(post, sym)), "CurrentStimulus"; repeated = false)
     targets =
         Dict(:pre => :Current, :post => post.id, :sym => :soma, :type=>:CurrentStimulus)
     _require_float32("CurrentStimulus", getfield(post, sym))
+    _count_writer!(post, sym)
     return CurrentStimulus(
         neurons = neurons,
         I = getfield(post, sym),

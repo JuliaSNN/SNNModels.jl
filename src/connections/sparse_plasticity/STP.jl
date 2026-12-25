@@ -34,8 +34,8 @@ The spike jumps and the efficacy are computed in `update_traces!`, which `train!
 step. `sim!` never calls either.
 
 # Fields
-- `τD::FT = 200ms`: recovery (depression) time constant of ``x`` (ms).
-- `τF::FT = 1500ms`: facilitation time constant of ``u`` (ms).
+- `τD::FT = 200ms`: recovery (depression) time constant of ``x`` (ms); `Inf`: no recovery.
+- `τF::FT = 1500ms`: facilitation time constant of ``u`` (ms); `Inf`: ``u`` does not relax.
 - `U::FT = 0.2`: baseline utilisation (dimensionless).
 - `Wmax::FT = 1pF`, `Wmin::FT = 0pF`: unused by the update (kept for compatibility).
 
@@ -94,8 +94,8 @@ silent neurons). The update is done in `update_traces!`, which `train!` calls *b
 value (1 for a new synapse).
 
 # Fields
-- `τD::FT = 200ms`: recovery (depression) time constant of ``x`` (ms).
-- `τF::FT = 1500ms`: facilitation time constant of ``u`` (ms).
+- `τD::FT = 200ms`: recovery (depression) time constant of ``x`` (ms); `Inf`: no recovery.
+- `τF::FT = 1500ms`: facilitation time constant of ``u`` (ms); `Inf`: ``u`` does not relax.
 - `U::FT = 0.2`: baseline utilisation (dimensionless).
 - `Wmax::FT = 1pF`, `Wmin::FT = 0pF`: unused by the update (kept for compatibility).
 
@@ -133,7 +133,7 @@ neuron. The equations and the integration are those of [`MarkramSTPParameterEven
 ``U``, ``τ_F`` and ``τ_D`` replaced by `U[j]`, `τF[j]` and `τD[j]` of the presynaptic neuron
 ``j``.
 
-# Fields (no defaults, all required; vectors of length `Npre`)
+# Fields (no defaults, all required; vectors of length `Npre`, checked when the synapse is built)
 - `τD::VFT`: recovery (depression) time constants (ms).
 - `τF::VFT`: facilitation time constants (ms).
 - `U::VFT`: baseline utilisations.
@@ -210,7 +210,16 @@ end
 
 _event_times(v::MarkramSTPVariables) = (v.last_spike,)
 
+# one parameter set per presynaptic neuron
+_check_stp_length(param::AbstractMarkramSTPParameter, Npre) = nothing
+function _check_stp_length(param::MarkramSTPParameterHet, Npre)
+    lengths = (U = length(param.U), τF = length(param.τF), τD = length(param.τD))
+    all(==(Npre), lengths) || throw(ArgumentError("MarkramSTPParameterHet needs one value per presynaptic neuron ($Npre) in U, τF and τD; their lengths are $lengths"))
+    return nothing
+end
+
 function plasticityvariables(param::T, Npre, Npost) where {T<:AbstractMarkramSTPParameter}
+    _check_stp_length(param, Npre)
     variables = MarkramSTPVariables(Npre = Npre, Npost = Npost, VFT = _vft(param))
     ## initialize variables
     variables.u .= param.U
@@ -231,7 +240,11 @@ end
 current_value(v::MarkramSTPVariables, param::MarkramSTPParameterTimestep, key::Symbol, t::Real) = getfield(v, key)
 
 _relax_event(y, last_spike, target, τ, t::Real) =
-    target .- (target .- y) .* exp.(-_time_since.(eltype(y), t, last_spike) ./ τ)
+    target .- (target .- y) .* _relaxation.(_time_since.(eltype(y), t, last_spike), τ)
+
+# Fraction of the deviation from rest that is left after the interval `ΔT`. With τ = Inf there is no relaxation, also before the first
+# spike (ΔT = Inf), where the quotient of the two would be NaN.
+@inline _relaxation(ΔT, τ) = isinf(τ) ? one(ΔT) : exp(-ΔT / τ)
 
 # time from the last spike to `t` (0 if it is later): difference of Float64 times, then rounded to the precision `FT` of the state
 @inline _time_since(::Type{FT}, t::Real, last_spike::Float64) where {FT<:AbstractFloat} = FT(max(t - last_spike, 0.0))
@@ -240,12 +253,19 @@ _relax_event(y, last_spike, target, τ, t::Real) =
 # step. The intervals are the same, and so are the efficacies.
 @inline _short_term_spikes(c) = _efficacy_travels(c) ? presynaptic_spikes(c) : arriving_spikes(c)
 
-# Interval between two spikes (ms, `Float64`). With one delay per pair it is a whole number of steps: the difference of two clock times has another last bit when both
-# are shifted by the same delay, and the efficacy of a spike must not depend on that.
-@inline _spike_interval(c, tnow, last_spike, dt) = _efficacy_travels(c) ? _whole_steps(tnow, last_spike, dt) : max(tnow - last_spike, 0.0)
-@inline function _whole_steps(tnow, last_spike, dt)
-    step = _ms64(dt)
-    return max(round((tnow - last_spike) / step), 0.0) * step
+# Interval between two spikes (ms, `Float64`). With one delay per pair it is rounded (`_rounded_interval`): the difference of two clock times has another last bit when
+# both are shifted by the same delay, and the efficacy of a spike must not depend on that.
+@inline _spike_interval(c, tnow, last_spike, dt) = _efficacy_travels(c) ? _rounded_interval(tnow, last_spike, dt) : max(tnow - last_spike, 0.0)
+
+# The interval as a whole number of steps of `dt`, or, if it is not one because the time step has changed since the last spike, as a multiple of 2^-20 ms, which is far below
+# every time step. Times with a finite number of decimals never lie half-way between two multiples (k / 5^n is never 1/2), so an error of the last bits does not
+# change the result.
+const _INTERVALS_PER_MS = 2.0^20
+@inline function _rounded_interval(tnow, last_spike, dt)
+    interval, step = max(tnow - last_spike, 0.0), _ms64(dt)
+    isfinite(interval) || return interval
+    whole = round(interval / step) * step
+    return abs(interval - whole) < 1 / _INTERVALS_PER_MS ? whole : round(interval * _INTERVALS_PER_MS) / _INTERVALS_PER_MS
 end
 
 # `ρ[s] = _ρ[j]` for every outgoing synapse of each `j` whose spike arrives, partitioned by postsynaptic range like `forward!`
@@ -293,8 +313,8 @@ state takes its rounded value), `t` the time of this one. Order of Mongillo, Bar
         ΔT = eltype(u)(interval(last_spike[j]))
         last_spike[j] = t
         # relax u and x over the interval since the previous spike (exact solution)
-        u[j] = U - (U - u[j]) * exp(-ΔT / τF)
-        x[j] = 1 - (1 - x[j]) * exp(-ΔT / τD)
+        u[j] = U - (U - u[j]) * _relaxation(ΔT, τF)
+        x[j] = 1 - (1 - x[j]) * _relaxation(ΔT, τD)
         u[j] += U * (1 - u[j])
         _ρ[j] = u[j] * x[j]
         x[j] -= u[j] * x[j]
@@ -329,6 +349,10 @@ function _relax_short_term!(vars, param::MarkramSTPParameterTimestep, dt)
     end
     return nothing
 end
+
+# rule switched off: `u` and `x` relax, the spikes do not act on them
+idle_step!(c, param::MarkramSTPParameterTimestep, variables::MarkramSTPVariables, dt::AbstractFloat) =
+    (_waits_for_spikes!(c) || _relax_short_term!(variables, param, dt); nothing)
 
 # before `forward!`: the spikes of the step are transmitted with the efficacy computed here
 function update_traces!(

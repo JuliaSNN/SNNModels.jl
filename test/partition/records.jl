@@ -60,14 +60,14 @@ end
     run_partitions!(B, 3; chunks = [10.0f0], time = Time(5.0f0))
     @test isempty(record_differences(A, B)) && A.P[1].records[:start_time][:v] > 5
 
-    # spikes of the previous simulation are still flagged when the clock is set back to 0: they are recorded at time 0
+    # spikes of the previous simulation are still flagged when the clock is set back to 0: they belong to its last step, and are not recorded at time 0
     build() = begin
         net = recorded_network((E, I) -> monitor!(E, [:v, :fire]; sr = 1kHz))
         net.P[1].fire[[3, 150, 151, 290]] .= true
         net
     end
     A = test_records(build; chunks = ([20.0f0],))
-    @test count(==(0), first(fire_events(A.P[1]))) == 4
+    @test !any(==(0), first(fire_events(A.P[1]))) && A.P[1].records[:start_time][:fire] == 0
 end
 
 @testset "variables of struct fields, matrices" begin
@@ -144,6 +144,49 @@ end
         @test (nameof(clear!), record_differences(A, B)) == (nameof(clear!), String[])
         clear! === clear_all! && @test A.P[1].records[:start_time][:v] > 30 && A.P[1].records[:start_time][:fire] > 30
     end
+end
+
+# The records start again at 0, those of the connections and stimuli too, whose recorders in the partitions have seen the time before the reset.
+@testset "warm-up, clear, reset, record: merge = $merge, last run of $last ms" for merge in (true, false), last in (20.0f0, 0.5f0)
+    build() = begin
+        net = ei_network(; delay = :het, ltp = STDPGerstner(), meta = EE -> [SynapseNormalization([EE]; param = MultiplicativeNorm(τ = 2ms))])
+        monitor!(net.C[1], [:W, :g]; sr = 1kHz)
+        monitor!(net.C[5], [:W1]; sr = 1kHz)
+        monitor!(net.S[1], [:g, :W]; sr = 1kHz)
+        monitor!(net.P[1], [:tabs]; sr = 1kHz)                                 # not stored in columns
+        net
+    end
+    function protocol!(net, clock, run!)
+        model = (; pop = net.P, syn = net.C, stim = net.S, time = clock)
+        run!(20.0f0)
+        clear_records!(model)
+        reset_time!(model)
+        run!(20.0f0)
+        reset_time!(clock)                                                      # without a clear: the older samples lie at negative times
+        run!(last)
+    end
+    A, clock = build(), Time()
+    protocol!(A, clock, duration -> run_serial!(A; chunks = [duration], plastic = true, time = clock))
+    B, clockB = build(), Time()
+    pm = partition(B.P, B.C, B.S, 3; dt = PDT, time = clockB)
+    protocol!(B, clockB, duration -> train!(pm, duration; workers = 1, merge))
+    gather!(pm)
+    @test full_differences(A, B) == String[]
+    for x in (B.C[1], B.C[5], B.S[1]), key in x.records[:data]
+        @test (x.records[:start_time][key], x.records[:end_time][key]) == (-20, last == 20 ? 20 : 0)
+    end
+end
+
+@testset "warm-up, reset, record: weights of rates that are updated" begin
+    build() = (net = mixed_network(; N = 64); foreach(c -> c isa RateSynapse && monitor!(c, [:W, :g]; sr = 1kHz), net.C); net)
+    durations = (10.0f0, 5.0f0, 0.5f0)
+    A, clock = build(), Time()
+    foreach(duration -> (reset_time!(clock); run_serial!(A; chunks = [duration], plastic = true, time = clock)), durations)
+    B, clock = build(), Time()
+    pm = partition(B.P, B.C, B.S, 3; dt = PDT, time = clock)
+    foreach(duration -> (reset_time!(clock); train!(pm, duration; workers = 1)), durations)
+    gather!(pm)
+    @test full_differences(A, B) == String[]
 end
 
 @testset "records cleared before the merge" begin

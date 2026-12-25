@@ -255,4 +255,12 @@ function plasticity!(
                       ((tr_x, 3, arrivals, fx), (tr_y, 4, arrivals, fy), (to_x, 1, sq, fx), (to_y, 2, sq, fy)), Wmin, Wmax)
 end
 
+# rule switched off: Euler decay without spikes
+function idle_step!(c, param::STDPStructuredParameter, plasticity::STDPStructuredVariables, dt::AbstractFloat)
+    @unpack to_x, to_y, tr_x, tr_y, scale, decay = plasticity
+    _never_stepped(decay) && return nothing
+    fx, fy = _structured_prepare!(plasticity, dt, param.τ_x, param.τ_y)
+    return _decay_traces!(scale, (to_x, to_y, tr_x, tr_y), (fx, fy, fx, fy))
+end
+
 export STDPSymmetric, STDPAntiSymmetric

@@ -141,7 +141,10 @@ end
 
 @testset "refused" begin
     net = receptor_network()
-    push!(net.C, MetaPlasticity(RandomTurnover(τ = 5.0f0, threshold = 0.2f0, μ = 1.0f0), net.C[1]))
+    EE, param = net.C[1], RandomTurnover(τ = 5.0f0, threshold = 0.2f0, μ = 1.0f0)
+    @test_throws ArgumentError MetaPlasticity(param, EE)
+    # a rule built without its constructor
+    push!(net.C, PSM.Turnover(; param, synapse = EE, targets = Dict(:synapses => [EE.id], :post => EE.targets[:post]), ST = typeof(EE)))
     @test_throws "multi-receptor synapse EE, which cannot be rewired" partition(net..., 2; dt = PDT)
 
     net, clock = receptor_network(; delay = 8), Time()

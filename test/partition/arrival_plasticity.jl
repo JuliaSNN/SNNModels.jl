@@ -10,44 +10,6 @@ Outputs   tests: the whole state (weights, efficacies, input, traces, short-term
 =#
 @isdefined(test_exact) || include("helpers.jl")
 
-# ---- comparison of the whole state of two serial networks --------------------------------------------------------------------------------
-
-# not state: work arrays, and caches that are filled again when they are needed
-const DERIVED = (:Wcur, :cache, :decay)
-
-function rule_state_differences!(out, name, a, b)
-    for f in fieldnames(typeof(a))
-        f in DERIVED && continue
-        x, y = getfield(a, f), getfield(b, f)
-        x isa AbstractArray ? note!(out, "$name.$f", x, y) : isequal(x, y) || push!(out, "$name.$f")
-    end
-    return out
-end
-
-# Lists of a ring read from its present slot: the slot of a gathered model is another one.
-in_flight(param, ring) = [ring[mod(param.pos[1] + k, length(ring))+1] for k in 1:length(ring)-1]
-
-function flight_differences!(out, name, a, b)
-    a isa PSM.SpikingSynapseDelayParameter || return out
-    isequal(in_flight(a, a.spike_ring), in_flight(b, b.spike_ring)) || push!(out, "$name spikes in flight")
-    isequal(in_flight(a, a.efficacy_ring), in_flight(b, b.efficacy_ring)) || push!(out, "$name efficacies in flight")
-    (a.idle, a.pair_traces, a.delaytime) == (b.idle, b.pair_traces, b.delaytime) || push!(out, "$name delay parameter")
-    return out
-end
-
-function full_differences(A, B; records = true)
-    out = serial_differences(A, B; records)
-    for (a, b) in zip(A.C, B.C)
-        a isa SpikingSynapse || continue
-        note!(out, "$(a.name) W with the pending updates", PSM.plasticity_value(a, :W), PSM.plasticity_value(b, :W))
-        note!(out, "$(a.name) g", a.g, b.g)
-        rule_state_differences!(out, "$(a.name) LTPVars", a.LTPVars, b.LTPVars)
-        rule_state_differences!(out, "$(a.name) STPVars", a.STPVars, b.STPVars)
-        flight_differences!(out, a.name, a.param, b.param)
-    end
-    return out
-end
-
 # ---- networks ----------------------------------------------------------------------------------------------------------------------------
 
 const HET_STP = MarkramSTPParameterHet(τD = collect(range(50.0f0, 200.0f0; length = 300)), τF = fill(400.0f0, 300), U = collect(range(0.1f0, 0.6f0; length = 300)))
@@ -320,7 +282,7 @@ end
         @test run!(pm, first_mode) isa Real                                        # refused before the run: the model can go on
         for accepted in (make(EVENT_STP, 8; exchange = :block, D = 4), make(EVENT_STP, :het))
             foreach(plastic -> run!(accepted, plastic), (first_mode, !first_mode))
-            @test !accepted.interrupted
+            @test accepted.status === :ready
         end
     end
 end
@@ -475,5 +437,38 @@ end
     for delay in (8, :het)
         @test_throws "fireJ" refused(:fireJ; delay)
         @test_throws "delaytime" refused(:delaytime, :param; delay)
+    end
+end
+
+# ---- `sim!` between two runs of `train!` ----------------------------------------------------------------------------------------------------
+# A run of `sim!` starts with the current weights of the voltage rule, which defers its changes, in the partitions as in the serial simulation.
+
+const TRAIN_SIM_TRAIN = ((120, true), (120, false), (120, true))
+
+@testset "train!, sim!, train!: delay $delay, dt = $dt" for delay in (8, :het), dt in TIME_STEPS
+    build() = plastic_network((vSTDPParameter(; VOLTAGE...), NoSTP(), NoLTP()), delay)
+    # `build` seeds the random stream: a network runs to its end before the next one is built. `by_hand`: the weights are written back before `sim!`.
+    function serial_phases(; by_hand)
+        net, clock = build(), Time(; dt)
+        for (steps, plastic) in TRAIN_SIM_TRAIN
+            plastic || @test net.C[1].W != PSM.plasticity_value(net.C[1], :W)        # changes are pending
+            by_hand && !plastic && foreach(c -> c isa SpikingSynapse && sync_traces!(c), net.C)
+            run_serial!(net; chunks = in_ms((steps,), dt), plastic, dt, time = clock)
+            plastic || @test net.C[1].W == PSM.plasticity_value(net.C[1], :W)
+        end
+        return net
+    end
+    serial = serial_phases(; by_hand = false)
+    @test full_differences(serial, serial_phases(; by_hand = true)) == String[]
+
+    period = exchange_periods(delay, dt)[2]
+    for nparts in (1, 3), exchange in ((;), (; exchange = :block, D = period))
+        net, time = build(), Time(; dt)
+        pm = partition(net.P, net.C, net.S, nparts; dt, time, exchange...)
+        for (steps, plastic) in TRAIN_SIM_TRAIN
+            (plastic ? train! : sim!)(pm, only(in_ms((steps,), dt)); workers = available_workers(nparts), pin = false)
+        end
+        gather!(pm)
+        @test (nparts, exchange, full_differences(serial, net)) == (nparts, exchange, String[])
     end
 end

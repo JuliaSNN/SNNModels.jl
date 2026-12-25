@@ -79,8 +79,8 @@ W_{ij} \leftarrow W_{ij} + r_i\, \Delta_j
 - `conn = nothing`: explicit weight matrix (see Weights).
 - `kwargs...`: forwarded to the struct (e.g. `param = SNNModels.RateSynapseParameter(lr = 1e-4)`, `name`).
 
-`RateSynapse` stores only `colptr`, `I`, `W` (no `rowptr`, `J`, `index`), so the
-connectivity helpers that need them (`matrix`, `presynaptic`, ...) do not apply.
+`RateSynapse` stores only `colptr`, `I`, `W` (no `rowptr`, `J`, `index`): `matrix` and `update_weights!` with a single synapse apply, the connectivity
+helpers that need the others (`presynaptic`, ...) do not, and `connect!` and `update_sparse_matrix!` are an `ArgumentError`.
 The aliased vectors must not be resized after construction.
 
 # Example
@@ -188,7 +188,7 @@ function _rate_connection_weights(name, Npre, Npost, μ, p, conn, ::Type{FT}) wh
         return sparse_matrix(Npre, Npost, conn, FT)
     end
     0 < p <= 1 || throw(ArgumentError("$name needs a connection probability 0 < p <= 1, got p = $p"))
-    return SparseMatrixCSC{FT,Int}(μ / √(p * Npre) * sprandn(Npost, Npre, p))
+    return SparseMatrixCSC{FT,Int}(_check_weights(μ / √(p * Npre) * sprandn(Npost, Npre, p)))
 end
 
 # parameter in the precision of the connection: the default, or the user's converted

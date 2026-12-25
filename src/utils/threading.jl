@@ -6,10 +6,59 @@
 # reduction, so results are bit-identical for every setting and thread count. With one thread, threading off or a
 # single chunk, the plain serial loop runs and `@batch` is never called.
 using Polyester: @batch
+using Base.ScopedValues: ScopedValue, with
 
 const MAX_CHUNKS = 8
 const BATCH = 128                           # neurons per batch
-const _BPC = Ref{Int}(0)                    # batches per chunk; 0 = threading off (default)
+
+# ---------------------------------------------------------------------------------------------------------------------------------
+# Settings
+#
+# There is one default pair of settings for the session, and one pair for every run (`_with_run_settings`) or block
+# (`with_neurons_per_thread`), which the tasks started inside inherit. Runs at the same time in several tasks do not see each other's.
+
+"""
+    ThreadSettings(batches_per_chunk, syn_min_ops)
+
+Threading settings of a run: 128-neuron batches per chunk (0 = threading off, see [`neurons_per_thread`](@ref)) and the synaptic
+operations per step from which a synapse is threaded (`SNNModels.SYN_MIN_OPS`).
+"""
+mutable struct ThreadSettings
+    batches_per_chunk::Int
+    syn_min_ops::Int
+end
+
+# Settings of the session, and those of the enclosing run or block for the tasks started inside it
+const _THREAD_SETTINGS = ScopedValue(ThreadSettings(0, 3000))
+
+# The settings in force. The task of the run finds them in its own storage: they are read several times per component and step, and
+# the lookup of a scoped value is slower and allocates.
+@inline function _thread_settings()
+    own = get(task_local_storage(), :SNNModels_thread_settings, nothing)
+    return own === nothing ? _THREAD_SETTINGS[] : own::ThreadSettings
+end
+
+# `x[]` and `x[] = n` read and set one field of the settings in force
+struct CurrentSetting{field} end
+@inline Base.getindex(::CurrentSetting{field}) where {field} = getfield(_thread_settings(), field)
+@inline Base.setindex!(::CurrentSetting{field}, n) where {field} = setfield!(_thread_settings(), field, Int(n))
+
+const _BPC = CurrentSetting{:batches_per_chunk}()
+
+# Synaptic operations per step (spikes x fan-out, plus `ops0` from the caller) below which a synapse runs on the calling
+# thread, where the fork costs more than it saves; same result either way. `0` forces the fork, `typemax(Int)` keeps all serial.
+# The default was chosen on whole networks, where the synapses are not in the cache of one core: with 4 threads it gives the
+# plastic networks their gain and no measured network loses more than about 4 %. The best value depends on the network;
+# `set_optimal_neurons_per_thread!` times candidates and sets it.
+const SYN_MIN_OPS = CurrentSetting{:syn_min_ops}()
+
+# Run `f()` with its own copy of the settings in force, with `neurons_per_thread = n` (`nothing`: the present value).
+function _with_run_settings(f::F, n = nothing) where {F}
+    settings = ThreadSettings(_bpc_value(n), SYN_MIN_OPS[])
+    return with(_THREAD_SETTINGS => settings) do
+        task_local_storage(f, :SNNModels_thread_settings, settings)
+    end
+end
 
 # neurons_per_thread -> batches per chunk (0 = off)
 _bpc_value(x::Integer) = x < 0 ? throw(ArgumentError("neurons_per_thread must be >= 0 (0 or Inf = off)")) :
@@ -20,13 +69,21 @@ _bpc_value(::Nothing) = _BPC[]
 
 """
     neurons_per_thread() -> Int
-    set_neurons_per_thread!(n)
 
-Neurons per chunk of the threaded updates, rounded to whole 128-neuron batches (default 0: threading off;
-`set_neurons_per_thread!(500)` sets 512; `0` or `Inf` switches it off). At most 8 chunks per population; see `foreach_chunk`.
-`sim!` and `train!` accept it as a keyword for the duration of the run.
-"""
+Neurons per chunk of the threaded updates, rounded to whole 128-neuron batches (default 0: threading off). At most 8 chunks per
+population; see `foreach_chunk`. Change it with [`set_neurons_per_thread!`](@ref) or [`with_neurons_per_thread`](@ref).
+
+`sim!` and `train!` accept it as a keyword for the duration of the run. A run reads the setting at its start and keeps it: runs at the
+same time in other tasks, or `set_neurons_per_thread!` called outside the run, do not change it. """
 neurons_per_thread() = _BPC[] * BATCH
+
+"""
+    set_neurons_per_thread!(n) -> Int
+
+Set [`neurons_per_thread`](@ref) for the runs that start from now on, and return the value in use: `n` rounded to whole 128-neuron
+batches (`500` sets 512); `0` or `Inf` switches threading off. Called inside a run (by `perturbation!`) or inside
+[`with_neurons_per_thread`](@ref), it holds until the end of that run or block.
+"""
 function set_neurons_per_thread!(n)
     _BPC[] = _bpc_value(n)
     return neurons_per_thread()
@@ -35,18 +92,10 @@ end
 """
     with_neurons_per_thread(f, n)
 
-Run `f()` with `neurons_per_thread = n` and restore the previous value afterwards (`n = nothing`: unchanged).
+Run `f()` with `neurons_per_thread = n` in this task and the tasks that `f` starts; other tasks and the code after it keep their
+setting (`n = nothing`: unchanged).
 """
-function with_neurons_per_thread(f::F, n) where {F}
-    n === nothing && return f()
-    old = _BPC[]
-    _BPC[] = _bpc_value(n)
-    try
-        return f()
-    finally
-        _BPC[] = old
-    end
-end
+with_neurons_per_thread(f::F, n) where {F} = n === nothing ? f() : _with_run_settings(f, n)
 
 # batches per chunk actually used for N neurons: the setting, raised so that at most MAX_CHUNKS chunks cover the population
 @inline _bpc_eff(N::Integer, bpc::Integer) = max(bpc, cld(cld(Int(N), BATCH), MAX_CHUNKS))
@@ -73,7 +122,8 @@ end
 
 Call `f(range)` for every chunk range of `1:N` (see `nchunks`, `chunk_range`), in parallel on the Polyester
 workers when there is more than one chunk and more than one Julia thread; otherwise `f(1:N)` once on the calling thread.
-`f` must write only the entries of its own range and must not allocate. Typical use:
+`f` must write only the entries of its own range and must not allocate. The chunks are computed in the subnormal mode of the calling
+thread (see `with_flush_subnormals`). Typical use:
 
     foreach_chunk(p.N) do rng
         @inbounds @simd for i in rng
@@ -87,8 +137,16 @@ workers when there is more than one chunk and more than one Julia thread; otherw
         f(1:Int(N))
     else
         n = Int(N)
-        @batch for c in 1:nc
-            f(chunk_range(n, bpc, c))
+        if get_zero_subnormals()
+            set_zero_subnormals(false)       # not while this thread waits for the chunks: see subnormals.jl
+            @batch for c in 1:nc
+                _flushed_chunk(f, chunk_range(n, bpc, c))
+            end
+            set_zero_subnormals(true)
+        else
+            @batch for c in 1:nc
+                f(chunk_range(n, bpc, c))
+            end
         end
     end
     return nothing
@@ -106,8 +164,16 @@ On the serial path `f(1, 1:N)` is called once.
         f(1, 1:Int(N))
     else
         n = Int(N)
-        @batch for c in 1:nc
-            f(c, chunk_range(n, bpc, c))
+        if get_zero_subnormals()
+            set_zero_subnormals(false)       # not while this thread waits for the chunks: see subnormals.jl
+            @batch for c in 1:nc
+                _flushed_chunk(f, c, chunk_range(n, bpc, c))
+            end
+            set_zero_subnormals(true)
+        else
+            @batch for c in 1:nc
+                f(c, chunk_range(n, bpc, c))
+            end
         end
     end
     return nothing
@@ -173,6 +239,12 @@ mutable struct ChunkPtr
     threaded::Bool
 end
 ChunkPtr() = ChunkPtr(zeros(Int32, 0, 0), 0, 0, 0, nothing, nothing, -1, true, 0, 0.0, 0.0, false)
+
+"""
+    invalidate_chunk_ptr!(cp::ChunkPtr)
+
+Mark the table of `cp` as outdated, so that the next `chunk_ptr!` builds it again. Needed after a change of the synapses in place.
+"""
 invalidate_chunk_ptr!(cp::ChunkPtr) = (cp.nnz = -1; nothing)
 
 function _build_chunk_ptr!(cp::ChunkPtr, colptr, I, Npost::Int, nc::Int, w::Int)
@@ -225,13 +297,6 @@ function chunk_ptr!(cp::ChunkPtr, colptr, I, Npost::Int, bpc::Int)
     end
     return cp.ptr
 end
-
-# Synaptic operations per step (spikes x fan-out, plus `ops0` from the caller) below which a synapse runs on the calling
-# thread, where the fork costs more than it saves; same result either way. `0` forces the fork, `typemax(Int)` keeps all serial.
-# The default was chosen on whole networks, where the synapses are not in the cache of one core: with 4 threads it gives the
-# plastic networks their gain and no measured network loses more than about 4 %. The best value depends on the network;
-# `set_optimal_neurons_per_thread!` times candidates and sets it.
-const SYN_MIN_OPS = Ref(3000)
 
 @inline function _spike_ops(spikes, ptr_)
     n = 0

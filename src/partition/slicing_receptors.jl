@@ -19,7 +19,6 @@ function _receptors_for_slices(c::SpikingSynapse, dt::AbstractFloat, shift::Int)
     p = c.param
     isempty(p.delaytime) && return p                                       # no delay, no table
     if shift > 0
-        (any(!isempty, p.spike_ring) || any(queues -> any(!isempty, queues), p.pending)) && _refuse_spikes_in_flight(c)
         delays = eltype(p.delaytime)[(d - shift) * dt for d in _delay_steps_of(c, dt)]
         q = SpikingSynapseReceptorParameter(p.nrec, p.receptor, delays)
     else

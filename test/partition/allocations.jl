@@ -13,7 +13,7 @@ function serial_bytes(net, plastic)
     step! = plastic ? PSM._train_step! : PSM._sim_step!
     T, dtr, grid = Time(50.0; dt = PDT), Ref(PDT), PSM._time_grid(PDT)
     PSM._allocate_records!(net.P, net.C, net.S, PDT, 150.0f0)
-    return bytes_of_steps(n -> PSM._run_loop!(step!, net.P, net.C, net.S, PDT, dtr, n, grid, T, nothing, 0.0))
+    return bytes_of_steps(n -> PSM._run_loop!(step!, net.P, net.C, net.S, PDT, dtr, n, grid, T, nothing, 0.0, true))
 end
 
 random_input(E, I) = [

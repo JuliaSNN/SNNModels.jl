@@ -5,6 +5,9 @@
 List of input spikes for a [`SpikeTimeStimulus`](@ref): spike `k` is emitted by input
 neuron `neurons[k]` at time `spiketimes[k]` (ms).
 
+Every index lies between 1 and the number `N` of input neurons of the stimulus: `SpikeTimeStimulus` and `update_spikes!` throw an
+`ArgumentError` otherwise, or if the two lists have different lengths.
+
 `SpikeTimeStimulus` walks through the list in order, so `spiketimes` must be sorted in
 increasing order. The direct constructors do not sort; prefer [`SpikeTimeParameter`](@ref),
 which sorts the spikes by time and converts the times to `Float64`. A `Vector{Float32}` is accepted, but above 1048576 ms (17 min)
@@ -77,6 +80,16 @@ end
 # The spike times keep their type whatever the precision of the target, and the stimulus shares the object given by the user:
 # spikes added to `param.spiketimes` from outside are seen by the stimulus.
 convert_precision(param::SpikeTimeStimulusParameter, ::Type{T}) where {T<:AbstractFloat} = param
+
+# One input neuron in `1:N` for every spike time.
+function _check_spike_list(spikes, N::Integer, name)
+    length(spikes.spiketimes) == length(spikes.neurons) || throw(ArgumentError(
+        "SpikeTimeStimulus $name: $(length(spikes.spiketimes)) spike times for $(length(spikes.neurons)) neuron indices"))
+    outside = findfirst(n -> !(1 <= n <= N), spikes.neurons)
+    outside === nothing || throw(ArgumentError(
+        "SpikeTimeStimulus $name: spike $outside is emitted by the input neuron $(spikes.neurons[outside]), the stimulus has $N input neurons"))
+    return nothing
+end
 
 ## SpikeTimeStimulus
 @doc raw"""
@@ -176,6 +189,7 @@ function SpikeTimeStimulus(
 
     # set the synaptic weight matrix
     N = isnothing(N) ? max_neuron(param) : N
+    _check_spike_list(param, N, name)
 
     targets = Dict(:pre => :SpikeTimeStim, :post => post.id)
     g, _ = synaptic_target(targets, post, sym, comp)
@@ -418,7 +432,7 @@ The new times are `spikes.spiketimes .+ start_time` (any real number, in ms; the
 their neurons). To start the spikes at the current time of a model use `start_time = get_time(model)`.
 `stim.next_index` is set to 1 and `stim.next_spike` to the first new spike time (an empty list
 marks the stimulus as exhausted). The input-neuron count `stim.N` and the weight matrix are
-not changed, so the new neuron indices must be `<= stim.N`. Returns `stim`.
+not changed: a neuron index outside `1:stim.N` is an `ArgumentError`, and the old list is kept. Returns `stim`.
 
 # Example
 ```julia
@@ -430,6 +444,7 @@ SNN.update_spikes!(stim, SNN.SpikeTimeParameter([1ms, 2ms], [4, 5]), 1000ms)
 ```
 """
 function update_spikes!(stim, spikes, start_time = 0.0)
+    _check_spike_list(spikes, stim.N, stim.name)
     # new lists first: `spikes` may be the parameter of the stimulus itself
     _check_spike_rounding(spikes.spiketimes)
     order = sortperm(spikes.spiketimes)

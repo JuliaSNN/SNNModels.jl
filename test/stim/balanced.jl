@@ -210,3 +210,29 @@ using Random
         @test (@allocated stimulate!(stim, param, T, dt)) == 0
     end
 end
+
+# The statistics given in the docstring of BalancedParameter
+@testset "Rate noise and initial transient, dt = $dt" for dt in (0.1f0, 0.4f0)
+    Random.seed!(1)
+    τ, N = 50.0, 2000
+    E = IF(; N)
+    stim = Stimulus(BalancedParameter(r0 = 1.0f0, β = 0.0f0), E, :ge, :gi)
+    T = Time()
+    steps_per_s = round(Int, 1000 / dt)
+    received(target) = (n = sum(Float64, target); fill!(target, 0); n / (N * 1000))        # spikes per ms and neuron, in 1 s
+
+    for _ in 1:steps_per_s
+        stimulate!(stim, stim.param, T, dt)
+    end
+    # r^E(t) = r0 (1 + exp(-t / 400) / 2) : 1.1836 on average in the first second, 1 + 0.2 (1 - exp(-2.5)) exp(-2.5 k) in second k
+    @test abs(received(stim.ge) - (1 + 0.2 * (1 - exp(-2.5)))) < 5 * sqrt(1.2 / (N * 1000)) + 0.002
+    @test abs(received(stim.gi) - 1) < 5 * sqrt(1 / (N * 1000))
+
+    for _ in 1:4*steps_per_s
+        stimulate!(stim, stim.param, T, dt)
+    end
+    @test all(r -> abs(r - 0.5) < 0.001, stim.r)                                          # the stationary offset is r0 / 2
+    # 2000 independent values of the stationary noise
+    sd = sqrt(dt / (12 * (2τ - dt)))
+    @test abs(sqrt(sum(abs2, stim.noise) / N) - sd) < 5 * sd / sqrt(2N)
+end

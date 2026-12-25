@@ -63,3 +63,28 @@ end
     # a file with the new name goes through the default typemap
     @test SNNModels._upgrade_target("SNNModels.PoissonPopulation", Any[VFT, IT, PP]) === nothing
 end
+
+@testset "Rates of InhomogeneousPoisson and VariablePoisson: start and noise as documented" begin
+    dt, r0 = 0.125f0, 1kHz
+    I = InhomogeneousPoisson(N = 2, param = InhomogeneousPoissonParam(; r0))
+    V = VariablePoisson(N = 100, param = VariablePoissonParameter(; r0))
+    rate_I() = -log1p(-Float64(I.pspike[1])) / dt
+    excess = 0.0
+    for step in 1:8000                                # 1 s; β = 0: ν(t) = r0 (1 + exp(-t / 400 ms) / 2)
+        SNNModels.integrate!(I, I.param, dt)
+        SNNModels.integrate!(V, V.param, dt)
+        excess += (V.Erate[1] - r0) * dt
+        step in (1, 3200, 8000) || continue
+        expected = r0 * (1 + exp(-(step - 1) * dt / 400) / 2)
+        @test rate_I() ≈ expected rtol = 1e-3
+        @test V.Erate[1] ≈ expected rtol = 1e-3
+    end
+    @test excess / 1000 ≈ 0.18 atol = 0.005           # 18 % more spikes in the first second
+    # standard deviation of the noise: sqrt(dt / (2τ - dt) / 12)
+    for dt in (0.125f0, 0.5f0)
+        P = InhomogeneousPoisson(N = 20_000, param = InhomogeneousPoissonParam(τ = 5ms))
+        foreach(_ -> SNNModels.integrate!(P, P.param, dt), 1:round(Int, 50 / dt))
+        sd = sqrt(dt / (2 * 5 - dt) / 12)
+        @test sqrt(sum(abs2, P.noise) / P.N) ≈ sd rtol = 0.03
+    end
+end

@@ -137,7 +137,7 @@ end
     copy!(Random.default_rng(), stream)
     pm = run_partitions!(B, 3; chunks = [10.0f0], assignment = assign(B, 3, random_owners))
     times, neurons = fire_events(A.P[1])
-    @test neurons[times.==0] == fired
+    @test !isempty(times) && !any(==(0), times)                 # they belong to the last step before
     @test isempty(differences(A, B, pm))
 end
 

@@ -50,7 +50,8 @@ _seen_population(part::Partition, i::Int) = (replica = _replica_of(part, i); rep
     PerturbationCalls
 
 A `perturbation!` in a run: the function `f`, the grid of the times, the time of the model at the start, and per partition what the function is given and its
-fingerprint. `has_acted`: a partition has seen a change, after which nothing is compared any more. `original`: the original model, which must not change.
+fingerprint. `has_acted`: a partition has seen a change, after which nothing is compared any more. `original`: the original model, which must not change. `subnormals`: the mode of the calling thread for subnormal numbers, in which
+the function runs, as in the serial loop (`flush_subnormals` holds for the steps).
 """
 struct PerturbationCalls{F}
     f::F
@@ -60,6 +61,7 @@ struct PerturbationCalls{F}
     fingerprints::Vector{Fingerprint}
     has_acted::Threads.Atomic{Bool}
     original::Fingerprint
+    subnormals::Bool
 end
 
 _perturbation_calls(pm::PartitionedModel, ::Nothing) = nothing
@@ -69,7 +71,7 @@ function _perturbation_calls(pm::PartitionedModel, perturbation!)
     _remember!(original)
     views = [PartitionView(part, pm.stim_slots) for part in pm.parts]
     calls = PerturbationCalls(perturbation!, _time_grid(pm.dt), get_time(pm.time), views, [Fingerprint(view.given) for view in views],
-                              Threads.Atomic{Bool}(false), original)
+                              Threads.Atomic{Bool}(false), original, get_zero_subnormals())
     _check_is_local(calls, pm, 0.0)
     _check_original(calls)
     return calls
@@ -105,7 +107,7 @@ function _perturb_partition!(calls::PerturbationCalls, pm::PartitionedModel, p::
     is_watched && _remember!(fingerprint)
     _mark_relays!(view)
     copy!(part.stream, Random.default_rng())
-    calls.f(; view.P, view.C, view.S, t, pm.dt, calls.start_time)
+    _in_subnormal_mode(() -> calls.f(; view.P, view.C, view.S, t, pm.dt, calls.start_time), calls.subnormals)
 
     _same_stream(part.stream) || _refuse_perturbation_draws(t)
     _check_same_components(view, t)

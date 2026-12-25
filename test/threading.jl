@@ -167,6 +167,8 @@ function _tuner_model(; N = 1200)
 end
 
 @testset "set_optimal_neurons_per_thread!" begin
+    message = try; SM.set_optimal_neurons_per_thread!(SM.compose(; silent = true); verbose = false); ""; catch e; sprint(showerror, e); end
+    @test occursin("no populations", message)
     model = _tuner_model()
     tune(; kw...) = SM.set_optimal_neurons_per_thread!(model; steps = 20, repeats = 2, warmup = 40, verbose = false, kw...)
 

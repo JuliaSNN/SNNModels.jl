@@ -49,20 +49,28 @@ end
 end
 
 @testset "written back while driven by stimuli" begin
-    # the list of the original relay is out of date after `gather!`: a serial record at time 0 must not read it
-    net = relay_network(:private)
-    run_serial!(net; chunks = [30.0f0])
+    # the list of the original relay is out of date after `gather!`: the serial run that goes on must not read it
+    net, clock = relay_network(:private), Time()
+    run_serial!(net; chunks = [30.0f0], time = clock)
     @test net.P[1].spikes.fed
-    pm = run_partitions!(net, 3; chunks = [20.0f0], time = Time(30.0f0))
+    pm = run_partitions!(net, 3; chunks = [20.0f0], time = clock)
     while !any(part -> any(part.P[1].fire), pm.parts)              # up to a step with spikes
         run_partitioned!(pm, 1; workers = 1)
     end
     gather!(pm)
+    steps = get_step(clock)
+    @test any(net.P[1].fire)
     PSM.clear_records!(net.P)
-    fired = findall(net.P[1].fire)
-    run_serial!(net; chunks = [PDT])
-    times, neurons = fire_events(net.P[1])
-    @test !isempty(fired) && neurons[times.==0] == fired
+    reset_time!(clock)
+    run_serial!(net; chunks = [PDT, 10.0f0], time = clock)
+    @test !any(==(0), first(fire_events(net.P[1])))
+
+    whole, clock = relay_network(:private), Time()
+    run_serial!(whole; chunks = [steps * PDT], time = clock)
+    PSM.clear_records!(whole.P)
+    reset_time!(clock)
+    run_serial!(whole; chunks = [PDT, 10.0f0], time = clock)
+    @test full_differences(whole, net) == String[]
 end
 
 @testset "rate units, $VFT" for VFT in (Vector{Float32}, Vector{Float64})

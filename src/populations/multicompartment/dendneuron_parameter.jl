@@ -43,6 +43,7 @@ carries the morphology only; the somatic parameters are in the population field 
 - `geometry::GT`: connectivity of the compartments, `[(:s=>:d1), (:s=>:d2)]` for one or two dendrites and the star
   `[(:s=>:d1), ..., (:s=>:dN)]` for more. Stored for bookkeeping; the populations hard-code the soma-dendrite coupling
   (all dendrites attached to the soma).
+  With `@update`, `geometry` and `type` follow a new number of dendrites in `ds`.
 - `type::NT`: `BallAndStickNeuron()` if `length(ds) == 1`, `TripodNeuron()` if `length(ds) == 2`, `MultipodNeuron()` if
   `3 <= length(ds) <= $(MULTIPOD_MAX_DENDRITES)` (`MultipodParameter` sets `MultipodNeuron()` for any number of dendrites);
   other lengths raise an error.
@@ -94,6 +95,9 @@ _dend_length(l::Tuple) = l
 _dend_length(l::Pair) = _dend_length(l.first) => Float32(l.second)
 _dend_length(l) = Float32(l)
 snn_kw_finalize(::Type{<:DendNeuronParameter}, f::NamedTuple) = (; f..., ds = DendLength[_dend_length(l) for l in f.ds])
+
+# `rebuild_parameter`: another number of dendrites is another neuron type and geometry
+_always_computed(x::DendNeuronParameter, f::Symbol, changes::NamedTuple) = haskey(changes, :ds) && length(changes.ds) != length(x.ds)
 
 # Star topology of `n` dendrites: every dendrite attached to the soma.
 _star_geometry(n::Integer) = Pair{Symbol,Symbol}[(:s => Symbol(:d, k)) for k in 1:n]
@@ -175,7 +179,7 @@ end
 
 Target the receptor buffer `post.receptors_<target>.<sym>` of compartment `target` (`:s`,
 `:d1`, `:d2` for `Tripod`; `:s`, `:d` for `BallAndStick`; `:s`, `:d1`, ..., `:dN` for `Multipod`); `sym` is mapped with
-`get_synapse_symbol` (`:ge`/`:he` -> `:glu`, `:gi`/`:hi` -> `:gaba`). Returns the buffer and
+`get_synapse_symbol` of the synapse model of that compartment (`:ge`/`:he` -> `:glu`, `:gi`/`:hi` -> `:gaba`). Returns the buffer and
 `post.v_<target>`. Records `:sym => "<sym>_<target>"` in `targets`. An unknown `target`, or a receptor input that the synapse
 model of that compartment does not have (e.g. `:AMPA` with a `ReceptorSynapse`), raises an `ArgumentError`. A dendrite of
 length 0 (disconnected, see `set_dendrite_length!`) in some or all neurons gives a warning: the inputs of these neurons on that
@@ -193,11 +197,8 @@ function synaptic_target(
         comps = [Symbol(string(f)[3:end]) for f in fieldnames(typeof(post)) if startswith(string(f), "v_")]
         throw(ArgumentError("unknown compartment `$target` for $(nameof(typeof(post))); valid targets: $(comps)"))
     end
-    sym = get_synapse_symbol(post.soma_syn, sym)
-    buffers = getfield(post, receps)
-    hasproperty(buffers, sym) ||
-        throw(ArgumentError("compartment `$target` of $(nameof(typeof(post))) has no receptor input `$sym`; inputs: $(keys(buffers))"))
-    g = getfield(buffers, sym)
+    synapse = target === :s ? post.soma_syn : post.dend_syn     # the two may have different receptors
+    sym, g = _receptor_input(post, synapse, getfield(post, receps), sym, "compartment `$target` of $(nameof(typeof(post)))")
     v_post = getfield(post, v)
     _warn_disconnected(post, target)
     push!(targets, :sym => "$(sym)_$target")

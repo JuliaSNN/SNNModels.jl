@@ -1,7 +1,7 @@
 # Threading tuner: chooses `neurons_per_thread` and `SYN_MIN_OPS` by timing a copy of the model.
 #
 # Inputs : a model (NamedTuple from `compose`), the candidate values, the length of the timed runs.
-# Outputs: a vector of named tuples, one per candidate pair, and (with `set = true`) the two global settings.
+# Outputs: a vector of named tuples, one per candidate pair, and (with `set = true`) the two settings of the session.
 using Statistics: median
 
 # A candidate must be faster than a preferred one by more than this fraction to replace it (noise guard).
@@ -63,7 +63,7 @@ plasticity and its kernels (they use the same threshold) and is the right choice
 The chosen pair is the first in the order threading off, larger threshold, larger chunk whose time is within 3 % of the
 fastest, so noise does not pick a setting. With `set = true` both globals are set to it (when it is threading
 off, the threshold keeps its value); with `set = false`, or if an error
-occurs, both keep their previous values. Returns a vector of named tuples
+occurs, both keep their values. Runs in other tasks are not affected while it measures. Returns a vector of named tuples
 `(neurons_per_thread, syn_min_ops, nchunks, us_per_step, speedup)`; `nchunks` is the largest over the populations, `speedup`
 is relative to threading off, `syn_min_ops` is `Inf` for threading off. With one Julia thread nothing is measured and
 threading stays off. The optimum depends on the machine, the thread count and the model; call it on a representative state
@@ -72,6 +72,7 @@ of the model, since the timed activity is that of the copy after the warm-up.
 function set_optimal_neurons_per_thread!(model; candidates = [128, 256, 512, 1024, 2048, Inf], syn_min_ops = [1000, 3000, 8000],
                                          steps = 200, repeats = 5, warmup = 1000, dt = 0.125f0, train = false,
                                          set = true, verbose = true)
+    haskey(model, :pop) && !isempty(model.pop) || throw(ArgumentError("set_optimal_neurons_per_thread!: the model has no populations to time"))
     if Threads.nthreads() == 1
         verbose && @info "one Julia thread: threading stays off"
         set && set_neurons_per_thread!(0)
@@ -80,10 +81,9 @@ function set_optimal_neurons_per_thread!(model; candidates = [128, 256, 512, 102
 
     Ns = [Int(p.N) for p in values(model.pop)]
     cands = _tuner_candidates(candidates, syn_min_ops isa Number ? [syn_min_ops] : syn_min_ops, Ns)   # threading off is always in
-    old_bpc, old_ops = _BPC[], SYN_MIN_OPS[]
-    times = nothing
 
-    try
+    # the timed runs have their own settings: those of the session change only at the end, with `set = true`
+    times = _with_run_settings() do
         work = modelcopy(model)
         run! = train ? train! : sim!
 
@@ -105,9 +105,7 @@ function set_optimal_neurons_per_thread!(model; candidates = [128, 256, 512, 102
         for _ in 1:repeats, (i, c) in enumerate(cands)
             push!(samples[i], _time_candidate!(work, c, duration, steps, dt, train))
         end
-        times = median.(samples)
-    finally
-        _BPC[], SYN_MIN_OPS[] = old_bpc, old_ops      # also on error and with set = false
+        return median.(samples)
     end
 
     us = times

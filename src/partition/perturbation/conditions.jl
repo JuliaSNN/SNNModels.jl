@@ -62,7 +62,7 @@ end
 # ---- options -------------------------------------------------------------------------------------------------------------------
 
 # Keywords of `sim!` and `train!` that are the same for all the conditions. The clock is that of every copy.
-const _KEYWORDS_OF_CONDITIONS = (:dt, :pbar, :flush_subnormals, :exchange, :streams, :D)
+const _KEYWORDS_OF_CONDITIONS = (:dt, :pbar, :flush_subnormals, :exchange, :streams, :D, :pin)
 
 function _check_keywords_of_conditions(kwargs)
     unknown = setdiff(keys(kwargs), _KEYWORDS_OF_CONDITIONS)
@@ -101,26 +101,46 @@ _streams_of_conditions(n::Int) = [Random.Xoshiro(rand(UInt64, 4)...) for _ in 1:
 # ---- runs ----------------------------------------------------------------------------------------------------------------------
 
 # Run one condition on a copy of the model, with the random stream `stream`; returns the copy, or what has been thrown.
-function _run_condition(model, simtime, condition::PerturbationCondition, stream; kwargs...)
+function _run_condition(model, simtime, condition::PerturbationCondition, stream; perturbation! = condition.perturbation!, kwargs...)
     copy!(Random.default_rng(), stream)
     trigger! = something(condition.trigger!, Returns(nothing))
     try
-        return perturbation_test(model, simtime; trigger!, condition.perturbation!, kwargs...)
+        return perturbation_test(model, simtime; trigger!, perturbation!, kwargs...)
     catch e
-        e isa InterruptException && rethrow()
+        e isa Union{InterruptException,WorkerAborted} && rethrow()
         return ConditionError(condition.name, CapturedException(e, catch_backtrace()))
     end
 end
 
-# Results of `run(k)` for the conditions `group`: here, or each on a thread of its own, which it does not leave.
+# Results of `run(k, is_stopped)` for the conditions `group`: here, or each on a thread of its own, which it does not leave. After an interrupt `is_stopped[]`
+# is true, and the conditions that still run end at their next step.
 function _run_group(run, group)
-    results = Vector{Any}(undef, length(group))
+    results, is_stopped = Vector{Any}(undef, length(group)), Threads.Atomic{Bool}(false)
     if length(group) == 1
-        results[1] = run(only(group))
+        results[1] = run(only(group), is_stopped)
     else
-        _on_threads(i -> (results[i] = run(group[i])), length(group))
+        stop() = (is_stopped[] = true; nothing)
+        _throw_first_failure() do
+            _on_threads(length(group); stop) do i
+                try
+                    results[i] = run(group[i], is_stopped)
+                catch                                   # an interrupt in the task of a condition; its other errors are results
+                    stop()
+                    rethrow()
+                end
+            end
+        end
     end
     return results
+end
+
+# The `perturbation!` of a condition that runs at the same time as others: it also ends the run after an interrupt.
+function _stoppable(perturbation!, is_stopped)
+    return function (; kwargs...)
+        is_stopped[] && throw(WorkerAborted())
+        perturbation! === nothing || perturbation!(; kwargs...)
+        return nothing
+    end
 end
 
 # Put the records of the copies in the archive of the model, in order, up to the first condition that failed.
@@ -169,13 +189,13 @@ Run several perturbations of `model` for `simtime` ms, each on a copy of the mod
 - `add_records = false`: return the perturbed models. With `true` the records of every condition go to the archive of `model` under its name, in the order given, as
   repeated calls of `perturbation_test(...; add_records = name)` do ([`perturbation_windows`](@ref)), and `nothing` is returned.
 - `train = true`: with plasticity (`train!`), otherwise `sim!`.
-- `dt`, `pbar`, `flush_subnormals`, `neurons_per_thread`, and for `:network` `exchange`, `streams`, `D`: as for [`sim!`](@ref). With `:conditions` the bar is that of the
+- `dt`, `pbar`, `flush_subnormals`, `neurons_per_thread`, and for `:network` `exchange`, `streams`, `D`, `pin`: as for [`sim!`](@ref). With `:conditions` the bar is that of the
   first of the conditions that run at the same time.
 
 # Which one to choose
 `:conditions` has no exchange between the threads, but needs the memory of `n` copies of the model: with `add_records = true` at most `n` exist at once, with
-`:network` one, and its partitions. Without `add_records` all the perturbed models are kept, in both cases. The threads of the partitions are pinned to one core each
-during a run; those of `:conditions` are not pinned, the system places them.
+`:network` one, and its partitions. Without `add_records` all the perturbed models are kept, in both cases. The threads of the partitions may be pinned to one core each
+during a run (`pin`); those of `:conditions` are not pinned, the system places them.
 
 # Random numbers
 Every condition has a random stream of its own, also for the draws of its `trigger!`, made from numbers of the stream of the caller before anything runs: two
@@ -192,7 +212,7 @@ The copies share nothing with one another or with the model, which must not be c
 
 # Errors
 A condition that throws ends the call with a [`SNNModels.ConditionError`](@ref) that names it and shows the original exception, also if others fail: that of the first
-one in the order given. With `add_records = true` the conditions before it are in the archive, it and those after it are not, whatever the mode. With `:conditions` those
+one in the order given. An interrupt (Ctrl-C) stops all conditions before the call ends. With `add_records = true` the conditions before it are in the archive, it and those after it are not, whatever the mode. With `:conditions` those
 that run at the same time go on to their end first.
 
 # Example
@@ -224,6 +244,7 @@ function perturbation_tests(model, simtime, conditions; parallel = :off, distrib
     distribute in (:network, :conditions) || _conditions_error("distribute must be :network or :conditions, got $(repr(distribute))")
     nthreads = parallel === :off ? 1 : _number_of_partitions(parallel, neurons_per_thread)
     at_once = distribute === :conditions ? nthreads : 1
+    _check_state_is_whole(model.time, "perturbation_tests")
 
     # the setting of the threaded loops is global: it is not changed while the conditions run
     with_neurons_per_thread(neurons_per_thread) do
@@ -232,8 +253,11 @@ function perturbation_tests(model, simtime, conditions; parallel = :off, distrib
         streams = _streams_of_conditions(length(conditions))
         groups = collect(Iterators.partition(eachindex(conditions), at_once))
 
-        run(k) = _run_condition(model, simtime, conditions[k], streams[k]; train, kwargs..., parallel = is_serial[k] ? :off : nthreads,
-                                pbar = get(kwargs, :pbar, false) && k in first.(groups))
+        function run(k, is_stopped)
+            perturbation! = at_once == 1 ? conditions[k].perturbation! : _stoppable(conditions[k].perturbation!, is_stopped)
+            return _run_condition(model, simtime, conditions[k], streams[k]; train, perturbation!, kwargs..., parallel = is_serial[k] ? :off : nthreads,
+                                  pbar = get(kwargs, :pbar, false) && k in first.(groups))
+        end
         # the conditions that run in this task use its stream, and the start of other tasks moves it
         caller_rng = copy(Random.default_rng())
         try

@@ -12,6 +12,19 @@ A threaded chunk writes only to its own targets, and every target receives its a
 `ivdep` is valid because the targets `I[s]` of one CSC column are distinct. No `@fastmath`: it would contract `g + W * ρ` into an FMA.
 =#
 
+# Delays drawn from a distribution (ms): a negative one is 0, with one warning for all of them. One given by the user is an error (`_check_delay_values`).
+function _non_negative_delays(delays)
+    wrong = findfirst(!isfinite, delays)
+    wrong === nothing || throw(ArgumentError("the synaptic delays must be finite, got $(delays[wrong])"))
+    negative = count(<(0), delays)
+    negative == 0 && return delays
+    @warn "$(round(100 * negative / length(delays), digits = 1)) % of the synaptic delays were negative and are set to 0. Use a distribution with " *
+        "positive values, e.g. `truncated(Normal(μ, σ), 0, Inf)`."
+    return max.(delays, zero(eltype(delays)))
+end
+
+snn_kw_finalize(::Type{<:SpikingSynapseDelayParameter}, f::NamedTuple) = merge(f, (; delaytime = _check_delay_values(f.delaytime)))
+
 # common delay in steps (`-1`: one delay per synapse, empty connection, or not yet computed by `_delay_steps!`)
 _dconst(param::SpikingSynapseDelayParameter) = length(param.delaysteps) == 1 ? Int(param.delaysteps[1]) : -1
 
@@ -67,12 +80,8 @@ _holds_unseen_spikes(c, param::SpikingSynapseDelayParameter) = _is_plastic(c) &&
 @inline function _start_drain!(param)
     buffer = param.buffer
     size(buffer, 1) > 0 && param.drain[1] == 0 || return nothing
-    nslots = length(param.spike_ring)
-    if nslots > 1
-        param.drain[1] = nslots - 1                       # the columns ahead of the present one
-    else
-        _release_buffer!(param, nslots)
-    end
+    # All columns: if the synapse with the longest delay has been removed, the buffer has been cut to the columns that hold increments, the last one included.
+    param.drain[1] = length(param.spike_ring)
     return nothing
 end
 

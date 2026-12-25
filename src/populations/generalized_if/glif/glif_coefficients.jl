@@ -49,7 +49,7 @@ before the threaded region) and by `refresh_coefficients!`, which a user calls a
 
     return (El = FT(El), Vt = FT(Vt), P33 = FT(P33), P30 = FT(P30), inv_gl = FT(1 / gl), f_v = FT(f_v_), δv = FT(δv_),
             a_s = FT(a_s_), ds = FT(ds), ds_ref = FT(ds_ref), Ev = FT(Ev), Q1 = FT(Q1), Q2 = FT(Q2),
-            θinf = FT(Float64(Vt) - El), nabs = round(Int, Float64(t_ref) / h))
+            θinf = FT(Float64(Vt) - El), nabs = refractory_steps(t_ref, dt))
 end
 
 # after-spike current of decay rate k and kept fraction r: decay over the step, mean over the step, kept fraction at a spike (the

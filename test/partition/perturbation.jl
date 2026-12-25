@@ -6,7 +6,7 @@ Outputs   tests: with one partition the function gets what the serial loop gives
           is refused if the function is not declared local (`local_perturbation.jl`), and the same change made between two runs (`gather!`, change, `partition`) equals the serial run with the function.
 =#
 @isdefined(test_exact) || include("helpers.jl")
-@isdefined(serial_differences) || include("helpers.jl")
+@isdefined(full_differences) || include("helpers.jl")
 
 # The function of the tests: it logs `t`, `dt` and `start_time` at every step, and at the step of `at` (ms since the start of the run) it silences a population
 # and strengthens a synapse. `changes!` is the change alone, for the runs made in pieces.
@@ -44,7 +44,7 @@ end
 
     @test logB == logA && length(logA) == 80
     @test all(entry -> isapprox(entry[3], start; atol = 1e-6) || isapprox(entry[3], start + 50 * Float64(dt); atol = 1e-3), logA)
-    @test serial_differences(A, B) == String[]
+    @test full_differences(A, B) == String[]
     @test A.C[1].W != build().C[1].W                          # the change was made
 end
 
@@ -69,5 +69,5 @@ end
     pm = partition(B.P, B.C, B.S, 3; dt = PDT, time = clock)
     sim!(pm, Float32(30 * PDT); workers, pin = false)
     gather!(pm)
-    @test serial_differences(A, B) == String[]
+    @test full_differences(A, B) == String[]
 end

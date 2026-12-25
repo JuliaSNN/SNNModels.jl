@@ -39,6 +39,9 @@ ExtendedIFParameter
     α::FT = 0.0 # Dendritic interaction term
 end
 
+snn_kw_finalize(::Type{<:ExtendedIFParameter}, f::NamedTuple) =
+    _require_nonnegative("ExtendedIFParameter", _require_positive("ExtendedIFParameter", f, :Cm, :τe, :τi), :τabs)
+
 @doc raw"""
     ExtendedIF(; N = 100, param = ExtendedIFParameter(), name = "ExtendedIF", kwargs...)
 
@@ -63,9 +66,10 @@ C_m \frac{dv}{dt} &= g_l (E_l - v) + g_E (E_e - v) + g_{PV} (E_i - v) + g_{SST} 
 Spike when ``v > V_t``, then ``v \leftarrow V_r`` and refractoriness for `τabs`.
 
 # Integration
-`integrate!` first decays the three conductances (forward Euler), then updates each neuron:
+`integrate!` first updates each neuron with the present conductances, then decays the conductances (forward Euler), so that the time
+integral of a conductance after a spike of weight ``w`` is exactly ``w\,\tau``. Each neuron:
 if `tabs > 0` the neuron is refractory (`fire = false`, `tabs -= 1`, ``v`` unchanged); otherwise
-one forward-Euler step of ``v``, threshold test, reset to `Vr` and `tabs = round(Int, τabs / dt)`.
+one forward-Euler step of ``v``, threshold test, reset to `Vr` and `tabs = refractory_steps(τabs, dt)`.
 
 # Fields
 - `id::String = randstring(12)`, `name::String = "ExtendedIF"`.
@@ -116,8 +120,8 @@ end
 
 function integrate!(p::ExtendedIF, param::ExtendedIFParameter, dt_::AbstractFloat)
     dt = _step_dt(p, dt_)   # in the precision of the population
+    update_neuron!(p, param, dt)       # reads the spikes the connections added since the last step, before they decay
     update_synapses!(p, param, dt)
-    update_neuron!(p, param, dt)
 end
 
 # Branchless: the membrane update is evaluated for every neuron and discarded with `ifelse` for the refractory ones.
@@ -125,7 +129,7 @@ function update_neuron!(p::ExtendedIF, param::ExtendedIFParameter, dt::AbstractF
     @unpack N, v, g_Exc, g_PV, g_SST, w, I, tabs, fire = p
     @unpack El, E_i, E_e, gl, α, Vt, Vr, τabs, Cm = param
     _check_state_lengths(N, v, g_Exc, g_PV, g_SST, I, tabs, fire)
-    nabs = convert(eltype(tabs), round(Int, τabs / dt))    # refractory steps, loop invariant
+    nabs = convert(eltype(tabs), refractory_steps(τabs, dt))    # refractory steps, loop invariant
     one_ = one(eltype(tabs))
     @inbounds @simd for i = 1:N
         ti = tabs[i]

@@ -259,7 +259,7 @@ end
     for same_input in (false, true)
         run(seed; nparts = 3, workers = 1, chunks = [40.0f0]) = begin
             net = ei_network(; seed, stimuli = (E, I) -> [balanced(E, :ge; same_input), poisson_layers(E, I, :ge)...])
-            clock = Time()
+            local clock = Time()                                               # not the variable of the test
             net, run_partitions!(net, nparts; workers, chunks, streams = :independent, time = clock), clock
         end
         A, pm, clock = run(1)

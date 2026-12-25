@@ -187,6 +187,29 @@ end
         Threads.nthreads() == 1 && @info "multi_receptor: one thread, the threaded kernels were not exercised"
     end
 
+    @testset "(e3) the queues follow the present chunks, also when only the width of the chunks changes" begin
+        # 1024 targets: neurons_per_thread 512 and 640 give two chunks, of 512 and of 640 neurons
+        Np, Nq, nr = 200, 1024, 2
+        i, j, w, r, d = _mr_edges(MersenneTwister(12), Np, Nq, nr, 40_000)
+        pre = IF(N = Np, name = "pre"); post = _mr_post(Nq, nr)
+        c = SpikingSynapse(pre, post; i, j, w, receptor = r, delaytime = d .* dt)
+        misplaced, queued = 0, 0
+        for (k, npt) in enumerate((512, 640, 512, 896, 0, 640))
+            _MR.with_neurons_per_thread(npt) do
+                for step in 1:10
+                    _mr_step!(pre, [c], collect(k:5:Np), dt)
+                    width = npt == 0 ? Nq : npt
+                    for (chunk, queues) in enumerate(c.param.pending), slot in queues, s in slot
+                        queued += 1
+                        misplaced += cld(Int(c.I[s]), width) != chunk
+                    end
+                end
+            end
+        end
+        @test queued > 0
+        @test misplaced == 0
+    end
+
     @testset "(e2) changing the chunking with increments in flight keeps the result" begin
         Np, Nq, nr = 300, 1200, 10
         rng = MersenneTwister(12)

@@ -77,7 +77,7 @@ partition_layout(::SynapseNormalization) = PartitionLayout(; roles = _roles(
 partition_layout(x::Union{MultiplicativeNorm,AdditiveNorm}) = PartitionLayout(; roles = _all_fields(x, Shared()))
 
 partition_layout(::AggregateScaling) = PartitionLayout(; roles = _roles(
-    Rebuilt() => (:id, :records, :synapses, :targets, :fire), NeuronCount() => (:N,), Constant() => (:param,), PerNeuron() => (:Wt, :WT, :y, :μ)))
+    Rebuilt() => (:id, :records, :synapses, :targets, :fire), NeuronCount() => (:N,), Constant() => (:param,), PerNeuron() => (:Wt, :WT, :WTmin, :y, :μ)))
 partition_layout(x::AggregateScalingParameter) = PartitionLayout(; roles = merge(_all_fields(x, Shared()), (; Y = PerNeuron())))
 
 # A turnover event acts on the whole synapse, with the stream of the model: `turnover.jl`.

@@ -180,6 +180,15 @@ function _alpha_receptors!(coefs::AlphaStoredCoefs, synapse::DoubleAlphaCurrentS
 end
 
 
+# `rebuild_parameter`: `@update` takes the keywords of the constructor, `τ_fast`, `τ_slow`, `amp_slow`, `names` and `polarity`
+function _constructor_fields(x::DoubleAlphaCurrentSynapse)
+    columns(τ::AbstractVector, k) = τ[k]
+    columns(τ::AbstractMatrix, k) = τ[:, k]
+    columns(τ::Indexed, k) = Indexed(τ.table[:, k], τ.index)
+    n = _alpha_nreceptors(x.τ)
+    return (; τ_fast = columns(x.τ, 1:2:n), τ_slow = columns(x.τ, 2:2:n), amp_slow = x.amp, x.names, x.polarity)
+end
+
 # the same synapse in another precision
 convert_precision(x::DoubleAlphaCurrentSynapse, ::Type{T}) where {T<:AbstractFloat} = float_type(x) === T ? x :
     DoubleAlphaCurrentSynapse{Vector{T},typeof(_alpha_precision(T, x.τ)),typeof(x.names),typeof(_alpha_precision(T, x.amp))}(

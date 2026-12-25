@@ -45,10 +45,6 @@ function _iz_ref!(p::IZ, param, dt)
     (; a, b, c, d) = param
     (; ge, gi) = p
     @inbounds for i = 1:N
-        ge[i] += dt * -ge[i] / param.τe
-        gi[i] += dt * -gi[i] / param.τi
-    end
-    @inbounds for i = 1:N
         v[i] += 0.5f0 * dt * (0.04f0 * v[i]^2 + 5.0f0 * v[i] + 140.0f0 - u[i] + I[i])
         v[i] += 0.5f0 * dt * (0.04f0 * v[i]^2 + 5.0f0 * v[i] + 140.0f0 - u[i] + I[i])
         u[i] += dt * (a * (b * v[i] - u[i]))
@@ -58,6 +54,10 @@ function _iz_ref!(p::IZ, param, dt)
         fire[i] = v[i] > 30.0f0
         v[i] = ifelse(fire[i], c, v[i])
         u[i] += ifelse(fire[i], d, 0.0f0)
+    end
+    @inbounds for i = 1:N       # the conductances decay after their use
+        ge[i] += dt * -ge[i] / param.τe
+        gi[i] += dt * -gi[i] / param.τi
     end
 end
 

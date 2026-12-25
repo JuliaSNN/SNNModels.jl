@@ -22,7 +22,8 @@ filled by `monitor!`:
 - `:perturbation` is replaced by an empty dictionary.
 
 All other fields (state variables, weights, parameters, the `Time` clock) are copied. Used by
-`perturbation_test` to branch a model.
+`perturbation_test` to branch a model. A model whose partitions have run since the last [`gather!`](@ref) is an `ArgumentError`: it
+holds the state before the run.
 
 Specialised behaviour for a type `T` can be added by defining
 `SNNModels.modelcopy_internal(x::T, dict::IdDict)`.
@@ -41,6 +42,7 @@ isempty(model2.pop.E.records[:v])   # true: the copy has no recorded data
 """
 function modelcopy(@nospecialize x)
     isbitstype(typeof(x)) && return x
+    x isa NamedTuple && get(x, :time, nothing) isa Time && _check_state_is_whole(x.time, "modelcopy")
     return modelcopy_internal(x, IdDict())::typeof(x)
 end
 

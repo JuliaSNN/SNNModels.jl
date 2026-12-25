@@ -78,16 +78,16 @@ end
 
 # ---- private copy of the synapse ------------------------------------------------------------------------------------------------
 
-# Synapse with the structure, weights, efficacies, delays and, if they are stored per synapse, presynaptic traces of `c`, and no rule: what a turnover event reads
-# and writes. `fireI`, `fireJ`: the spikes of the
-# whole populations, read by the traces.
+# Synapse with the structure, weights, efficacies, delays and, if they are stored per synapse, presynaptic traces of `c`: what a turnover event reads and writes. It
+# has the long-term rule and the targets of `c`, from which the event reads which traces are used, the bounds of the weights and whether the synapse is recurrent; the
+# rule itself never runs on it. `fireI`, `fireJ`: the spikes of the whole populations, read by the traces.
 function _bare_copy(c::SpikingSynapse; fireI = c.fireI, fireJ = c.fireJ)
     pair_traces = _has_pair_traces(c.param)
     param = c.param isa SpikingSynapseDelayParameter ? _delay_parameter(copy(c.param.delaytime); pair_traces) : c.param
     LTPVars = pair_traces ? _traces_only(c.LTPVars) : NoVariables()
     return SpikingSynapse(; name = c.name, param, VFT = typeof(c.W), VIT = typeof(c.I), GT = typeof(c.g),
                           rowptr = copy(c.rowptr), colptr = copy(c.colptr), I = copy(c.I), J = similar(c.J, 0), index = similar(c.index, 0),
-                          W = copy(c.W), ρ = copy(c.ρ), fireI, fireJ, v_post = c.v_post, g = c.g, LTPVars)
+                          W = copy(c.W), ρ = copy(c.ρ), fireI, fireJ, v_post = c.v_post, g = c.g, targets = copy(c.targets), c.LTPParam, LTPVars)
 end
 
 # State of a rule for the synapse that an event moves: its traces. The weights are brought up to date in the partitions before an event, so nothing is pending here.

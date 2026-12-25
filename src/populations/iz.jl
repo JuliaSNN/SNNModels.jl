@@ -38,6 +38,8 @@ IZParameter
     Ei::FT = -80mV
 end
 
+snn_kw_finalize(::Type{<:IZParameter}, f::NamedTuple) = _require_positive("IZParameter", f, :τe, :τi)
+
 @doc raw"""
     IZ(; N = 100, param = IZParameter(), name = "IZ", kwargs...)
 
@@ -56,10 +58,11 @@ with ``v`` in mV and ``t`` in ms. When ``v > 30`` mV: ``v \leftarrow c``, ``u \l
 There is no capacitance: ``I`` and ``g (E - v)`` enter directly in mV/ms.
 
 # Integration
-Per step: the conductances decay (forward Euler); ``v`` is advanced with two forward-Euler
+Per step: ``v`` is advanced with two forward-Euler
 half steps of `dt/2` of the quadratic part (as in Izhikevich 2003), ``u`` with one Euler step
 using the new ``v``, then the synaptic term `dt * (ge * (Ee - v) + gi * (Ei - v))` is added;
-finally spikes are detected (`v > 30`) and reset. No refractory period.
+spikes are detected (`v > 30`) and reset; finally the conductances decay (forward Euler), so that the time integral of a conductance
+after a spike of weight ``w`` is exactly ``w\,\tau``. No refractory period.
 
 The synaptic term is explicit, so the step is stable only for `dt * (ge + gi) < 2`; `ge` and
 `gi` are in 1/ms (``\tau_m = 1/(g_e + g_i)``), and a negative conductance is unstable at any `dt`.
@@ -123,9 +126,8 @@ end
 """
     integrate!(p::IZ, param::IZParameter, dt)
 
-One step of the Izhikevich population: exponential decay of `ge`, `gi` (forward Euler), two
-half steps of the quadratic membrane equation, one step of `u`, the synaptic term, then spike
-detection (`v > 30`) with reset `v = c`, `u += d`. See `IZ`.
+One step of the Izhikevich population: two half steps of the quadratic membrane equation, one step of `u`, the synaptic
+term, spike detection (`v > 30`) with reset `v = c`, `u += d`, then the decay of `ge`, `gi` (forward Euler). See `IZ`.
 """
 function integrate!(p::IZ, param::IZParameter, dt_::AbstractFloat)
     dt = _step_dt(p, dt_)   # in the precision of the population
@@ -137,10 +139,8 @@ function integrate!(p::IZ, param::IZParameter, dt_::AbstractFloat)
     # one fused pass over the independent neurons; every intermediate is rounded to its array type
     Tv = eltype(v); Tu = eltype(u); Tg = eltype(ge); Tgi = eltype(gi)
     @inbounds @simd for i = 1:N
-        gei = convert(Tg, ge[i] + dt * -ge[i] / τe)
-        gii = convert(Tgi, gi[i] + dt * -gi[i] / τi)
-        ge[i] = gei
-        gi[i] = gii
+        gei = ge[i]
+        gii = gi[i]
         vi = v[i]
         ui = u[i]
         vi = convert(Tv, vi + T(0.5) * dt * (T(0.04) * vi^2 + T(5.0) * vi + T(140.0) - ui + I[i]))
@@ -151,6 +151,8 @@ function integrate!(p::IZ, param::IZParameter, dt_::AbstractFloat)
         fire[i] = spk
         v[i] = ifelse(spk, c, vi)
         u[i] = ui + ifelse(spk, d, T(0.0))
+        ge[i] = convert(Tg, gei + dt * -gei / τe)
+        gi[i] = convert(Tgi, gii + dt * -gii / τi)
     end
 end
 

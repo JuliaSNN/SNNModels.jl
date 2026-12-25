@@ -41,47 +41,117 @@ Populations, connections, and stimuli are defined under the respective folders i
 
 Under `src/utils`, the package defines macros and functions that support the functionalities of the SpikingNeuralNetwork.jl ecosystem:
 
-- `struct.jl` defines the abstract model types.
+- `structs.jl` defines the abstract model types.
 - `main.jl` defines the `sim!` and `train!` functions that run the network simulations. 
 - `io.jl` defines functions to save and load models using `.jld2` format.
-- `record.jl` implements the recording ofthe  model's variables during simulation time.
+- `record.jl` implements the recording of the model's variables during simulation time.
 - `macros.jl` implements useful macros to define model types and update parameter structs.
 - `spatial.jl` defines functions to create spatial network arrangements.
-- `unit.jl` defines convenient shortcut for _cgm_ unit system.
-- `util.jl` add functions to manipulate sparse matrix representations.
+- `unit.jl` defines convenient shortcuts for the unit system (ms, mV, pA, pF, nS, cm).
+- `util.jl` defines `compose` and functions that inspect and change a model.
+- `sparse_matrix.jl` defines functions to manipulate sparse matrix representations.
 
 ## Functioning
 
-The library leverages Julia multidispatching to run models of types ` <: AbstractPopulation`,
-`<: AbstractConnection`, and `AbstractStimulus`. 
+The library uses multiple dispatch to run models made of `AbstractPopulation`s, `AbstractConnection`s and `AbstractStimulus` objects.
+A network is assembled with `compose` and simulated with `sim!` or `train!`, for a duration in ms:
 
 ```julia
-function sim!(p::Vector{AbstractPopulation}, c::Vector{AbstractConnection}, duration<:Real) end
-function train!(p::Vector{AbstractConnection}, c:Vector{AbstractConnection}, duration<:Real) end
+using SNNModels
+@load_units
+
+E = IF(N = 100, name = "E")
+EE = SpikingSynapse(E, E, :ge; conn = (p = 0.1, μ = 0.5), LTPParam = STDPGerstner())
+noise = Stimulus(PoissonFixed(rate = 2kHz), E, :ge)
+
+model = compose(; E, EE, noise)
+monitor!(E, :fire)
+sim!(model, 100ms)                                      # weights frozen
+train!(model, 100ms)                                    # weights learn
 ```
 
-The functions support simulation with and without neural plasticity: `sim!` propagates spikes with frozen weights, `train!` additionally calls `update_traces!` and `plasticity!` (STDP, iSTDP, vSTDP, STP). A synapse with an `LTPParam` does not learn under `sim!`. The model is defined within the arguments passed to the functions. 
-Models are composed of 'AbstractPopulation' and 'AbstractConnection' arrays. 
+`sim!` propagates spikes with frozen weights; `train!` also calls `update_traces!` and `plasticity!` (STDP, iSTDP, vSTDP, STP). A synapse with an
+`LTPParam` does not learn under `sim!`. Both also take the vectors of the components, with keywords for the duration and the time step
+(here with a new clock):
 
-Any elements of `AbstractPopulation` must implement the methods: 
 ```julia
-function integrate!(p, p.param, dt) end
-function plasticity!(p, p.param, dt, T) end
-
+sim!([E], [EE], [noise]; duration = 100ms, dt = 0.125ms)
 ```
 
-`AbstractConnection` must implement the methods: 
+Every presynaptic population must be in the run with its connections, and every component is given once.
+
+### New models
+
+A component is a struct with the fields `id`, `name`, `param`, `records` and, for connections and stimuli, `targets`; populations also have `N` and, if
+they spike, `fire`. In each step the library calls the methods below, first for the stimuli, then for the populations, then for the connections. `T` is the
+clock (`get_time(T)`, in ms).
+
+| Supertype | Under `sim!` and `train!` | Only under `train!` (after the first) |
+|---|---|---|
+| `AbstractStimulus` | `stimulate!(s, param, T, dt)` | |
+| `AbstractPopulation` | `integrate!(p, param, dt)` | `plasticity!(p, param, dt, T)`: optional |
+| `AbstractConnection` | `forward!(c, param, dt, T)`, or `forward!(c, param)` | `plasticity!(c, param, dt, T)` |
 
 ```julia
-function forward!(p, p.param) end
-function plasticity!(c, c.param, dt) end
-```
+import SNNModels: AbstractPopulation, AbstractPopulationParameter, integrate!
+import SNNModels: AbstractConnection, AbstractConnectionParameter, forward!, plasticity!
+import SNNModels: AbstractStimulus, AbstractStimulusParameter, stimulate!
 
+# a population of leaky integrators
+Base.@kwdef struct LeakyParameter <: AbstractPopulationParameter
+    τ::Float32 = 20ms
+end
+Base.@kwdef struct Leaky <: AbstractPopulation
+    N::Int = 10
+    id::String = "leaky"
+    name::String = "Leaky"
+    param::LeakyParameter = LeakyParameter()
+    x::Vector{Float32} = zeros(Float32, N)              # state
+    g::Vector{Float32} = zeros(Float32, N)              # input of the step
+    records::Dict = Dict()
+end
+function integrate!(p::Leaky, param::LeakyParameter, dt::AbstractFloat)
+    p.x .+= dt .* (p.g .- p.x) ./ param.τ
+    p.g .= 0
+end
 
-`AbstractStimulus` must implement the methods: 
+# one-to-one connections with a Hebbian rule
+Base.@kwdef struct OneToOneParameter <: AbstractConnectionParameter
+    η::Float32 = 1f-3
+end
+Base.@kwdef struct OneToOne <: AbstractConnection
+    pre::Leaky
+    post::Leaky
+    w::Vector{Float32} = ones(Float32, pre.N)
+    id::String = "one_to_one"
+    name::String = "OneToOne"
+    param::OneToOneParameter = OneToOneParameter()
+    targets::Dict = Dict(:fire => pre.id, :post => post.id)   # ids of the presynaptic and postsynaptic population
+    records::Dict = Dict()
+end
+forward!(c::OneToOne, param::OneToOneParameter) = (c.post.g .+= c.w .* c.pre.x)
+function plasticity!(c::OneToOne, param::OneToOneParameter, dt::AbstractFloat, T::Time)
+    c.w .+= param.η .* dt .* c.pre.x .* c.post.x
+end
 
-```julia
-function stimulate!(p, p.param) end
+# a constant input
+Base.@kwdef struct DriveParameter <: AbstractStimulusParameter
+    amplitude::Float32 = 1
+end
+Base.@kwdef struct Drive <: AbstractStimulus
+    post::Leaky
+    id::String = "drive"
+    name::String = "Drive"
+    param::DriveParameter = DriveParameter()
+    targets::Dict = Dict(:post => post.id)
+    records::Dict = Dict()
+end
+stimulate!(s::Drive, param::DriveParameter, T::Time, dt::AbstractFloat) = (s.post.g .+= param.amplitude)
+
+A, B = Leaky(id = "A"), Leaky(id = "B")
+AB, drive = OneToOne(pre = A, post = B), Drive(post = A)
+sim!([A, B], [AB], [drive]; duration = 200ms)           # A.x and B.x approach 1
+train!([A, B], [AB], [drive]; duration = 100ms)         # AB.w grows
 ```
 
 ## Plasticity rules

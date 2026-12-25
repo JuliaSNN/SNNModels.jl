@@ -122,7 +122,7 @@ using Random
 
     @testset "ActivityDependentTurnover — keyword constructor is concrete (Float32)" begin
         # mixed literal types (Int default of `rate`, Float64 and Float32 values) must not give the parameter `{Any}`
-        forms = (ActivityDependentTurnover(), ActivityDependentTurnover(rate = 0.01), ActivityDependentTurnover(τ = 50ms),
+        forms = (ActivityDependentTurnover(rate = 1), ActivityDependentTurnover(rate = 0.01), ActivityDependentTurnover(τ = 50ms),
                  ActivityDependentTurnover(τ = 50.0, fraction = 0.2, μ = 2), ActivityDependentTurnover(rate = 1 // 100))
         for at in forms
             @test at isa ActivityDependentTurnover{Float32}
