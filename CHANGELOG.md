@@ -84,6 +84,8 @@
 - **Multi-receptor `SpikingSynapse` with several delays: spikes in flight after a change of `neurons_per_thread`** that kept the number of chunks (e.g. 512 to 640 with 1024 targets) stayed in the queue of their old chunk, and two threads could add to one target. In a test with 300 000 synapses 65 % of the steps differed from the serial run; they are now equal, bit for bit. *Unchanged*: runs with one setting from start to end.
 - **A connection whose presynaptic population is not simulated repeated the last spikes of that population at every step**, e.g. after `remove_element` of the population. `sim!` and `train!` now throw an `ArgumentError` that names the connection: add the population or remove the connection. This holds for rate connections too, whose source had a constant rate.
 - **A component given twice to a run** (`sim!([E, E])`, `sim!(E; model)` with `E` in the model) was simulated twice per step. It is an `ArgumentError`, as is one object under two names in `compose`.
+- **A `delay_dist` with negative values is truncated at 0** (changes results), e.g. `Normal(1.0, 1.0)`. The negative draws were transmitted without delay (16 % of the synapses in this example, mean delay 1.08 ms); the mean delay is now 1.29 ms.
+  A warning gives the fraction below 0 and the new mean. Give the distribution truncated, `truncated(Normal(1.0, 1.0); lower = 0)`, to avoid the warning. *Unchanged*: distributions without negative values, bit for bit. A distribution with only negative values is an `ArgumentError`.
 
 ### Fixed: stimuli and random numbers (changes results)
 
@@ -225,7 +227,6 @@
 - A connection or stimulus whose population is not in the model gives a warning, also with `silent = true`.
 - `monitor!` of a variable that is already recorded for other indices gives a warning (the new indices were ignored silently).
 - Sources that fire at most once per step (`PoissonPopulation`, `VariablePoisson`, `HetRec`, Poisson layers, `sample_spikes`) warn once if `rate * dt > 1`.
-- Negative delays drawn from `delay_dist` are set to 0, as before in the transmission; a warning gives their fraction.
 
 ### Documentation
 

@@ -3,7 +3,7 @@ Sign and distribution of the initial weights, degrees of the power law, drawn de
 ===================================================================================
 
 Purpose: for `:LogNormal`, `μ` is the mean of the logarithm: a negative `μ` gives positive weights below 1. The sign of the weights of the other
-distributions is that of `μ`; `sign = -1` gives negative weights for any of them. Heavy tails are limited before the rounding. Negative delays are 0.
+distributions is that of `μ`; `sign = -1` gives negative weights for any of them. Heavy tails are limited before the rounding. Distributions of delays are truncated at 0.
 
 Inputs: random connectivity matrices.
 Outputs: test results, against the moments of the distributions.
@@ -13,7 +13,7 @@ using Test
 using Random
 using Statistics
 using SparseArrays
-using Distributions: LogNormal, Normal
+using Distributions: Dirac, LogNormal, Normal, Uniform, truncated
 using Logging
 @load_units
 
@@ -58,19 +58,44 @@ end
     @test abs(mean(degrees .== Npost - 1) - q) < 5 * sqrt(q * (1 - q) / Npre)
 end
 
-@testset "Negative drawn delays are 0, with one warning" begin
-    Random.seed!(4)
+@testset "Distributions of delays are truncated at 0, with one warning" begin
     A, B = IF(N = 100), IF(N = 100, synapse = AlphaCurrentSynapse())
+    n = 100 * 100
     weights = sparse(ones(Float32, 100, 100))
+    φ(x) = exp(-x^2 / 2) / sqrt(2π)
+    P0 = 0.158655                               # P(N(1, 1) < 0) = Φ(-1)
+    m = 1 + φ(1) / (1 - P0)                     # mean and variance of N(1, 1) restricted to x > 0, in closed form
+    v = 1 - φ(1) / (1 - P0) - (φ(1) / (1 - P0))^2
     for (sym, extra) in ((:r1, (;)), (:r1, (receptor = 1,)))
-        c, messages = collect_warnings(() -> SpikingSynapse(A, B, sym; conn = weights, delay_dist = Normal(1.0, 1.0), extra...))
-        delays = c.param.delaytime
-        fraction = mean(delays .== 0)
-        @test minimum(delays) == 0 && abs(fraction - 0.1587) < 5 * sqrt(0.1587 * 0.8413 / 10_000)     # P(N(1, 1) < 0)
-        @test length(messages) == 1 && occursin("delay", only(messages))
-        @test occursin("$(round(100 * fraction, digits = 1)) %", only(messages))
-        _, messages = collect_warnings(() -> SpikingSynapse(A, B, sym; conn = weights, delay_dist = Normal(5.0, 0.1), extra...))
-        @test isempty(messages)
+        connection(dist) = collect_warnings(() -> SpikingSynapse(A, B, sym; conn = weights, delay_dist = dist, extra...))
+        Random.seed!(4)
+        c, messages = connection(Normal(1.0, 1.0))
+        delays = Float64.(c.param.delaytime)
+        @test minimum(delays) > 0               # no accumulation at 0
+        @test abs(mean(delays) - m) < 5 * sqrt(v / n)
+        @test abs(var(delays) - v) < 0.05
+        # P(x < 0.5 | x > 0) = (Φ(-0.5) - Φ(-1)) / (1 - Φ(-1))
+        q = (0.308538 - P0) / (1 - P0)
+        @test abs(mean(delays .< 0.5) - q) < 5 * sqrt(q * (1 - q) / n)
+        @test length(messages) == 1 && occursin("truncated at 0", only(messages))
+        @test occursin("15.9 %", only(messages)) && occursin("$(round(m, digits = 3)) ms", only(messages))
+
+        # the distribution given truncated: the same delays, without a warning
+        Random.seed!(4)
+        c, messages = connection(truncated(Normal(1.0, 1.0); lower = 0))
+        @test isempty(messages) && c.param.delaytime == Float32.(delays)
+
+        # far in the tail: 97.7 % of the draws are negative
+        c, _ = connection(Normal(-2.0, 1.0))
+        @test minimum(c.param.delaytime) > 0 && abs(mean(c.param.delaytime) - (-2 + φ(2) / 0.0227501)) < 0.02
+
+        # without negative values: no warning, and the draws of the distribution itself
+        Random.seed!(5)
+        c, messages = connection(Normal(5.0, 0.1))
+        Random.seed!(5)
+        @test isempty(messages) && c.param.delaytime == Float32.(rand(Normal(5.0, 0.1), n))
+        @test_throws ArgumentError connection(Uniform(-2.0, -1.0))
+        @test_throws ArgumentError connection(Dirac(-0.5))
     end
     @test_throws ArgumentError SpikingSynapse(A, B; i = [1, 2], j = [1, 2], w = [1.0, 1.0], receptor = 1, delaytime = [1.0, NaN])
 end
