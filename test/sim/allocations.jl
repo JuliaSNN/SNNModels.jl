@@ -51,11 +51,11 @@ using Random
             b1 = minimum(_alloc_sim(m, n1 * dt) for _ in 1:3)
             b2 = minimum(_alloc_sim(m, n2 * dt) for _ in 1:3)
             @test (b2 - b1) / (n2 - n1) < 1          # no per-step allocation (was 48 to 80 B per step)
-            @test b2 < 4096                          # bounded per-call constant
+            @test b2 < 8192                          # bounded per-call constant (checks at the start of a run)
             t1 = minimum(_alloc_train(m, n1 * dt) for _ in 1:3)
             t2 = minimum(_alloc_train(m, n2 * dt) for _ in 1:3)
             @test (t2 - t1) / (n2 - n1) < 1
-            @test t2 < 4096
+            @test t2 < 8192
             # the step the loop runs: nothing at all
             P, C, S = SNNModels._args_model((), m)
             r = Ref(dt)

@@ -10,7 +10,7 @@ Outputs: test results.
 =#
 using SNNModels
 using Test
-using Logging
+using SNNModels.Logging
 @load_units
 
 warnings(f) = (logger = TestLogger(min_level = Logging.Warn); with_logger(f, logger); [r.message for r in logger.logs])

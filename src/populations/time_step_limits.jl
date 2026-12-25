@@ -26,24 +26,37 @@ _dendrites(p::BallAndStick) = (p.d,)
 
 _uses_frozen_axial(p) = hasfield(typeof(p), :scheme) && p.scheme isa PaperScheme
 
-# Is a step `dt` stable for neuron `i`? (the pivots of the header)
-function _stable_step(adex, dendrites::Tuple, frozen_axial::Bool, i::Int, dt::Float64)
+# Is a step `dt` stable for neuron `i`? (the pivots of the header). No branches, so that a loop over the neurons is vectorised.
+@inline function _stable_step(adex, dendrites::Tuple, frozen_axial::Bool, i::Int, dt::Float64)
     μ = 2 / dt
-    # factor of a row of A: 1, or 1 - g dt/2C with `PaperScheme` (the leak alone is unstable when it is negative)
-    row(g, C) = frozen_axial ? 1 - g * dt / 2C : 1.0
-    gl, C = Float64(adex.gl), Float64(adex.C)
-    s = row(gl, C) / C
-    s > 0 || return false
-    pivot = μ - s * gl
-    for d in dendrites
-        gm, gax, Cd = Float64(d.gm[i]), Float64(d.gax[i]), Float64(d.C[i])
-        r = row(gm, Cd) / Cd
-        r > 0 || return false
-        pivot_d = μ - r * (gm + gax)
-        pivot_d > 0 || return false
-        pivot -= s * gax + s * r * gax^2 / pivot_d
+    s = _row_factor(adex.gl, adex.C, frozen_axial, dt)
+    stable, pivot = _eliminate_dendrites((s > 0, μ - s * Float64(adex.gl)), s, dendrites, frozen_axial, i, μ, dt)
+    return stable & (pivot > 0)
+end
+
+# 1/C times the factor of a row of A: 1, or 1 - g dt/2C with `PaperScheme` (the leak alone is unstable when it is negative)
+@inline function _row_factor(g, C, frozen_axial::Bool, dt::Float64)
+    r = 1 / Float64(C)
+    return ifelse(frozen_axial, (1 - Float64(g) * dt * r / 2) * r, r)
+end
+
+# Pivot of the soma after the elimination of the dendrites, one after the other; `stable`: the pivots before it are positive
+@inline _eliminate_dendrites(state, s, ::Tuple{}, frozen_axial, i, μ, dt) = state
+@inline function _eliminate_dendrites((stable, pivot), s, dendrites::Tuple, frozen_axial, i, μ, dt)
+    d = first(dendrites)
+    @inbounds gm, gax, Cd = Float64(d.gm[i]), Float64(d.gax[i]), Float64(d.C[i])
+    r = _row_factor(gm, Cd, frozen_axial, dt)
+    pivot_d = μ - r * (gm + gax)
+    state = (stable & (r > 0) & (pivot_d > 0), pivot - (s * gax + s * r * gax^2 / pivot_d))
+    return _eliminate_dendrites(state, s, Base.tail(dendrites), frozen_axial, i, μ, dt)
+end
+
+function _all_stable(adex, dendrites::Tuple, frozen_axial::Bool, neurons, dt::Float64)
+    unstable = 0
+    @inbounds @simd for k in eachindex(neurons)
+        unstable += !_stable_step(adex, dendrites, frozen_axial, neurons[k], dt)
     end
-    return pivot > 0
+    return unstable == 0
 end
 
 """
@@ -66,7 +79,7 @@ largest_time_step(p::AbstractDendriteIF) = _time_step_limit(p, 1:Int(p.N))
 function _time_step_limit(p, neurons)
     isempty(neurons) && return Inf
     adex, dendrites, frozen = p.adex, _dendrites(p), _uses_frozen_axial(p)
-    stable(dt) = all(i -> _stable_step(adex, dendrites, frozen, i, dt), neurons)
+    stable(dt) = _all_stable(adex, dendrites, frozen, neurons, dt)
     lo, hi = 0.0, 1e-4
     while stable(hi)               # first unstable step of a coarse grid, then bisection
         lo, hi = hi, 1.1 * hi
@@ -84,8 +97,8 @@ _check_time_step(p, dt::Float64) = nothing
 function _check_time_step(p::AbstractDendriteIF, dt::Float64)
     _check_synapse_step(p, dt, p.soma_syn, p.dend_syn)
     adex, dendrites, frozen = p.adex, _dendrites(p), _uses_frozen_axial(p)
+    _all_stable(adex, dendrites, frozen, 1:Int(p.N), dt) && return nothing
     unstable = [i for i in 1:Int(p.N) if !_stable_step(adex, dendrites, frozen, i, dt)]
-    isempty(unstable) && return nothing
 
     limit = _time_step_limit(p, unstable)
     lengths = [d.l[i] for d in dendrites, i in unstable]      # -1: disconnected dendrite
