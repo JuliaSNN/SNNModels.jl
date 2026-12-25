@@ -6,11 +6,15 @@ sparse connection `c` to `μ`, creating the synapse if it does not exist, and re
 sparse storage with `update_sparse_matrix!(c, W)`.
 
 The per-synapse arrays are kept consistent (see `update_sparse_matrix!`): existing synapses keep
-their short-term efficacy `ρ` and delay, a new synapse gets `ρ = 1` and the mean delay.
+their short-term efficacy `ρ` and delay, a new synapse gets `ρ = 1` and the mean delay. A synapse of weight 0 is
+stored like any other.
 """
 function connect!(c, j, i, μ = randn(Float32))
+    _check_rewirable(c)
     W = matrix(c)
-    W[i, j] = μ
+    W[i, j] = 1                               # makes the entry (an assignment of 0 would not) ...
+    entry = findfirst(==(i), view(rowvals(W), nzrange(W, j)))
+    nonzeros(W)[nzrange(W, j)[entry]] = μ     # ... and this sets it
     update_sparse_matrix!(c, W)
     return nothing
 end
@@ -34,8 +38,15 @@ size(W)
 ```
 """
 function matrix(c::C) where {C<:AbstractConnection}
-    return sparse(c.I, _presyn_index(c), _current_W(c), length(c.rowptr) - 1, length(c.colptr) - 1)
+    return sparse(c.I, _presyn_index(c), _current_W(c), _n_postsynaptic(c), length(c.colptr) - 1)
 end
+
+# connections with a dense weight matrix
+matrix(c::Union{FLSynapse,PINningSynapse}) = sparse(c.W)
+
+# number of postsynaptic neurons (the connections without row pointers have the vector `g` of the target)
+_n_postsynaptic(c) = length(c.rowptr) - 1
+_n_postsynaptic(c::_FixedConnection) = length(c.g)
 
 # the weights as of the last step: through the accessor for the sparse synapses (a rule may defer the update of `W`)
 _current_W(c::AbstractSparseSynapse) = plasticity_value(c, :W)
@@ -43,7 +54,7 @@ _current_W(c) = c.W
 
 
 function matrix(c::C, sym::Symbol) where {C<:AbstractConnection}
-    return sparse(c.I, _presyn_index(c), _synapse_values(c, sym), length(c.rowptr) - 1, length(c.colptr) - 1)
+    return sparse(c.I, _presyn_index(c), _synapse_values(c, sym), _n_postsynaptic(c), length(c.colptr) - 1)
 end
 
 # per-synapse values of the field `sym` (the efficacy of a SpikingSynapse through `efficacy`: `ρ` may not be stored)
@@ -84,13 +95,13 @@ Sparse `N_post x N_pre` matrix of the interpolated record `W` (callable as
 `matrix_record`.
 """
 function matrix(c::C, W::AbstractArray, time::Number) where {C<:AbstractConnection}
-    return sparse(c.I, _presyn_index(c), W(axes(W, 1), time), length(c.rowptr) - 1, length(c.colptr) - 1)
+    return sparse(c.I, _presyn_index(c), W(axes(W, 1), time), _n_postsynaptic(c), length(c.colptr) - 1)
 end
 
 function matrix(c::C, W::AbstractArray, time::AbstractVector) where {C<:AbstractConnection}
     J = _presyn_index(c)
     return [
-        sparse(c.I, J, W(axes(W, 1), t), length(c.rowptr) - 1, length(c.colptr) - 1) for
+        sparse(c.I, J, W(axes(W, 1), t), _n_postsynaptic(c), length(c.colptr) - 1) for
         t in time
     ] |> x -> cat(x..., dims = 3)
 end
@@ -101,9 +112,10 @@ end
 
 Set to `w` the weight of the existing synapse from presynaptic `j` to postsynaptic `i`
 (first form), or of every existing synapse from any `j in js` to any `i in is` (second
-form). Synapses that do not exist are not created (see `connect!`).
+form; `js` and `is` are indices or Boolean masks of the two populations). Synapses that do not exist are not created (see `connect!`).
 """
 function update_weights!(c::C, j, i, w) where {C<:AbstractConnection}
+    _check_weights(w)
     sync_weights!(c)   # a pending (deferred) update must not be added to the new value
     @unpack colptr, I, W = c
     for s = colptr[j]:(colptr[j+1]-1)
@@ -120,6 +132,8 @@ function update_weights!(
     is::Vector,
     w::Real,
 ) where {C<:AbstractConnection}
+    _check_weights(w)
+    js, is = _pre_ids(c, js), _post_ids(c, is)
     sync_weights!(c)
     @unpack colptr, I, W = c
     for j in js
@@ -131,6 +145,10 @@ function update_weights!(
     end
 end
 
+
+# Neurons of the two sides of a connection selected by the user (see `_neuron_ids`)
+_pre_ids(c, js) = _neuron_ids(js, length(c.colptr) - 1, "presynaptic neurons of $(c.name)")
+_post_ids(c, is) = _neuron_ids(is, length(c.rowptr) - 1, "postsynaptic neurons of $(c.name)")
 
 ##
 
@@ -155,7 +173,7 @@ end
 
 Presynaptic neuron indices of the connection `c`: for every postsynaptic neuron (first
 form, a vector of vectors), for neuron `i` (second form) or for each neuron in `is` (third
-form).
+form; indices or a Boolean mask of the postsynaptic population).
 
 # Example
 ```julia
@@ -183,7 +201,7 @@ function presynaptic(c::C, is::AbstractVector) where {C<:AbstractConnection}
     ensure_transpose!(c)
     @unpack rowptr, index, J, W = c
     presyn = Vector{Vector{Int}}()
-    for i in is
+    for i in _post_ids(c, is)
         push!(presyn, J[index[rowptr[i]:(rowptr[i+1]-1)]])
     end
     return presyn
@@ -209,7 +227,7 @@ end
     postsynaptic(c::AbstractConnection, js::AbstractVector)
 
 Postsynaptic neuron indices of the connection `c`: for every presynaptic neuron (first
-form), for neuron `j`, or for each neuron in `js`.
+form), for neuron `j`, or for each neuron in `js` (indices or a Boolean mask of the presynaptic population).
 """
 function postsynaptic(c::C) where {C<:AbstractConnection}
     @unpack colptr, I, index = c
@@ -224,7 +242,7 @@ end
 function postsynaptic(c::C, js::AbstractVector) where {C<:AbstractConnection}
     @unpack colptr, I, index = c
     postsyn = Vector{Vector{Int}}()
-    for j in js
+    for j in _pre_ids(c, js)
         push!(postsyn, I[colptr[j]:(colptr[j+1]-1)])
     end
     return postsyn
@@ -235,11 +253,12 @@ end
     indices(c::AbstractConnection, js::AbstractVector, is::AbstractVector)
 
 CSC positions (indices into `c.W`) of all existing synapses from presynaptic neurons in
-`js` to postsynaptic neurons in `is`.
+`js` to postsynaptic neurons in `is` (indices, or Boolean masks of the two populations).
 """
 function indices(c::C, js::AbstractVector, is::AbstractVector) where {C<:AbstractConnection}
     @unpack colptr, I, W = c
     indices = Int[]
+    js, is = _pre_ids(c, js), _post_ids(c, is)
     for j in js
         for s = colptr[j]:(colptr[j+1]-1)
             if I[s] ∈ is
@@ -302,7 +321,7 @@ end
 # end
 
 """
-    sparse_matrix(Npre, Npost; p | ρ, μ = 1, σ = 0, dist = :Normal, rule = :Fixed, γ, kmin)
+    sparse_matrix(Npre, Npost; p | ρ, μ = 1, σ = 0, dist = :Normal, sign = nothing, rule = :Fixed, γ, kmin)
 
 Random connectivity matrix of size `Npost x Npre` (rows: postsynaptic, columns:
 presynaptic) as a `SparseMatrixCSC{FT,Int}` (keyword `FT = Float32`), built directly in CSC form in
@@ -319,14 +338,16 @@ Unknown keywords are ignored with a warning; `w` is not used (pass a matrix as `
 - `:Bernoulli`: every pair is connected independently with probability `ρ`. Sampled by
   geometric skipping over the column-major index space (O(nnz) random draws).
 - `:PowerLaw`: the out-degree of each presynaptic neuron is
-  `min(round(Int, rand(Pareto(γ, kmin))), Npost - 1)`; targets sampled without replacement.
+  `round(Int, min(rand(Pareto(γ, kmin)), Npost - 1))`; targets sampled without replacement.
 
 # Weights
-One draw per connection from `dist(|μ|, σ)`, where `dist` is a two-parameter `Distributions`
-type or its `Symbol` (default `:Normal`; for `:LogNormal`, `μ` and `σ` are
-the parameters of the logarithm), with Float32 parameters. Draws `<= 0` are not synapses and
-are removed, so with `σ > 0` the realised degrees can be lower than `K`; a negative `μ` flips
-the sign of all weights afterwards (with a warning). Weights are in the units of the target variable (e.g. nS).
+One draw per connection from a two-parameter `Distributions` type `dist` or its `Symbol` (default `:Normal`), with Float32
+parameters. Weights are in the units of the target variable (e.g. nS). All weights have the same sign:
+
+- `:LogNormal`: `μ` and `σ` are the mean and the standard deviation of the logarithm of the weight. The median weight is `exp(μ)`, so an
+  ordinary negative `μ` gives positive weights with a median below 1. Weights are positive; `sign = -1` makes them negative.
+- Any other `dist`: draws from `dist(|μ|, σ)`; draws `<= 0` are not synapses and are removed, so with `σ > 0` the realised degrees can be
+  lower than `K`. A negative `μ` makes all weights negative (with a warning), and so does `sign = -1` with a positive `μ`.
 
 Autapses are not removed here; `SpikingSynapse` removes them when `pre == post`.
 
@@ -348,6 +369,7 @@ function sparse_matrix(
     dist = :Normal,
     μ = 1,
     σ = 0,
+    sign = nothing,
     ρ = nothing,
     p = nothing,
     rule = :Fixed,
@@ -361,12 +383,10 @@ function sparse_matrix(
     @assert (isnothing(p) || isnothing(ρ)) && !(isnothing(p) && isnothing(ρ)) "Specify either p or ρ"
     ρ = isnothing(ρ) ? p : ρ
     @assert ρ >= 0 && ρ <= 1 "ρ must be in [0, 1]"
+    _check_weights((μ, σ))
     @debug "Constructing sparse matrix with $rule rule, $dist distribution, μ=$μ, σ=$σ, ρ=$ρ"
-    syn_sign = μ ≈ 0 ? 1 : sign(μ)
-    if syn_sign == -1
-        @warn "You are using negative synaptic weights "
-        μ = abs(μ)
-    end
+    my_dist = dist isa Symbol ? getfield(Distributions, dist) : dist
+    syn_sign, μ = _weight_sign(my_dist, μ, sign)
     Npre, Npost = Int(Npre), Int(Npost)
 
     # 1. Sparsity pattern (column pointers and sorted row indices).
@@ -383,20 +403,36 @@ function sparse_matrix(
             @assert γ > 0 "For PowerLaw connection rule, γ must be defined and positive"
             @assert kmin > 0 "For PowerLaw connection rule, kmin must be defined and positive"
         end
-        degrees = [min(round(Int, rand(Distributions.Pareto(γ, kmin))), Npost - 1) for _ = 1:Npre]
+        # limited before the rounding: a heavy tail gives draws above the largest integer
+        degrees = [round(Int, min(rand(Distributions.Pareto(γ, kmin)), Npost - 1)) for _ = 1:Npre]
         colptr, rowval = _fixed_out_pattern(Npost, Npre, j -> degrees[j])
     else
         throw(ArgumentError("Unknown connection mode: $rule; use :Fixed or :Bernoulli"))
     end
 
     # 2. One Float32 weight per connection; non-positive draws are not synapses.
-    my_dist = dist isa Symbol ? getfield(Distributions, dist) : dist
     nzval = Vector{FT}(undef, length(rowval))
     rand!(my_dist(FT(μ), FT(σ)), nzval)
     w = SparseMatrixCSC{FT,Int}(Npost, Npre, colptr, rowval, nzval)
     _filter_csc!(w, (i, j, v) -> v > 0)
     syn_sign == -1 && (nonzeros(w) .*= -1)
     return w
+end
+
+# Sign of all weights, and the first parameter of the distribution of their absolute value. The parameter `μ` of a log-normal distribution is
+# the mean of the logarithm and says nothing about the sign; for the other distributions the sign is that of `μ`.
+_sign_from_mean(dist) = true
+_sign_from_mean(::Type{<:Distributions.LogNormal}) = false
+
+function _weight_sign(dist, μ, sign)
+    negative_mean = _sign_from_mean(dist) && μ < 0 && !(μ ≈ 0)
+    if sign === nothing
+        negative_mean && @warn "You are using negative synaptic weights "
+        return negative_mean ? (-1, abs(μ)) : (1, μ)
+    end
+    sign in (-1, 1) || throw(ArgumentError("the `sign` of the weights must be 1 or -1, got $sign"))
+    negative_mean && throw(ArgumentError("the sign of the weights is given twice: μ = $μ and sign = $sign"))
+    return Int(sign), μ
 end
 
 # Bernoulli(p) pattern by geometric skipping. Entries are visited in column-major order of
@@ -522,6 +558,7 @@ function sparse_matrix_dense_legacy(
     dist = :Normal,
     μ = 1,
     σ = 0,
+    sign = nothing,
     ρ = nothing,
     p = nothing,
     rule = :Fixed,
@@ -536,13 +573,9 @@ function sparse_matrix_dense_legacy(
     ρ = isnothing(ρ) ? p : ρ
     @assert ρ >= 0 && ρ <= 1 "ρ must be in [0, 1]"
     @debug "Constructing sparse matrix with $rule rule, $dist distribution, μ=$μ, σ=$σ, ρ=$ρ"
-    syn_sign = μ ≈ 0 ? 1 : sign(μ)
-    if syn_sign == -1
-        @warn "You are using negative synaptic weights "
-        μ = abs(μ)
-    end
-
     my_dist = dist isa Symbol ? getfield(Distributions, dist) : dist
+    syn_sign, μ = _weight_sign(my_dist, μ, sign)
+
     w = rand(my_dist(μ, σ), Npost, Npre) # Construct a random dense matrix with dimensions post.N x pre.N
     if rule == :FixedOut
         # Set to zero a fraction (1-ρ)*Npost of the weights in each column
@@ -563,8 +596,7 @@ function sparse_matrix_dense_legacy(
         for pre = 1:Npre
             @assert γ > 0 "For PowerLaw connection rule, γ must be defined and positive"
             @assert kmin > 0 "For PowerLaw connection rule, kmin must be defined and positive"
-            n = round(Int, rand(Distributions.Pareto(γ, kmin)))
-            n = minimum((n, Npost-1))
+            n = round(Int, min(rand(Distributions.Pareto(γ, kmin)), Npost - 1))
             targets = sample(1:Npost, Npost-n; replace = false)
             w[targets, pre] .= 0
         end
@@ -582,10 +614,16 @@ function sparse_matrix_dense_legacy(
 end
 
 # Convert any sparse/dense connectivity matrix to SparseMatrixCSC{Float32}.
-_float32_sparse(w::SparseMatrixCSC) = SparseMatrixCSC{Float32,Int}(w)
-_float32_sparse(w::AbstractMatrix) = SparseMatrixCSC{Float32,Int}(sparse(Float32.(w)))
-_float_sparse(w::SparseMatrixCSC, ::Type{FT}) where {FT} = SparseMatrixCSC{FT,Int}(w)
-_float_sparse(w::AbstractMatrix, ::Type{FT}) where {FT} = SparseMatrixCSC{FT,Int}(sparse(FT.(w)))
+_float32_sparse(w) = _float_sparse(w, Float32)
+_float_sparse(w::SparseMatrixCSC, ::Type{FT}) where {FT} = SparseMatrixCSC{FT,Int}(_check_weights(w))
+_float_sparse(w::AbstractMatrix, ::Type{FT}) where {FT} = SparseMatrixCSC{FT,Int}(sparse(FT.(_check_weights(w))))
+
+# one NaN weight makes the potential of its target NaN at the first spike, and then that of the whole network
+_check_weights(w::SparseMatrixCSC) = (_check_weights(nonzeros(w)); w)
+function _check_weights(w)
+    any(isnan, w) && throw(ArgumentError("a synaptic weight is NaN"))
+    return w
+end
 
 
 """
@@ -623,9 +661,13 @@ delay; in the second form every stored synapse keeps its values (its CSC positio
 The plasticity variables are per neuron and are not affected. For a `SpikingSynapse`, an efficacy
 `ρ` that is not stored stays not stored, `J`/`index` are rebuilt only if they were present or a
 rule needs them, and equal delays are stored once.
+
+An `ArgumentError` is thrown for a connection whose synapses are fixed at construction (the rate connections, the FORCE-type connections
+and the multi-receptor `SpikingSynapse`) and if a weight is `NaN`.
 """
 function update_sparse_matrix!(c::S, W::SparseMatrixCSC) where {S<:AbstractConnection}
     _check_rewirable(c)
+    _check_weights(W)
     sync_weights!(c)   # per-synapse deferred state (vSTDPParameter snapshots) is not reordered: materialise it first
     old_I, old_J = copy(c.I), (has_transpose(c) ? copy(c.J) : _presyn_index(c))
     colptr, I, V = _csc_int32(W)
@@ -812,6 +854,7 @@ has_transpose(c::AbstractConnection) = true
 
 # presynaptic index of every synapse without building it in `c` (a temporary for a SpikingSynapse without transpose)
 _presyn_index(c) = has_transpose(c) ? c.J : _column_index(c.colptr)
+_presyn_index(c::_FixedConnection) = _column_index(c.colptr)
 
 export dsparse,
     matrix,

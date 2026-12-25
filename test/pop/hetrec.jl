@@ -75,3 +75,11 @@ true
     @test isapprox(vs1, vs2; rtol = 1e-2)
     @test isapprox(tr1, tr2; rtol = 1e-2)
 end
+
+@testset "HetRec — Population passes the keywords on" begin
+    pop = Population(HetRecParameter(Nd = 2); N = 5, name = "layer", v_s = fill(3.0f0, 5))
+    @test pop.name == "layer"
+    @test pop.v_s == fill(3.0f0, 5)
+    @test pop.N == 5 && length(pop.v_d) == 10
+    @test_throws MethodError Population(HetRecParameter(Nd = 2); N = 5, nmae = "layer")
+end

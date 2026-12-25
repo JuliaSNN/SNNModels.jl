@@ -5,7 +5,7 @@ Files written with the former name `Poisson` of the `PoissonPopulation` populati
 
 Those files hold `GLIFParameter{FT,Vector{FT}}`, `AlphaCurrentSynapse{Vector{FT},NT}`, `AlphaCurrentSynapseVars{MFT,VFT}`,
 `GLIF{IT,VFT,MFT,PT,SYNT,SYNV,RECT}` and the connections and stimuli without the target-variable parameter `GT` (`SpikingSynapse`, `PoissonStimulusLayer`, `SpikeTimeStimulus`, `RateSpikeSynapse`;
-`BalancedStimulus` has `GT` and `GIT`, for its excitatory and inhibitory targets).
+`BalancedStimulus` has `GT` and `GIT`, for its excitatory and inhibitory targets; `BallAndStick` has `RECTS`, for the receptors of the soma).
 The current types carry other type parameters (one per parameter field, the coefficient store of
 the step), so JLD2 cannot instantiate the stored ones and would return placeholders. `upgrade_typemap` is a JLD2 function typemap: for the
 the stored types it names the concrete current type (`JLD2.Upgrade`), and the `rconvert` methods below build it from the stored fields
@@ -53,9 +53,9 @@ function upgrade_typemap(f::JLD2.JLDFile, path::String, params::Vector)
     return t === nothing ? JLD2.default_typemap(f, path, params) : JLD2.Upgrade(t)
 end
 
-# types that have the field `last_call` (time of the last step), with the same type parameters as before it was added
+# types with a field that older files lack (`last_call`: time of the last step; `WTmin` of `AggregateScaling`), and the same type parameters as before it was added
 const _EXTENDED_VARIABLES = Dict("SNNModels.MarkramSTPVariables" => MarkramSTPVariables, "SNNModels.STDPVariables" => STDPVariables,
-    "SNNModels.STDPTripletVariables" => STDPTripletVariables)
+    "SNNModels.STDPTripletVariables" => STDPTripletVariables, "SNNModels.AggregateScaling" => AggregateScaling)
 
 # the current type for a stored type (`path`, `params`), or nothing if the stored type is not an old one
 function _upgrade_target(path::String, params::Vector)
@@ -79,6 +79,8 @@ function _upgrade_target(path::String, params::Vector)
         return RateSpikeSynapse{params..., params[2]}    # `GT` = the type of the stored `g`
     elseif path == "SNNModels.BalancedStimulus" && length(params) == 2
         return BalancedStimulus{params..., params[1], params[1]}   # `GT`, `GIT` = the type of the stored `ge`, `gi`
+    elseif path == "SNNModels.BallAndStick" && length(params) == 11
+        return BallAndStick{params..., params[10]}       # `RECTS` (receptors of the soma) = the type of both stored receptor sets
     elseif path == "SNNModels.SpikeTimeStimulus" && length(params) == 4
         return SpikeTimeStimulus{params...}              # same type; files of 2.6.2 and earlier lack the field `last_call`
     elseif path == "SNNModels.Poisson" && length(params) == 3
@@ -113,16 +115,80 @@ JLD2.rconvert(::Type{T}, nt::NamedTuple{(:τ, :names)}) where {T<:AlphaCurrentSy
 JLD2.rconvert(::Type{T}, nt::NamedTuple{(:N, :x, :I, :I_mean)}) where {T<:AlphaCurrentSynapseVars} =
     AlphaCurrentSynapseVars(; MFT = typeof(nt.x), VFT = typeof(nt.I_mean), nt..., coefs = AlphaConstCoefs())
 # connections and stimuli stored before the type parameter `GT`, and populations stored under the former name `Poisson`: the fields are the same
-JLD2.rconvert(::Type{T}, nt::NamedTuple) where {T<:Union{SpikingSynapse,PoissonStimulusLayer,PoissonPopulation,RateSpikeSynapse,BalancedStimulus}} = T(values(nt)...)
+JLD2.rconvert(::Type{T}, nt::NamedTuple) where {T<:Union{SpikingSynapse,PoissonStimulusLayer,PoissonPopulation,RateSpikeSynapse,BalancedStimulus,BallAndStick}} = T(values(nt)...)
 # components that keep the time of their last step: not in files of 2.6.2 and earlier, `SNNload` sets it to the time of the clock in the file
 JLD2.rconvert(::Type{T}, nt::NamedTuple) where {T<:Union{SpikeTimeStimulus,MarkramSTPVariables,STDPVariables,STDPTripletVariables}} =
     haskey(nt, :last_call) ? T(values(nt)...) : T(values(nt)..., [-Inf])
+# the lower bound of `WT`: not in files of 2.6.4 and earlier, computed again at every rescaling
+JLD2.rconvert(::Type{T}, nt::NamedTuple) where {T<:AggregateScaling} = haskey(nt, :WTmin) ? T(values(nt)...) : T(values(nt)..., zeros(nt.N))
 function JLD2.rconvert(::Type{T}, nt::NamedTuple) where {T<:GLIF}
     haskey(nt, :param) && !haskey(nt, :coefs) || throw(MethodError(JLD2.rconvert, (T, nt)))
     return GLIF(; VFT = typeof(nt.v), MFT = typeof(nt.asc), IT = typeof(nt.N), nt...,
         coefs = _glif_coefficients(nt.param, Int(nt.N), eltype(nt.v)))
 end
 
+
+# --- parameters of a file without fingerprint (SNNModels <= 2.6.4) ---
+
+# Whether the text of `info` in the `config.jl` of a folder of an earlier version is that of the parameters `info`; nothing if there is no such file.
+function _same_config_text(config_file, info)
+    isfile(config_file) || return nothing
+    lines = readlines(config_file)
+    first_line = findfirst(==("info = ("), lines)
+    isnothing(first_line) && return nothing
+    last_line = findnext(==(")"), lines, first_line)
+    isnothing(last_line) && return nothing
+    expected = sprint() do io
+        for (key, value) in _info_pairs(info)
+            string(key) in ("study", "models") && continue      # not written
+            _write_value_264(io, key, value, "    ")
+        end
+    end
+    return _sort_dict_lines(lines[(first_line+1):(last_line-1)]) == _sort_dict_lines(split(expected, '\n'; keepempty = false))
+end
+
+# the entries of a dictionary (consecutive lines `:key => value`) in alphabetical order
+function _sort_dict_lines(lines)
+    lines = filter(!isempty, String.(lines))
+    is_entry(line) = occursin(r"^\s*:.* => ", line)
+    first_entry = 1
+    for i in 1:(length(lines)+1)
+        i <= length(lines) && is_entry(lines[i]) && continue
+        sort!(view(lines, first_entry:(i-1)))
+        first_entry = i + 1
+    end
+    return lines
+end
+
+# `write_value` of SNNModels <= 2.6.4: the text to compare with, not always valid Julia
+function _write_value_264(io, key, value, indent = "", sign = "=")
+    if value isa Number
+        println(io, "$indent$key $sign $value,")
+    elseif value isa String
+        println(io, "$indent$key $sign \"$value\",")
+    elseif value isa Symbol
+        println(io, "$indent$key $sign :$value,")
+    elseif value isa AbstractRange
+        println(io, "$indent$key $sign $(first(value)):$(step(value)):$(last(value)),")
+    elseif value isa Union{Tuple,Array}
+        left, right = value isa Tuple ? ('(', ')') : ('[', ']')
+        println(io, "$indent$key $sign $left")
+        foreach(v -> _write_value_264(io, "", v, indent * "    ", ""), value)
+        println(io, "$indent$right,")
+    elseif value isa Dict
+        println(io, "$indent$key = Dict(")
+        for (k, v) in value
+            println(io, v isa Number ? "$indent    :$k => $v" : "$indent    :$k => \"$v\",")
+        end
+        println(io, "$indent),")
+    elseif value isa Union{Function,Type,Module}
+        println(io, "$indent$key $sign $value,")               # had no readable form
+    else
+        println(io, "$indent$key $sign $(value isa NamedTuple ? "" : nameof(typeof(value)))(")
+        foreach(f -> _write_value_264(io, f, getfield(value, f), indent * "    "), fieldnames(typeof(value)))
+        println(io, "$indent),")
+    end
+end
 
 # --- format version ---
 

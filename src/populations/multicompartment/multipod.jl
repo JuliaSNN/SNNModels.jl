@@ -358,8 +358,8 @@ function integrate!(p::Multipod{D}, param::DendNeuronParameter, dt_::AbstractFlo
     @unpack τabs, up = spike
 
     # refractory counters in steps; each period lasts at least one step
-    n_abs = max(1, round(Int, τabs / dt))
-    n_ref = max(1, round(Int, up / dt)) + n_abs
+    n_abs = max(1, refractory_steps(τabs, dt))
+    n_ref = max(1, refractory_steps(up, dt)) + n_abs
 
     _check_state_lengths(N, p.v_s, p.w_s, p.fire, p.θ, p.tabs, p.I, p.I_d, _v_dends(p)...)
     for dend in _dendrites(p)
@@ -496,6 +496,7 @@ end
     return quote
         @unpack v_s, I_d, I, w_s, θ, is, v_pred, adex = p
         @unpack C, gl, El, ΔT, a, τw = adex
+        amp, width = exponential_term(ΔT)
         dends = _dendrites(p)
         gax = $(cable(:gax))
         gm = $(cable(:gm))
@@ -507,8 +508,8 @@ end
             ws = muladd(Δv[i, $(D + 2)], dt, w_s[i])
             $(dendrite_blocks...)
             # soma: gl * (El - vs + ΔT * exp((vs - θ) / ΔT)) + I - (adaptation + synapses + axial currents)
-            e = exp256((vs - θ[i]) / ΔT)
-            Δv[i, 1] = muladd(gl, muladd(ΔT, e, El - vs), I[i] - $outgoing) / C
+            e = somatic_exp((vs - θ[i]) / width)
+            Δv[i, 1] = muladd(gl, muladd(amp, e, El - vs), I[i] - $outgoing) / C
             Δv[i, $(D + 2)] = muladd(a, vs - El, -ws) / τw
         end
     end

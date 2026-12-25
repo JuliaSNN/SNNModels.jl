@@ -44,9 +44,8 @@ conductance); `dt` ``W_{ij} r_j`` is the expected increment of the step. The inp
 the mean of the Poisson input, not its fluctuations (add a `PoissonStimulus` for those). Written in step ``n``, it is
 used by the target in step ``n + 1`` (one-step delay, as for every connection).
 
-Mean conductance of an `IF` target with constant rate ``r`` (sum over presynaptic units for several): ``W r \tau_e`` in
-continuous time; with the forward-Euler synapse updates, ``W r (\tau_e - dt)`` for `SingleExpSynapse` and
-``W r\, \tau_{re} \tau_{de}`` for `DoubleExpSynapse` (its kernel is not normalised).
+Mean conductance of an `IF` target with constant rate ``r`` (sum over presynaptic units for several), at any `dt`: ``W r \tau_e`` for
+`SingleExpSynapse` and ``W r\, \tau_{re} \tau_{de}`` for `DoubleExpSynapse` (its kernel is not normalised).
 
 # Arguments
 - `pre::SigmoidRate`: the rate population (its `r` is a firing rate in kHz). Any other population is an `ArgumentError`:

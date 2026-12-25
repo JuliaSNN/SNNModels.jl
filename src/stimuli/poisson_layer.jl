@@ -19,7 +19,7 @@ with ``K`` afferent layer neurons of weight ``w`` receives in total ``K`` indepe
 of rate `rate`, i.e. a total input rate of ``K`` times `rate` with increments ``w``.
 
 # Fields
-- `rate::Float32` (required): firing rate of each layer neuron (use `Hz`).
+- `rate::Float32` (required): firing rate of each layer neuron (use `Hz`), finite and not negative.
 - `N::Int32 = 1`: number of neurons in the layer.
 - `active::Vector{Bool} = [true]`: when `false` (`set_active!`), the layer does not fire.
 
@@ -41,6 +41,8 @@ PoissonLayer
     active::VBT = [true]
 end
 
+snn_kw_finalize(::Type{<:PoissonLayer}, f::NamedTuple) = (_check_rate("PoissonLayer", f.rate); f)
+
 """
     PoissonLayerHet(; N = 1, rates, active = [true])
     PoissonLayerHet(rate::Real; N)
@@ -50,7 +52,7 @@ process with its own rate `rates[j]`.
 
 # Fields
 - `N::Int32 = 1`: number of neurons in the layer.
-- `rates::Vector{Float32}` (required): rate of each layer neuron (length `N`, use `Hz`).
+- `rates::Vector{Float32}` (required): rate of each layer neuron (length `N`, use `Hz`), finite and not negative.
   It is a vector, so it can be changed at runtime with `set_variable!(stim, :rates, r)`.
 - `active::Vector{Bool} = [true]`: when `false`, the layer does not fire.
 
@@ -71,6 +73,12 @@ PoissonLayerHet
     N::Int32 = 1
     rates::VFT
     active::VBT = [true]
+end
+
+function snn_kw_finalize(::Type{<:PoissonLayerHet}, f::NamedTuple)
+    _check_rate_length("PoissonLayerHet", f.rates, f.N)
+    _check_rate("PoissonLayerHet", f.rates)
+    return f
 end
 
 function PoissonLayer(rate::R; N = 1, kwargs...) where {R<:Real}
@@ -95,7 +103,7 @@ The `PoissonStimulusLayer(post, sym, comp; conn, ...)` form also accepts a matri
 
 # Equations
 At each step every layer neuron ``j`` fires with probability ``\nu_j\,\Delta t``
-(Bernoulli approximation of a Poisson process, at most one spike per step), with
+(Bernoulli approximation of a Poisson process, at most one spike per step; a run warns if ``\nu_j\,\Delta t > 1``), with
 ``\nu_j`` = `param.rate` (`PoissonLayer`) or `param.rates[j]` (`PoissonLayerHet`). For
 each spike, all its targets ``i`` are incremented:
 ```math

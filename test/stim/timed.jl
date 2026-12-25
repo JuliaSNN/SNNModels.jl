@@ -141,7 +141,7 @@ using Test
         conn = (; p = 1.0f0, μ = 1.0f0, σ = 0.0f0, dist = :Normal, rule = :Fixed)
         stim = SpikeTimeStimulus(E, :ge; param = param, conn = conn)
         new_spiketimes = [0.4, 0.5, 0.6]
-        new_neurons = [4, 5, 6]
+        new_neurons = [3, 1, 2]
         new_spikes = SpikeTimeParameter(new_spiketimes, new_neurons)
         update_spikes!(stim, new_spikes)
         @test stim.param.spiketimes ≈ new_spiketimes

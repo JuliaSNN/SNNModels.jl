@@ -292,3 +292,5 @@ function validate_stimulus_model(model)
         @assert hasproperty(model, field) "Stimulus $(model.name) must have a field $(field)"
     end
 end
+
+_has_state(::Component) = true     # `rebuild_parameter` does not compute initial states again

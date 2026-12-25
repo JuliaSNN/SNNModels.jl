@@ -169,8 +169,12 @@ function sorted_ntuple(d::AbstractDict; by = identity)
     return NamedTuple{Tuple(Symbol.(ks))}(Tuple(d[k] for k in ks))
 end
 
+# Name of a model or file without one. It has its own source of randomness: naming a model does not change the numbers that a seeded
+# simulation draws.
+_random_name() = randstring(Random.RandomDevice(), 10)
+
 """
-    compose(args...; name = randstring(10), silent = false, time = nothing, kwargs...)
+    compose(args...; name = _random_name(), silent = false, time = nothing, kwargs...)
 
 Assemble populations, connections and stimuli (or whole models) into one network model.
 
@@ -185,15 +189,24 @@ Returns the `NamedTuple` `(pop = ..., syn = ..., stim = ..., name = name, time =
   under `:E`. A container passed as `exc = (E = ..., EE = ...)` is flattened with the key as
   prefix (`:exc_E`, `:exc_EE`). Inside containers, the keys `:pop`, `:syn`, `:stim` are descended
   into without prefixing and the key `:name` is skipped.
-- `name`: model name (default: random 10-character string).
+- `name`: model name (default: random 10-character string, which does not come from the random stream of the simulation).
 - `silent = false`: if `false`, print the model summary with `print_model`.
 - `time = nothing`: the clock of the new model; by default a new `Time{FT}()` with `FT` the promotion of the `float_type`s
   of the populations. The clocks of merged models are not reused: pass `time = model.time` to keep one.
 
 Components are classified by type (`AbstractPopulation`, `AbstractConnection`,
 `AbstractStimulus` or `AbstractStimulusGroup`); a duplicated key is an `AssertionError` (to replace a synapse of an
-existing model use [`change_plasticity`](@ref)).
-`pop` and `syn` are sorted by key, `stim` by the stimuli `name`.
+existing model use [`change_plasticity`](@ref)). An argument that is neither a component nor a container, e.g. a number, and one
+object under two names (it would be simulated twice per step) are an `ArgumentError`. A connection or stimulus whose population is not in the model gives a warning.
+
+# Order of the components
+The components run in the order in which they are stored, whatever the order of the arguments:
+- `pop`: by key;
+- `syn`: first all connections that transmit, by key; then the rules that act on whole synapses (`AbstractMetaPlasticity`: `SynapseNormalization`,
+  `AggregateScaling`, `Turnover`), by key. A rule acts in every step after the plasticity of its synapses;
+- `stim`: by the `name` of the stimuli and, for equal names, by key. The stimuli draw their random numbers in this order.
+
+A component added to a model does not change the order of the others.
 
 # Example
 ```julia
@@ -208,7 +221,7 @@ keys(model2.pop)   # (:E, :I, :extra_A)
 sim!(model, 100ms)
 ```
 """
-function compose(args...; name = randstring(10), silent = false, time = nothing, kwargs...)
+function compose(args...; name = _random_name(), silent = false, time = nothing, kwargs...)
     pop = Dict{Symbol,Any}()
     syn = Dict{Symbol,Any}()
     stim = Dict{Symbol,Any}()
@@ -222,9 +235,10 @@ function compose(args...; name = randstring(10), silent = false, time = nothing,
         v isa Time && continue
         extract_items(k, v, pop = pop, syn = syn, stim = stim, time = time)
     end
+    _check_components(pop, syn, stim)
     pop = sorted_ntuple(pop)
-    syn = sorted_ntuple(syn)
-    stim = sorted_ntuple(stim, by = x -> stim[x].name)
+    syn = sorted_ntuple(syn, by = key -> (syn[key] isa AbstractMetaPlasticity, key))
+    stim = sorted_ntuple(stim, by = key -> (stim[key].name, key))
     time = isnothing(time) ? Time{_model_float(values(pop))}() : time
     model = (pop = pop, syn = syn, stim = stim, name = name, time = time)
     if !silent
@@ -251,7 +265,7 @@ function f2l(s, l = 10)
     if length(s) < l
         return s * repeat(" ", l - length(s))
     else
-        return s[1:l]
+        return first(s, l)     # characters, not bytes
     end
 end
 
@@ -362,6 +376,31 @@ function _dup_msg(kind, key, root)
     return "Duplicate $(kind) key `$(key)`: a $(kind) with this name was already collected before $(where).$(hint)"
 end
 
+# Checks of `compose` on the collected components
+function _check_components(pop, syn, stim)
+    # one object under two names would be integrated twice per step
+    names = IdDict{Any,Symbol}()
+    for components in (pop, syn, stim), (key, c) in components
+        haskey(names, c) && throw(ArgumentError(
+            "compose: `$(names[c])` and `$key` are the same $(nameof(typeof(c))) object, which would be simulated twice per step. " *
+            "Give it once, or use `deepcopy` for a second one."))
+        names[c] = key
+    end
+
+    # a population outside the model does not advance: its spikes never come, or its input is never used
+    isempty(pop) && return nothing      # part of a model, merged later
+    ids = Set(p.id for p in values(pop))
+    for (components, sides) in ((syn, (:fire => "presynaptic", :post => "postsynaptic")), (stim, (:post => "target",)))
+        for (key, c) in components, (side, label) in sides
+            c isa AbstractMetaPlasticity && continue
+            id = get(c.targets, side, nothing)
+            (isnothing(id) || id in ids) && continue
+            @warn "compose: the $label population of `$key` is not in the model; it is not simulated."
+        end
+    end
+    return nothing
+end
+
 """
     extract_items(root::Symbol, container; pop::Dict{Symbol,Any}, syn::Dict{Symbol,Any}, stim::Dict{Symbol,Any}, time::Time)
 
@@ -383,7 +422,8 @@ Recursively collect the components found in `container` into `pop`, `syn` and `s
 - If the type of the item in the container is `AbstractPopulation`, it is added to the `pop` dictionary.
 - If the type of the item in the container is `AbstractConnection`, it is added to the `syn` dictionary.
 - If the type of the item in the container is `AbstractStimulus`, it is added to the `stim` dictionary.
-- If the type of the item in the container is none of the above, the function is recursively called to extract items from the nested container.
+- If the item is a container (`NamedTuple`, `Dict`, vector or tuple), the function is recursively called to extract items from it.
+- Anything else is an `ArgumentError`.
 """
 function extract_items(
     root::Symbol,
@@ -409,6 +449,10 @@ function extract_items(
         push!(stim, root => v)
     elseif typeof(v) <: Time
         # update_time!(time, v)
+    elseif !(v isa Union{NamedTuple,AbstractDict,AbstractVector,Tuple})
+        where = isempty(String(root)) ? "a positional argument" : "`$root`"
+        throw(ArgumentError("compose: $where is $(repr(v; context = :limit => true)), a $(typeof(v)), not a population, connection, stimulus or a container of " *
+                            "them. Settings of a run, such as `dt`, are arguments of `sim!` and `train!`."))
     else
         for k in keys(container)
             k == :name && continue

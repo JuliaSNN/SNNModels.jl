@@ -42,16 +42,23 @@ _suite_t0 = time()
     _ts("monitor_update", "utils/monitor_update_test.jl")
     _ts("record_203",     "utils/record_203_test.jl")
     _ts("record_spikeindex", "utils/record_spikeindex_test.jl")
+    _ts("record_lifecycle", "utils/record_lifecycle_test.jl")
     _ts("perturbation_compact", "utils/perturbation_compact_test.jl")
     _ts("modelcopy_records", "utils/modelcopy_records_test.jl")
     _ts("structs",        "utils/structs_test.jl")
     _ts("het",            "utils/het_test.jl")
+    _ts("rebuild_parameter", "utils/rebuild_parameter_test.jl")
     _ts("util",           "utils/util_test.jl")
+    _ts("model_checks",   "utils/model_checks_test.jl")
+    _ts("readme",         "utils/readme_test.jl")
     _ts("inline_math",    "utils/inline_math_test.jl")
     _ts("io",             "utils/io_test.jl")
+    _ts("saved_models",   "utils/saved_models_test.jl")
     _ts("sparse_matrix",  "utils/sparse_matrix_test.jl")
     _ts("sparse_gen",     "utils/sparse_matrix_gen_test.jl")
     _ts("spatial",        "utils/spatial_test.jl")
+    _ts("spatial_connections", "utils/spatial_connections.jl")
+    _ts("weight_distributions", "utils/weight_distributions.jl")
 end
 
 # ── Clock ─────────────────────────────────────────────────────────────────────
@@ -71,6 +78,9 @@ end
 @testset "Populations" verbose = true begin
     _ts("parameters",   "pop/parameters.jl")
     _ts("membrane_pair", "pop/membrane_pair.jl")
+    _ts("parameter_checks", "pop/parameter_checks.jl")
+    _ts("exponential_term", "pop/exponential_term.jl")
+    _ts("time_step_limits", "pop/time_step_limits.jl")
     _ts("poisson",      "pop/poisson.jl")
     _ts("poisson_population", "pop/poisson_population.jl")
     _ts("dendrite",     "pop/dendrite.jl")
@@ -119,6 +129,8 @@ end
     _ts("current_subset", "stim/current_subset_and_receptors.jl")
     _ts("timed",          "stim/timed.jl")
     _ts("balanced",       "stim/balanced.jl")
+    _ts("neuron_selection", "stim/neuron_selection.jl")
+    _ts("rate_checks",    "stim/rate_checks.jl")
 end
 
 # ── Synapses ──────────────────────────────────────────────────────────────────
@@ -129,6 +141,8 @@ end
     _ts("float32",           "syn/float32.jl")
     _ts("receptor_threads",  "syn/receptor_threads.jl")
     _ts("exact_receptor",    "syn/exact_receptor.jl")
+    _ts("receptor_checks",   "syn/receptor_checks.jl")
+    _ts("synaptic_charge",   "syn/synaptic_charge.jl")
     _ts("alpha_current",     "syn/alpha_current.jl")
     _ts("alpha_hetero",      "syn/alpha_hetero.jl")
     _ts("alpha_polarity",    "syn/alpha_polarity.jl")
@@ -154,6 +168,7 @@ end
     _ts("istdp_kernel",      "syn/istdp_kernel.jl")
     _ts("stp_mongillo",      "syn/stp_mongillo.jl")
     _ts("metaplasticity",    "syn/metaplasticity.jl")
+    _ts("turnover",          "syn/turnover.jl")
     _ts("normalization_csc", "syn/normalization_csc.jl")
     _ts("synapse_footprint", "syn/synapse_footprint.jl")
     _ts("plasticity_switch", "syn/plasticity_switch.jl")
@@ -161,18 +176,29 @@ end
     _ts("rate_connections",  "syn/rate_connections.jl")
     _ts("receptor_views",    "syn/receptor_views.jl")
     _ts("rate_precision_regression", "syn/rate_precision_regression.jl")
+    _ts("plasticity_pause", "syn/plasticity_pause.jl")
+    _ts("rule_checks", "syn/rule_checks.jl")
+    _ts("set_delays", "syn/set_delays.jl")
+    _ts("vstdp_rewire", "syn/vstdp_rewire.jl")
+    _ts("normalization_sign", "syn/normalization_sign.jl")
+    _ts("aggregate_scaling_bounds", "syn/aggregate_scaling_bounds.jl")
+    _ts("sim_after_train", "syn/sim_after_train.jl")
 end
 
 # ── Analysis ──────────────────────────────────────────────────────────────────
 @testset "Analysis" verbose = true begin
     _ts("sttc",        "analysis/sttc.jl")
     _ts("spikes",      "analysis/spikes_test.jl")
+    _ts("bins_and_lags", "analysis/bins_and_lags_test.jl")
     _ts("train_precision", "analysis/train_precision_test.jl")
+    _ts("spike_generators", "analysis/spike_generators.jl")
     _ts("populations", "analysis/populations_test.jl")
 end
 
 # ── Simulation control ────────────────────────────────────────────────────────
 _ts("sim_control", "sim/sim_control.jl")
+_ts("run_checks", "sim/run_checks.jl")
+_ts("random_stream", "sim/random_stream.jl")
 _ts("sweep_fixes", "sim/sweep_fixes.jl")
 _ts("subnormals", "sim/subnormals.jl")
 _ts("allocations", "sim/allocations.jl")
@@ -195,6 +221,7 @@ end
     _ts("threading",           "threading.jl")
     _ts("threading_synapses",  "threading_synapses.jl")
     _ts("threading_gate",      "threading_gate.jl")
+    _ts("concurrent_runs",     "sim/concurrent_runs.jl")
 end
 
 # ── Timing report ─────────────────────────────────────────────────────────────

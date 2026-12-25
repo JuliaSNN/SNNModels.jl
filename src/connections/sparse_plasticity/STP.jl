@@ -34,8 +34,8 @@ The spike jumps and the efficacy are computed in `update_traces!`, which `train!
 step. `sim!` never calls either.
 
 # Fields
-- `τD::FT = 200ms`: recovery (depression) time constant of ``x`` (ms).
-- `τF::FT = 1500ms`: facilitation time constant of ``u`` (ms).
+- `τD::FT = 200ms`: recovery (depression) time constant of ``x`` (ms); `Inf`: no recovery.
+- `τF::FT = 1500ms`: facilitation time constant of ``u`` (ms); `Inf`: ``u`` does not relax.
 - `U::FT = 0.2`: baseline utilisation (dimensionless).
 - `Wmax::FT = 1pF`, `Wmin::FT = 0pF`: unused by the update (kept for compatibility).
 
@@ -94,8 +94,8 @@ silent neurons). The update is done in `update_traces!`, which `train!` calls *b
 value (1 for a new synapse).
 
 # Fields
-- `τD::FT = 200ms`: recovery (depression) time constant of ``x`` (ms).
-- `τF::FT = 1500ms`: facilitation time constant of ``u`` (ms).
+- `τD::FT = 200ms`: recovery (depression) time constant of ``x`` (ms); `Inf`: no recovery.
+- `τF::FT = 1500ms`: facilitation time constant of ``u`` (ms); `Inf`: ``u`` does not relax.
 - `U::FT = 0.2`: baseline utilisation (dimensionless).
 - `Wmax::FT = 1pF`, `Wmin::FT = 0pF`: unused by the update (kept for compatibility).
 
@@ -133,7 +133,7 @@ neuron. The equations and the integration are those of [`MarkramSTPParameterEven
 ``U``, ``τ_F`` and ``τ_D`` replaced by `U[j]`, `τF[j]` and `τD[j]` of the presynaptic neuron
 ``j``.
 
-# Fields (no defaults, all required; vectors of length `Npre`)
+# Fields (no defaults, all required; vectors of length `Npre`, checked when the synapse is built)
 - `τD::VFT`: recovery (depression) time constants (ms).
 - `τF::VFT`: facilitation time constants (ms).
 - `U::VFT`: baseline utilisations.
@@ -210,7 +210,16 @@ end
 
 _event_times(v::MarkramSTPVariables) = (v.last_spike,)
 
+# one parameter set per presynaptic neuron
+_check_stp_length(param::AbstractMarkramSTPParameter, Npre) = nothing
+function _check_stp_length(param::MarkramSTPParameterHet, Npre)
+    lengths = (U = length(param.U), τF = length(param.τF), τD = length(param.τD))
+    all(==(Npre), lengths) || throw(ArgumentError("MarkramSTPParameterHet needs one value per presynaptic neuron ($Npre) in U, τF and τD; their lengths are $lengths"))
+    return nothing
+end
+
 function plasticityvariables(param::T, Npre, Npost) where {T<:AbstractMarkramSTPParameter}
+    _check_stp_length(param, Npre)
     variables = MarkramSTPVariables(Npre = Npre, Npost = Npost, VFT = _vft(param))
     ## initialize variables
     variables.u .= param.U
@@ -231,7 +240,11 @@ end
 current_value(v::MarkramSTPVariables, param::MarkramSTPParameterTimestep, key::Symbol, t::Real) = getfield(v, key)
 
 _relax_event(y, last_spike, target, τ, t::Real) =
-    target .- (target .- y) .* exp.(-_time_since.(eltype(y), t, last_spike) ./ τ)
+    target .- (target .- y) .* _relaxation.(_time_since.(eltype(y), t, last_spike), τ)
+
+# Fraction of the deviation from rest that is left after the interval `ΔT`. With τ = Inf there is no relaxation, also before the first
+# spike (ΔT = Inf), where the quotient of the two would be NaN.
+@inline _relaxation(ΔT, τ) = isinf(τ) ? one(ΔT) : exp(-ΔT / τ)
 
 # time from the last spike to `t` (0 if it is later): difference of Float64 times, then rounded to the precision `FT` of the state
 @inline _time_since(::Type{FT}, t::Real, last_spike::Float64) where {FT<:AbstractFloat} = FT(max(t - last_spike, 0.0))
@@ -281,8 +294,8 @@ function update_traces!(
         ΔT = _time_since(FT, tnow, variables.last_spike[j])
         variables.last_spike[j] = tnow
         # relax u and x over the interval since the previous spike (exact solution)
-        u[j] = U - (U - u[j]) * exp(-ΔT / τF)
-        x[j] = 1 - (1 - x[j]) * exp(-ΔT / τD)
+        u[j] = U - (U - u[j]) * _relaxation(ΔT, τF)
+        x[j] = 1 - (1 - x[j]) * _relaxation(ΔT, τD)
         # Mongillo, Barak & Tsodyks 2008: u jumps first; release and depletion both use u+
         u[j] += U * (1 - u[j])
         _ρ[j] = u[j] * x[j]
@@ -309,8 +322,8 @@ function update_traces!(
         ΔT = _time_since(FT, tnow, variables.last_spike[j])
         variables.last_spike[j] = tnow
         # relax u and x over the interval since the previous spike (exact solution)
-        u[j] = U[j] - (U[j] - u[j]) * exp(-ΔT / τF[j])
-        x[j] = 1 - (1 - x[j]) * exp(-ΔT / τD[j])
+        u[j] = U[j] - (U[j] - u[j]) * _relaxation(ΔT, τF[j])
+        x[j] = 1 - (1 - x[j]) * _relaxation(ΔT, τD[j])
         # Mongillo, Barak & Tsodyks 2008: u jumps first; release and depletion both use u+
         u[j] += U[j] * (1 - u[j])
         _ρ[j] = u[j] * x[j]
@@ -336,16 +349,22 @@ function plasticity!(
     dt::AbstractFloat,
     T::Time,
 ) where {PT<:AbstractSparseSynapse}
-    @unpack rowptr, colptr, I, J, index, W, v_post, fireJ, g, ρ, index = c
-    @unpack u, x, _ρ = plasticity
-    @unpack U, τF, τD, Wmax, Wmin = param
+    # the spike jumps are applied in update_traces!
+    _relax_step!(plasticity, param, dt)
+end
 
-    # relaxation between spikes (forward Euler); the spike jumps are applied in update_traces!
-    @turbo for j in eachindex(fireJ) # Iterate over all columns, j: presynaptic neuron
+# relaxation between spikes (forward Euler)
+function _relax_step!(variables::MarkramSTPVariables, param::MarkramSTPParameterTimestep, dt)
+    @unpack u, x = variables
+    @unpack U, τF, τD = param
+    @turbo for j in eachindex(u) # Iterate over all columns, j: presynaptic neuron
         @fastmath u[j] += dt * (U - u[j]) / τF # facilitation
         @fastmath x[j] += dt * (1 - x[j]) / τD # depression
     end
 end
+
+# rule switched off: `u` and `x` relax, the spikes do not act on them
+idle_step!(c, param::MarkramSTPParameterTimestep, variables::MarkramSTPVariables, dt::AbstractFloat) = _relax_step!(variables, param, dt)
 
 # Mongillo, Barak & Tsodyks 2008 order at a presynaptic spike: u jumps first, the efficacy
 # u+ x- is used by forward! in the same step, then x is depleted by u+ x-.

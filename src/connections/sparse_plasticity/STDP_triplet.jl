@@ -175,4 +175,13 @@ function plasticity!(
     return nothing
 end
 
+# rule switched off: exact decay without spikes
+function idle_step!(c, param::STDPTriplet, variables::STDPTripletVariables, dt::AbstractFloat)
+    @unpack r1, r2, o1, o2, scale, decay = variables
+    _never_stepped(decay) && return nothing
+    @unpack τ_plus, τ_x, τ_minus, τ_y = param
+    _decay_stale(decay, dt, τ_plus, τ_x, τ_minus, τ_y) && sync_traces!(variables)
+    return _decay_traces!(scale, (r1, r2, o1, o2), _decay_factors!(decay, dt, τ_plus, τ_x, τ_minus, τ_y))
+end
+
 export STDPTriplet, STDPTripletVariables

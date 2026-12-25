@@ -223,6 +223,41 @@ see [`resolve_membrane`](@ref), and the precision checks of the populations); ke
 snn_kw_finalize(::Any, fields::NamedTuple) = fields
 
 """
+    snn_kw_derived(T) -> NamedTuple
+
+Fields of the `@snn_kw` type `T` whose default is computed from other fields, with the fields they depend on: for `Receptor`,
+`(gsyn = (:g0, :τr, :τd), α = (:τr, :τd), ...)`. Written by the macro from the defaults of the struct; read by [`rebuild_parameter`](@ref).
+"""
+snn_kw_derived(::Type) = (;)
+
+"""
+    snn_kw_type_params(T) -> Tuple of Symbols, or nothing
+
+Names of the type parameters of the `@snn_kw` type `T` (keyword arguments of its constructor); `nothing` for other types.
+"""
+snn_kw_type_params(::Type) = nothing
+
+# Names in `known` that the expression `x` reads: quoted symbols and the names of keyword arguments are not read
+_names_read(x::Symbol, known) = x in known ? [x] : Symbol[]
+_names_read(x, known) = Symbol[]
+function _names_read(x::Expr, known)
+    x.head === :quote && return Symbol[]
+    args = x.head === :kw ? x.args[2:end] : x.args
+    return unique!(reduce(vcat, (_names_read(a, known) for a in args); init = Symbol[]))
+end
+
+# `(field = fields its default reads, ...)` of the parsed fields of a struct
+function _derived_fields(str_fields)
+    derived = Pair{Symbol,Any}[]
+    for (n, field) in enumerate(str_fields)
+        length(field) == 3 || continue
+        reads = _names_read(field[3], Symbol[f[1] for f in str_fields[1:n-1]])
+        isempty(reads) || push!(derived, field[1] => Tuple(reads))
+    end
+    return (; derived...)
+end
+
+"""
     @snn_kw struct Name{T1 = Default1, T2 <: Bound, ...} <: Super
         field::T1 = default
         ...
@@ -340,10 +375,17 @@ macro snn_kw(str)
     )
     ctor = Expr(:function, ctor_sig, ctor_body)
 
+    # what `rebuild_parameter` needs to know about the struct: the fields computed from others and the type parameters
+    subtypes = :(::Type{<:$str_name})
+    derived = :($(@__MODULE__).snn_kw_derived($subtypes) = $(QuoteNode(_derived_fields(str_fields))))
+    type_params = :($(@__MODULE__).snn_kw_type_params($subtypes) = $(QuoteNode(Tuple(Symbol[p[1] for p in str_params]))))
 
     return quote
         $(esc(str))
         $(esc(ctor))
+        $(esc(derived))
+        $(esc(type_params))
+        nothing
     end
 end
 
@@ -352,15 +394,20 @@ export @symdict, @snn_kw
 """
     @update base begin
         path.to.field = value
+        path.to.number += value
         ...
     end
 
 Return a copy of the nested configuration `base` (a `NamedTuple`, possibly containing structs)
 with the listed fields replaced. `base` itself is not modified. Each assignment is applied with
 `update_with_merge`; missing intermediate keys are created (with a warning), structs on the path
-are rebuilt through their keyword constructor.
+are rebuilt through their keyword constructor: they keep their floating-point type, and the fields computed from an updated
+field follow it (a new `τd` of a `Receptor` changes its `gsyn` and `α`), except those that were given explicitly, see
+[`rebuild_parameter`](@ref).
 
-The single-assignment form `@update base a.b = v` is equivalent to a block with one line.
+`+=`, `-=`, `*=`, `/=` and `^=` combine the present value of the field with the right-hand side. The lines of a block are applied in
+their order, so a line sees the values of the lines before it. Any other form (`÷=`, `.=`, `b[1] = v`, `a => v`) is an error when the
+macro is expanded. The single-assignment form `@update base a.b = v` is equivalent to a block with one line.
 
 # Example
 ```julia
@@ -368,76 +415,57 @@ using SpikingNeuralNetworks
 config = (a = 1, b = (c = 2, d = 3))
 new_config = @update config begin
     b.c = 5
-    b.d = 6
+    b.d *= 2
 end
 # new_config == (a = 1, b = (c = 5, d = 6)); config is unchanged
 ```
 """
 macro update(base, update_expr)
-    # Verify if the expr is a block or a line
-    if update_expr.head == :block
-        # if a block, extract the expressions
-        updates = update_expr.args
+    return _updated_config("@update", base, update_expr)
+end
 
-        # Start with the base configuration
-        # The :($(esc(base))) is used to ensure the base is evaluated in the correct context (the macro's context)
-        current_config = :($(esc(base)))
+const _UPDATE_OPERATORS = (:+=, :-=, :*=, :/=, :^=)
 
-        # Process each update expression in the block
-        for update_expr in updates
-            isa(update_expr, LineNumberNode) && continue  # Ensure it's an expression
+# Expression of the configuration `base` with the updates of `update_expr` (one line, or a block of lines applied in their order).
+# Code of the macros `@update` and `@update!` (`name`).
+function _updated_config(name, base, update_expr)
+    is_block = update_expr isa Expr && update_expr.head == :block
+    lines = is_block ? filter(line -> !(line isa LineNumberNode), update_expr.args) : [update_expr]
 
-            # Extract the left-hand side and right-hand side, the left-hand side is the field to update, the right hand side is the new value
-            lhs, rhs = update_expr.args
-
-            # Escape the value to ensure it's evaluated in the correct context
-            value = :($(esc(rhs)))
-
-            # Assert the left-hand side has the correct structure
-            # if isa(lhs, Symbol)
-            #     pushfirst!(fields, lhs)  # Add the first part
-            # else
-            # @assert lhs.head == Symbol(".")
-            fields = []
-            while !isa(lhs, Symbol)
-                pushfirst!(fields, lhs.args[2].value)  # Collect the field names
-                lhs = lhs.args[1]  # Move to the next part of the path
-            end
-            pushfirst!(fields, lhs)  # Add the first part
-
-            # Convert the field names into symbols
-            field_syms = [Symbol(f) for f in fields]
-
-            # Apply the update to the current config using the helper function
-            current_config = :(update_with_merge($current_config, $field_syms, $value))
+    config = esc(base)
+    for line in lines
+        is_update = line isa Expr && (line.head == :(=) || line.head in _UPDATE_OPERATORS)
+        path = is_update ? _field_path(line.args[1]) : nothing
+        path === nothing && throw(ArgumentError(
+            "$name: `$line` is not an update. Write `path.to.field = value`, or one of $(join(_UPDATE_OPERATORS, ", ")) in place of `=`."))
+        value = esc(line.args[2])
+        if line.head == :(=)
+            config = :(update_with_merge($config, $path, $value))
+        else
+            operator = Symbol(chop(string(line.head)))         # `+` of `+=`
+            config = :(_update_with_operator($config, $path, $(GlobalRef(Base, operator)), $value))
         end
-        return current_config
-    else
-        # Extract the left-hand side and right-hand side, the left-hand side is the field to update, the right hand side is the new value
-        lhs, rhs = update_expr.args
-
-        # Escape the value to ensure it's evaluated in the correct context
-        value = :($(esc(rhs)))
-
-        # Assert the left-hand side has the correct structure
-        # if isa(lhs, Symbol)
-        #     pushfirst!(fields, lhs)  # Add the first part
-        # else
-        # @assert lhs.head == Symbol(".")
-        fields = []
-        while !isa(lhs, Symbol)
-            pushfirst!(fields, lhs.args[2].value)  # Collect the field names
-            lhs = lhs.args[1]  # Move to the next part of the path
-        end
-        pushfirst!(fields, lhs)  # Add the first part
-
-        # Convert the field names into symbols
-        field_syms = [Symbol(f) for f in fields]
-
-        # Apply the update to the base config using the helper function
-        return :(update_with_merge($(esc(base)), $field_syms, $value))
     end
-    # end
+    return config
+end
+
+# The names of `a.b.c` as `[:a, :b, :c]`; nothing if the expression has another form
+_field_path(ex::Symbol) = [ex]
+function _field_path(ex)
+    ex isa Expr && ex.head == :. && length(ex.args) == 2 && ex.args[2] isa QuoteNode || return nothing
+    parent = _field_path(ex.args[1])
+    return parent === nothing ? nothing : push!(parent, ex.args[2].value)
+end
+
+# `@update config path += value`: the new value is `operator(present value, value)`
+function _update_with_operator(config, path::Vector{Symbol}, operator, value)
+    present = config
+    for name in path
+        hasproperty(present, name) || throw(ArgumentError(
+            "@update: `$(join(path, "."))` has no present value to combine with (`$name` does not exist); assign it with `=`"))
+        present = getproperty(present, name)
+    end
+    return update_with_merge(config, path, operator(present, value))
 end
 
 """
@@ -448,9 +476,8 @@ Return a copy of `base_config` with the nested field at `path` set to `value` (t
 behind `@update` and `@update!`).
 
 A missing final key is added with a warning; a missing intermediate key is created as an empty
-`NamedTuple` with a warning. If an element on the path is a struct with fields, it is converted to
-a `NamedTuple`, updated, and rebuilt with its keyword constructor `T(; fields...)`. Any other
-type throws a `TypeError`.
+`NamedTuple` with a warning. If an element on the path is a struct with fields, it is rebuilt with its keyword
+constructor and the new value (see [`rebuild_parameter`](@ref)). Any other type throws a `TypeError`.
 
 # Arguments
 - `base_config::NamedTuple`: The configuration to update
@@ -500,6 +527,94 @@ function update_with_merge(
     end
 end
 
+"""
+    rebuild_parameter(x, changes::NamedTuple)
+
+Copy of the parameter object `x` (any struct with a keyword constructor) with the fields `changes` replaced; the function behind
+`@update` for structs.
+
+- *Precision*: the floating-point type of `x` is kept; a new number is converted to it.
+- *Computed fields*: a field whose default is computed from other fields (`snn_kw_derived`) is computed again when one of these
+  changes: `gsyn`, `α`, `τr⁻`, `τd⁻` of a `Receptor`, the groups of a `MultiReceptorSynapse`, the index lists of a
+  `ReceptorSynapse`, `geometry` and `type` of a `DendNeuronParameter`, `τ = 1/rate` of the turnover rules. The membrane values of
+  `AdExParameter` and `IFParameter` have their own rule ([`membrane_update`](@ref)).
+- *Values given explicitly*: a computed field that does not hold its computed value was given by the user (e.g. `gsyn = 3` in a
+  `Receptor`) and is kept, whatever changes. Exceptions, where the new value would have no effect: a new `g0` always sets `gsyn`,
+  and a new number of dendrites always sets `geometry` and `type`.
+"""
+function rebuild_parameter(x, changes::NamedTuple)
+    T = typeof(x)
+    constructor = Base.typename(T).wrapper
+    changes = NamedTuple{keys(changes)}(map(f -> _match_field(x, f, changes[f]), keys(changes)))
+
+    stale = _stale_fields(x, changes)
+    fields = merge(_without(_constructor_fields(x), stale), changes)
+
+    # the type parameters are kept; one that a new value does not fit is left to the constructor (all but the precision)
+    precision, others = _type_keywords(x, stale)
+    try
+        return constructor(; fields..., precision..., others...)
+    catch e
+        (e isa MethodError && !isempty(others)) || rethrow()
+    end
+    return constructor(; fields..., precision...)
+end
+
+# The fields of `x` as keyword arguments of its constructor
+_constructor_fields(x::T) where {T} = NamedTuple{fieldnames(T)}(map(f -> getfield(x, f), fieldnames(T)))
+_without(nt::NamedTuple, names) = (; (k => v for (k, v) in pairs(nt) if !(k in names))...)
+
+# A new value for the field `f`, in the floating-point type of the old one
+_match_field(x::T, f::Symbol, value) where {T} =
+    hasfield(T, f) && fieldtype(T, f) <: AbstractFloat && value isa Real ? convert(fieldtype(T, f), value) : value
+
+# Type parameters of `x` as keyword arguments: `(precision, others)`; `others` without those of the fields to recompute
+function _type_keywords(x::T, stale = ()) where {T}
+    names = snn_kw_type_params(T)
+    names === nothing && return (;), (;)
+    declared = Base.unwrap_unionall(Base.typename(T).wrapper)
+    recomputed = [fieldtype(declared, f) for f in stale]
+    precision, others = Pair{Symbol,Any}[], Pair{Symbol,Any}[]
+    for (k, variable, value) in zip(names, declared.parameters, T.parameters)
+        if _is_float_param(value)
+            push!(precision, k => value)
+        elseif !(variable in recomputed)
+            push!(others, k => value)
+        end
+    end
+    return (; precision...), (; others...)
+end
+
+# Computed fields of `x` to be computed again after `changes`
+function _stale_fields(x::T, changes::NamedTuple) where {T}
+    derived = _has_state(x) ? (;) : snn_kw_derived(T)
+    stale = Symbol[]
+    for (f, sources) in pairs(derived)
+        haskey(changes, f) || !any(s -> haskey(changes, s) || s in stale, sources) || push!(stale, f)
+    end
+    isempty(stale) && return stale
+
+    # an explicit value differs from the one computed from the present fields
+    computed = try
+        Base.typename(T).wrapper(; _without(_constructor_fields(x), keys(derived))..., _type_keywords(x, keys(derived))[1]...)
+    catch
+        nothing      # the constructor cannot compute it: it was given
+    end
+    explicit(f) = computed === nothing || !_nearly_equal(getfield(computed, f), getfield(x, f))
+    return filter(f -> _always_computed(x, f, changes) || !explicit(f), stale)
+end
+
+# equal up to the rounding of a conversion between Float32 and Float64
+_nearly_equal(a::Real, b::Real) = isequal(a, b) || isapprox(a, b; rtol = 1e-5)
+_nearly_equal(a::AbstractArray{<:Real}, b::AbstractArray{<:Real}) = size(a) == size(b) && all(_nearly_equal.(a, b))
+_nearly_equal(a, b) = isequal(a, b)
+
+# computed fields that follow `changes` even if they were given explicitly
+_always_computed(x, f::Symbol, changes::NamedTuple) = false
+
+# Populations, connections, stimuli and state variables: the defaults of their fields are initial states, not functions of the others
+_has_state(x) = false
+
 function isstructwithfields(x)
     return isstructtype(typeof(x)) && !isempty(fieldnames(typeof(x)))
 end
@@ -511,13 +626,12 @@ function update_with_merge(
     full_path = nothing,
 )
     if isstructwithfields(base_config)
-        # Convert struct to NamedTuple
-        nt = (;
-            [(f => getfield(base_config, f)) for f in fieldnames(typeof(base_config))]...
-        )
-        updated_nt = update_with_merge(nt, path, value, full_path)
-        # Convert back to struct
-        return typeof(base_config).name.wrapper(; updated_nt...)
+        key = path[1]
+        if length(path) > 1
+            sub = hasfield(typeof(base_config), key) ? getfield(base_config, key) : NamedTuple()
+            value = update_with_merge(sub, path[2:end], value, full_path)
+        end
+        return rebuild_parameter(base_config, NamedTuple{(key,)}((value,)))
     else
         # error("Cannot update field in type $(typeof(base_config)) at path $(join(full_path,"."))")
         throw(TypeError(path[1], "path $(join(full_path,"."))", NamedTuple, typeof(value)))
@@ -532,7 +646,7 @@ end
 
 In-place counterpart of `@update`: computes the updated configuration and rebinds the variable
 `base` to it (`base = update_with_merge(...)`). The single-assignment form
-`@update! base a.b = v` also works.
+`@update! base a.b = v` also works, and so do `+=`, `-=`, `*=`, `/=` and `^=`.
 
 # Example
 ```julia
@@ -545,37 +659,7 @@ config.b.c  # 7
 ```
 """
 macro update!(base, update_expr)
-    if update_expr.head == :block
-        updates = update_expr.args
-        current_config = :($(esc(base)))
-
-        # Process each update expression in the block
-        for update_expr in updates
-            isa(update_expr, LineNumberNode) && continue  # Ensure it's an expression
-            lhs, rhs = update_expr.args
-            value = :($(esc(rhs)))
-            fields = []
-            while !isa(lhs, Symbol)
-                pushfirst!(fields, lhs.args[2].value)  # Collect the field names
-                lhs = lhs.args[1]  # Move to the next part of the path
-            end
-            pushfirst!(fields, lhs)  # Add the first part
-            field_syms = [Symbol(f) for f in fields]
-            current_config = :(update_with_merge($current_config, $field_syms, $value))
-        end
-        # return current_config
-    else
-        lhs, rhs = update_expr.args  # Extract the left-hand side and right-hand side
-        fields = []
-        while !isa(lhs, Symbol)
-            pushfirst!(fields, lhs.args[2].value)  # Collect the field names
-            lhs = lhs.args[1]  # Move to the next part of the path
-        end
-        pushfirst!(fields, lhs)  # Add the first part
-        field_syms = [Symbol(f) for f in fields]
-        current_config = :(update_with_merge($(esc(base)), $field_syms, $(esc(rhs))))
-    end
-    return Expr(:(=), esc(base), :($current_config))
+    return Expr(:(=), esc(base), _updated_config("@update!", base, update_expr))
 end
 
 """
