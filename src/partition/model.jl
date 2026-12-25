@@ -72,7 +72,8 @@ exchange period in steps, `nblocks` the number of periods completed, `emission_r
 the emitted spikes in the last run (`_follows_emissions`; empty before the first one),
 `time` the clock of the original model, `streams` the kind of random streams.
 `interrupted`: a run has started and not ended, i.e. it was stopped by an error. `is_perturbed`: a `perturbation!` has run,
-which may have changed the parameters too.
+which may have changed the parameters too. `processes`: the processes that share the partitions; `parts` holds those of this one only, `parts[k]` being
+partition `processes.own[k]`, while `slices`, `outboxes` and the rows of the monitors are those of all partitions.
 """
 mutable struct PartitionedModel{FT<:AbstractFloat}
     const nparts::Int
@@ -103,4 +104,25 @@ mutable struct PartitionedModel{FT<:AbstractFloat}
     emission_rules::Vector{Bool}
     interrupted::Bool
     is_perturbed::Bool
+    const processes::ProcessGroup
+end
+
+_nprocesses(pm::PartitionedModel) = _nprocesses(pm.processes)
+
+"""
+    _from_all_partitions(f, pm) -> Vector
+
+`f(part)` for all partitions, in their order. With several processes it is a collective call: all of them must make it, and each gets copies of what the others hold.
+"""
+function _from_all_partitions(f, pm::PartitionedModel)
+    own = [f(part) for part in pm.parts]
+    _nprocesses(pm) == 1 && return own
+    return [x for objects in _allgather_objects(pm.processes.transport, own) for x in objects]
+end
+
+# The same model with all partitions in this process: copies of those of the others. Collective.
+function _in_one_process(pm::PartitionedModel{FT}) where {FT}
+    parts = Vector{Partition{FT}}(_from_all_partitions(identity, pm))
+    group = ProcessGroup(OneProcess(), pm.nparts)
+    return PartitionedModel((f === :parts ? parts : f === :processes ? group : getfield(pm, f) for f in fieldnames(PartitionedModel))...)
 end

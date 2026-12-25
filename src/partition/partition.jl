@@ -25,6 +25,8 @@ Two exchange modes (keyword `exchange`):
 - `:block`. The partitions meet every `D` steps, `D` <= smallest delay. The spikes of step t are read at step t + D, by synapses whose
   delay is shortened by `D`, so they arrive on time. The plasticity rules act when a spike arrives, so they need it no earlier.
 
+The partitions can be spread over several processes (keyword `transport`, `transport.jl`): threads exchange inside a process, MPI between them.
+
 Random numbers: every partition holds a copy of the stream of the model. By default (keyword `streams = :replay`) it consumes all the
 draws of the serial step in the serial order, so the copies stay equal and the results do not depend on the number of partitions. With
 `streams = :independent` the noise that is private to a neuron is drawn by its partition only, from another stream (`streams.jl`). The same holds
@@ -63,6 +65,7 @@ include("component_monitors.jl")    # ... for connections and stimuli
 include("random_populations.jl")    # populations that draw random numbers: replicas and private streams
 include("checks/shared_objects.jl") # objects that two components have in common
 include("checks/targets.jl")        # vectors of the populations that the connections and stimuli read and write
+include("transport.jl")             # partitions in several processes
 include("model.jl")                 # `Partition`, `PartitionedModel`
 include("progress.jl")              # bar of a run, shown by one worker
 include("clock.jl")                 # clock of the partitions, and a reset of the clock of the model
@@ -80,4 +83,4 @@ include("gather_block.jl")          # spikes in flight of an exchange period, pu
 include("parallel.jl")              # keyword `parallel` of `sim!` and `train!`
 include("perturbation/conditions.jl")          # `perturbation_tests`: several perturbations, one after the other or at the same time
 
-export gather!, merged_weights, partition, partition_layout, PartitionedModel, PartitionLayout, run_partitioned!, merge_records!, min_delay_steps
+export gather!, merged_weights, mpi_transport, partition, partition_layout, PartitionedModel, PartitionLayout, run_partitioned!, merge_records!, min_delay_steps

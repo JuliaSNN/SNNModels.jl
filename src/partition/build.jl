@@ -114,6 +114,26 @@ follows the same rules as with several partitions (see "Random numbers").
   in `1:nparts` per population, in the order of the populations, or a `NamedTuple` with a vector per name of population for a model made by
   [`compose`](@ref), which sorts the populations by name. Every partition needs at least one neuron of every population (see "Neurons of the partitions").
 - `time`: clock of the model.
+- `transport`: [`mpi_transport`](@ref)`()` spreads the partitions over the processes of an MPI program. See "Several processes".
+
+# Several processes
+Every process runs the same program: it builds the same model from the same seed, calls `partition` with the same arguments, and holds the partitions of one
+contiguous range of `1:nparts` (as many as its share), which it runs on as many threads. A different model, option or random stream in one of them is an
+`ArgumentError`. The results do not depend on the number of processes.
+
+The calls `partition`, `sim!`, `train!`, [`merge_records!`](@ref), [`merged_weights`](@ref) and [`gather!`](@ref) are collective: all processes must make them, in the same
+order. After a run the records of the original populations are complete in every process, after `gather!` the whole model is. An error during a run stops all processes.
+
+The processes exchange their spikes once per period, so `exchange = :block` is the mode to use; with `:in_step` they do it at every step. Connections of rate units, a
+turnover rule, `perturbation!` and `pbar` are refused with an `ArgumentError`. Every process needs the memory of the whole model during the construction.
+
+```julia
+using SNNModels, MPI                   # mpirun -n 4 julia -t 8 script.jl
+Random.seed!(1)
+model = ...
+pm = partition(model, 32; dt = 0.1ms, exchange = :block, streams = :independent, transport = mpi_transport())
+train!(pm, 10s)
+```
 
 # Neurons of the partitions
 An `assignment` places the neurons, for example those that are close in space or connected with short delays, without changing their numbers: the
@@ -203,17 +223,19 @@ sim!(pm, 1s)                      # needs `julia -t 4`, or `workers = 1`
 """
 function partition(P::AbstractVector, C::AbstractVector, S::AbstractVector, nparts::Integer;
                    dt, exchange::Symbol = :in_step, D = :auto, streams::Symbol = :replay, align::Integer = 16, assignment = nothing,
-                   time = Time{_model_float(P)}())
+                   time = Time{_model_float(P)}(), transport::PartitionTransport = OneProcess())
     dt = float_type(typeof(time))(dt)
     _check_streams(streams)
     _check_exchange(exchange)
     assigned = assignment === nothing ? nothing : _assigned_neurons(P, nparts, assignment)
+    nparts >= _nprocesses(transport) || ProcessGroup(transport, Int(nparts))              # refuses
     nparts == 1 && return _unsplit_model(P, C, S, dt, exchange, streams, time)
 
     slices = assigned === nothing ? _aligned_slices(P, nparts, align) : assigned
     plan = _plan_partition(P, C, S, slices; dt, exchange, D, streams, time)
-    _warn_inexact_slices(plan.pops, slices)
-    return _split_model(plan)
+    _check_processes(transport, plan)
+    _process(transport) == 1 && _warn_inexact_slices(plan.pops, slices)
+    return _split_model(plan, transport)
 end
 
 _aligned_slices(P, nparts, align) = Vector{NeuronList}[_slices(Int(p.N), nparts, align) for p in P]
@@ -296,9 +318,10 @@ _monitors_of_stimulus(s, index, pops, slices) = _is_monitored(s) ? _stimulus_mon
 _positions_of_stimuli(S) = (n = 0; Int[s isa EmptyStimulus ? 0 : (n += 1) for s in S])
 
 # The partitioned model of a plan (`_plan_partition`). The components of the model are only read.
-function _split_model(plan)
+function _split_model(plan, transport::PartitionTransport = OneProcess())
     (; pops, conns, stims, slices, index, sources, in_order, dt, exchange, D, streams, time) = plan
     nparts = length(first(slices))
+    group = ProcessGroup(transport, nparts, length(sources), D)
     outboxes = [[Outbox(r, D) for r in slices[i]] for i in sources]
 
     # the constructors draw identifiers from the stream of the caller: it is saved first and restored at the end
@@ -307,9 +330,9 @@ function _split_model(plan)
     parts, turnovers = try
         network = (; plan..., delays = Dict(c.id => _delay_for_slices(c, dt, shift) for c in conns if _is_transmitting(c)),
                    updates = Dict(c.id => (W = copy(c.W), columns = _balanced_columns(c.colptr, nparts)) for c in conns if c isa RateSynapse))
-        built = map(1:nparts) do p
+        built = map(group.own) do p
             part = _build_partition(network, p, dt, time, rng, streams)
-            p == 1 && _check_wiring(network, part)           # the same for all partitions
+            p == first(group.own) && _check_wiring(network, part)           # the same for all partitions
             part
         end
         (built, _whole_turnovers(conns, slices, index, sources, first(built), dt))
@@ -318,7 +341,7 @@ function _split_model(plan)
     end
     return PartitionedModel(nparts, exchange, streams, D, dt, parts, pops, conns, stims, plan.stim_slots, slices, sources, outboxes, in_order, turnovers,
                             plan.monitors, map(_monitor_settings, pops), plan.conn_monitors, map(_monitor_settings, conns), plan.stim_monitors,
-                            map(_monitor_settings, stims), plan.layouts, plan.conn_layouts, time, 0, Bool[], false, false)
+                            map(_monitor_settings, stims), plan.layouts, plan.conn_layouts, time, 0, Bool[], false, false, group)
 end
 
 _is_monitored(x) = !isempty(get(x.records, :data, ()))
@@ -336,7 +359,8 @@ function _unsplit_model(P, C, S, dt::FT, exchange::Symbol, streams::Symbol, time
     return PartitionedModel(1, exchange, streams, 1, dt, [whole], pops, conns, stims, collect(eachindex(stims)),
                             Vector{NeuronList}[[1:Int(p.N)] for p in pops], Int[], Vector{Outbox}[], Bool[], WholeTurnover[],
                             Vector{MonitoredVariable}[], Dict{Symbol,Vector{Int}}[], Vector{MonitoredVariable}[], Dict{Symbol,Vector{Int}}[],
-                            Vector{MonitoredVariable}[], Dict{Symbol,Vector{Int}}[], PartitionLayout[], PartitionLayout[], time, 0, Bool[], false, false)
+                            Vector{MonitoredVariable}[], Dict{Symbol,Vector{Int}}[], PartitionLayout[], PartitionLayout[], time, 0, Bool[], false, false,
+                            ProcessGroup(OneProcess(), 1))
 end
 
 # Partition `p` of `network` (see `partition`: the parts of the model, the slices and what the partitions are cut from).

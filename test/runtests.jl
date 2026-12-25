@@ -261,6 +261,7 @@ end
     _ts("partition_single",       "partition/single_partition.jl")
     _ts("partition_records",      "partition/records.jl")
     _ts("partition_allocations",  "partition/allocations.jl")
+    _ts("partition_processes",    "partition/processes/launch.jl")
 end
 
 # ── Timing report ─────────────────────────────────────────────────────────────

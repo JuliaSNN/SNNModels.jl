@@ -22,7 +22,7 @@ _current_weights(c) = c.W
 
 # Slices of the `k`-th connection, a synapse, and the neurons of every partition in its postsynaptic population.
 _slices_of_synapse(pm::PartitionedModel, k::Integer) =
-    [_stored_rows(part.C[k]) for part in pm.parts], pm.slices[_target_position(pm, pm.conns[k])]
+    _from_all_partitions(part -> _stored_rows(part.C[k]), pm), pm.slices[_target_position(pm, pm.conns[k])]
 
 # ---- connections ----------------------------------------------------------------------------------------------------------------
 
@@ -158,6 +158,12 @@ With one partition the model already has this state: only the random stream is s
 function gather!(pm::PartitionedModel)
     if pm.nparts == 1                                     # the runs act on the original objects
         copy!(Random.default_rng(), only(pm.parts).rng)
+        return pm
+    end
+
+    if _nprocesses(pm) > 1
+        _take_reset!(pm)
+        gather!(_in_one_process(pm))
         return pm
     end
 

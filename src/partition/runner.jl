@@ -143,7 +143,7 @@ function _record_learned_weights!(pm::PartitionedModel, mine, barrier::Partition
 end
 
 # ---- loops of a worker ----------------------------------------------------------------------------------------------------------
-# `mine`: indices of the partitions of the worker. The outbox buffers alternate, so a buffer is never written while it is read.
+# `mine`: positions in `pm.parts` of the partitions of the worker. The outbox buffers alternate, so a buffer is never written while it is read.
 
 function _loop_in_step!(pm::PartitionedModel, mine, nsteps::Int, barrier::PartitionBarrier, plastic::Bool, progress = nothing,
                         calls = nothing)
@@ -157,6 +157,7 @@ function _loop_in_step!(pm::PartitionedModel, mine, nsteps::Int, barrier::Partit
             progress === nothing || _count_fires!(progress, pm.parts[p], b)
         end
         barrier_wait!(barrier)
+        _meet_processes!(pm, mine, barrier, b)
         reporting && _report_step!(progress, pm, b)
         for p in mine
             _feed_proxies!(pm.parts[p], pm, b, 1)
@@ -188,7 +189,16 @@ function _loop_block!(pm::PartitionedModel, mine, nsteps::Int, barrier::Partitio
             _phase_b!(part, dtr, plastic)
         end
         barrier_wait!(barrier)
+        _meet_processes!(pm, mine, barrier, b)
     end
+    return nothing
+end
+
+# All workers of this process have written the buffer `b`: the first one exchanges it with the other processes while the others wait.
+function _meet_processes!(pm::PartitionedModel, mine, barrier::PartitionBarrier, b::Int)
+    _nprocesses(pm) == 1 && return nothing
+    1 in mine && _exchange_outboxes!(pm.processes, pm.outboxes, b, pm.D)
+    barrier_wait!(barrier)
     return nothing
 end
 
@@ -215,9 +225,6 @@ function _run_worker!(pm::PartitionedModel, w::Int, mine, nsteps::Int, barrier::
     return nothing
 end
 
-# Contiguous, balanced assignment of the partitions to the workers.
-_assign_partitions(nparts::Int, workers::Int) = [(div(nparts * (w - 1), workers)+1):div(nparts * w, workers) for w in 1:workers]
-
 # ---- entry points ---------------------------------------------------------------------------------------------------------------
 
 function _check_request(pm::PartitionedModel, nsteps, plastic, workers, perturbation!, pbar, npt)
@@ -230,8 +237,10 @@ function _check_request(pm::PartitionedModel, nsteps, plastic, workers, perturba
     nsteps % pm.D == 0 || throw(ArgumentError("run_partitioned!: nsteps = $nsteps must be a multiple of the exchange period D = $(pm.D)"))
     pm.nparts == 1 || _check_clock(pm)
     _check_emission_rules_kept(pm, plastic)
-    1 <= workers <= pm.nparts || throw(ArgumentError(
-        "run_partitioned!: workers = $workers must be between 1 and the number of partitions $(pm.nparts)"))
+    1 <= workers <= length(pm.parts) || throw(ArgumentError(
+        "run_partitioned!: workers = $workers must be between 1 and the number of partitions $(length(pm.parts))" * (_nprocesses(pm) == 1 ? "" : " of this process")))
+    _nprocesses(pm) == 1 || (perturbation! === nothing && !pbar) || throw(ArgumentError(
+        "run_partitioned!: `perturbation!` and `pbar` are not supported with several processes"))
     Threads.nthreads() >= workers || throw(ArgumentError(
         "run_partitioned!: $workers workers need as many Julia threads (have $(Threads.nthreads()))"))
     return nothing
@@ -254,7 +263,7 @@ _is_local(perturbation!) = perturbation! isa LocalPerturbation
 """
     sim!(pm::PartitionedModel, duration; kwargs...)
     train!(pm::PartitionedModel, duration; kwargs...)
-    run_partitioned!(pm, nsteps; plastic = false, workers = pm.nparts, pin = true, merge = true, seed = nothing, flush_subnormals = true)
+    run_partitioned!(pm, nsteps; plastic = false, workers = length(pm.parts), pin = true, merge = true, seed = nothing, flush_subnormals = true)
 
 Run a partitioned model for `duration` (ms), without (`sim!`) or with (`train!`, `plastic = true`) plasticity. Returns the wall time of
 the simulation loop in seconds. A run continues where the previous one stopped. A model with one partition is run by the serial loop.
@@ -271,8 +280,9 @@ points of a step, and neither they nor the records of the run can be used any mo
 the original model too, since the run modifies it.
 
 # Keywords
-- `workers = pm.nparts`: number of threads; with fewer workers than partitions, a worker runs several partitions.
-- `pin = true`: pin every worker to one core during the run (Linux, more than one worker).
+- `workers = length(pm.parts)`: number of threads of this process, by default one per partition; with fewer workers than partitions, a worker runs several partitions.
+- `pin = true`: pin every worker to one core during the run (Linux, more than one worker or process). The processes of a node take different cores, those to which
+  the launcher has bound them or, without binding, one after the other.
 - `merge = true`: append the recorded spikes to the records of the original populations at the end. With `false` they stay in the
   partitions until [`merge_records!`](@ref) or the end of a later run; the other recorded variables are written in place in both cases.
   `clear_records!` on the original populations also discards the spikes that are not merged yet.
@@ -285,7 +295,7 @@ the original model too, since the run modifies it.
 - `seed`: re-seed the random stream of the model, and the private streams of `streams = :independent` with it, as `Random.seed!(seed)`
   before `partition` does.
 """
-function run_partitioned!(pm::PartitionedModel, nsteps::Integer; plastic::Bool = false, workers::Integer = pm.nparts, pin::Bool = true,
+function run_partitioned!(pm::PartitionedModel, nsteps::Integer; plastic::Bool = false, workers::Integer = length(pm.parts), pin::Bool = true,
                           merge::Bool = true, seed = nothing, duration = _elapsed(nsteps, _time_grid(pm.dt)...), perturbation! = nothing, pbar::Bool = false,
                           neurons_per_thread = nothing, flush_subnormals::Bool = true)
     _check_request(pm, nsteps, plastic, workers, perturbation!, pbar, neurons_per_thread)
@@ -296,6 +306,10 @@ function run_partitioned!(pm::PartitionedModel, nsteps::Integer; plastic::Bool =
     try
         pm.nparts == 1 && return _run_unsplit!(pm, Int(nsteps), duration, plastic, pbar, perturbation!, flush_subnormals)
         return _run_split!(pm, Int(nsteps), duration, Int(workers), plastic, pin, merge, pbar, perturbation!, flush_subnormals)
+    catch e
+        # the other processes wait in a collective call, or will
+        _nprocesses(pm) == 1 || _abort_processes(pm.processes.transport, e, catch_backtrace())
+        rethrow()
     finally
         copy!(Random.default_rng(), caller_rng)
     end
@@ -385,10 +399,11 @@ end
 function _run_workers!(pm::PartitionedModel, nsteps::Int, workers::Int, plastic::Bool, pin::Bool, progress = nothing, calls = nothing,
                        flush::Bool = true)
     barrier = PartitionBarrier(workers)
-    assignment = _assign_partitions(pm.nparts, workers)
-    cores = pin && workers > 1 ? _cores(_thread_affinity()) : Int[]
+    assignment = _assign_partitions(length(pm.parts), workers)
+    cores = _worker_cores(pm.processes, workers, pin)
     foreach(_read_parameters!, pm.parts)
     subnormals = flush || get_zero_subnormals()          # without the keyword the workers compute as the calling thread
+    _nprocesses(pm) == 1 || _synchronise(pm.processes.transport)
     start = time_ns()
     if workers == 1
         _run_worker!(pm, 1, assignment[1], nsteps, barrier, plastic, cores, progress, calls, subnormals)
