@@ -2,7 +2,7 @@
 Starts `program.jl` in MPI processes on this machine, with the project of the session.
 
 Inputs    the package MPI in the project; without it the tests are reported as skipped. `SNN_MPIEXEC_FLAGS`: further options of the launcher, separated by spaces.
-Outputs   tests: 1, 2 and 4 processes give the results of the serial run; what is refused; a failure in one process ends all of them.
+Outputs   tests: 1, 2 and 4 processes give the results of the serial run, also if process 1 changes the model between two runs; what is refused; a failure in one process ends all of them.
 On several nodes the program is started by the script of the job: `mpirun -n 4 --map-by ppr:2:node julia --project=... program.jl`.
 =#
 using Test
@@ -30,6 +30,11 @@ else
         code, output = Base.invokelatest(launch, "exact", n, threads)
         code == 0 || print(output)
         @test code == 0 && occursin("OK exact, $n processes, $threads threads", output)
+    end
+    @testset "changes of the model between two runs" begin
+        code, output = Base.invokelatest(launch, "between", 2, 1)
+        code == 0 || print(output)
+        @test code == 0 && occursin("OK between", output)
     end
     @testset "every plasticity rule" begin
         code, output = Base.invokelatest(launch, "rules", 2, 1)

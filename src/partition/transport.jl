@@ -1,16 +1,18 @@
 #=
 Partitions in several processes: threads exchange their spikes inside a process, processes through a transport (MPI, `ext/SNNModelsMPIExt.jl`).
 
-Purpose   every process runs the same program, builds the same model, and keeps the partitions of one contiguous range. The outboxes of all partitions exist
-          in every process: those of the other processes are filled by the exchange, so the partitions read them as if they were next to them.
+Purpose   every process runs the same program. The first one holds the model; every process holds the partitions of one contiguous range, which the first one has
+          cut from the model and sent (`processes.jl`). The outboxes of all partitions exist in every process: those of the other processes are filled by the
+          exchange, so the partitions read them as if they were next to them.
 Inputs    the outboxes of the partitions of this process, at the end of every period (`:block`) or in the middle of every step (`:in_step`).
-Outputs   `mpi_transport`; `ProcessGroup`; `_exchange_outboxes!` (spikes); `_from_all_partitions` (objects, between the runs); `_worker_cores` (pinning).
+Outputs   `mpi_transport`; `ProcessGroup`; `_exchange_outboxes!` (spikes); `_broadcast_object`, `_gather_objects`, `_allgather_objects` (objects, between the
+          runs); `_worker_cores` (pinning).
 
 One thread, the first worker, calls the transport, between two barriers of the threads. A failure in a run ends all processes, since the others wait in a
 collective call that would never return.
 
-A transport `<: PartitionTransport` has the methods `_nprocesses`, `_process` (1-based), `_allgather!`, `_allgatherv!`, `_allgather_bytes`, `_synchronise` and
-`_abort_processes`. `OneProcess` is that of a model in a single process, and none of the last five is called for it.
+A transport `<: PartitionTransport` has the methods `_nprocesses`, `_process` (1-based), and those declared below. `OneProcess` is that of a model in a single process;
+only the first two are called for it.
 =#
 using Serialization: serialize, deserialize
 
@@ -23,6 +25,9 @@ _process(::OneProcess) = 1
 function _allgather! end                 # (transport, received, sent, n): `n` words of every process
 function _allgatherv! end                # (transport, received, sent, n, lengths): `lengths[q]` words of process `q`, `n` of this one
 function _allgather_bytes end            # (transport, bytes) -> the bytes of every process
+function _broadcast_bytes end            # (transport, bytes) -> the bytes of process 1; those given by the others are not read
+function _send_bytes end                 # (transport, bytes, q): to process `q`, which must call `_receive_bytes`
+function _receive_bytes end              # (transport, q) -> the bytes sent by process `q`; several messages arrive in the order in which they were sent
 function _synchronise end                # (transport): return when all processes have called it
 function _abort_processes end            # (transport, exception, trace): print the exception and end all processes
 
@@ -154,39 +159,33 @@ end
 
 # ---- objects, between the runs ---------------------------------------------------------------------------------------------------
 
-# The object `x` of every process, in their order; that of this process is `x` itself.
-function _allgather_objects(transport::PartitionTransport, x)
-    _nprocesses(transport) == 1 && return Any[x]
+function _to_bytes(x)
     buffer = IOBuffer()
     serialize(buffer, x)
-    messages = _allgather_bytes(transport, take!(buffer))
-    return Any[q == _process(transport) ? x : deserialize(IOBuffer(message)) for (q, message) in enumerate(messages)]
+    return take!(buffer)
+end
+_from_bytes(bytes) = deserialize(IOBuffer(bytes))
+
+# The object `x` of every process, in their order; that of this process is `x` itself. Collective, for small objects.
+function _allgather_objects(transport::PartitionTransport, x)
+    _nprocesses(transport) == 1 && return Any[x]
+    messages = _allgather_bytes(transport, _to_bytes(x))
+    return Any[q == _process(transport) ? x : _from_bytes(message) for (q, message) in enumerate(messages)]
 end
 
-# ---- checks ----------------------------------------------------------------------------------------------------------------------
+# The object `x` of process 1, in every process. Collective.
+function _broadcast_object(transport::PartitionTransport, x)
+    _nprocesses(transport) == 1 && return x
+    is_first = _process(transport) == 1
+    bytes = _broadcast_bytes(transport, is_first ? _to_bytes(x) : UInt8[])
+    return is_first ? x : _from_bytes(bytes)
+end
 
-function _check_processes(transport::PartitionTransport, plan)
-    _nprocesses(transport) == 1 && return nothing
-    isempty(plan.boards) || throw(ArgumentError(
-        "partition: connections that read rates are not supported with several processes: the rates of all partitions are needed in every step. Use one process"))
-    turnovers = unique(nameof(typeof(c.param)) for c in plan.conns if partition_layout(c).sends isa SendsReduction)
-    isempty(turnovers) || throw(ArgumentError(
-        "partition: $(join(turnovers, ", ")) moves synapses between partitions: not supported with several processes. Use one process"))
-
-    digests = _allgather_objects(transport, _model_digest(plan))
-    differing = findall(!=(first(digests)), digests)
-    isempty(differing) || throw(ArgumentError(
-        "partition: the model, the options or the random stream of process(es) $differing differ from those of process 1. Every process must build the same " *
-        "model with the same arguments: call `Random.seed!` with the same seed in all of them before the model is built"))
+# In process 1, the object `x` of every process, in their order; `nothing` in the others. Collective.
+function _gather_objects(transport::PartitionTransport, x)
+    _process(transport) == 1 && return Any[q == 1 ? x : _from_bytes(_receive_bytes(transport, q)) for q in 1:_nprocesses(transport)]
+    _send_bytes(transport, _to_bytes(x), 1)
     return nothing
-end
-
-# Number that differs between two models with other connections, sizes, options or random stream.
-function _model_digest(plan)
-    (; pops, conns, stims, slices, dt, exchange, D, streams, time) = plan
-    arrays(x) = Any[getfield(x, f) for f in (:colptr, :I, :W) if hasfield(typeof(x), f)]
-    return hash((dt, exchange, D, streams, get_time(time), _stream_words(copy(Random.default_rng())), [Int(p.N) for p in pops],
-                 map(arrays, conns), map(arrays, stims), [[(length(r), first(r), last(r)) for r in lists] for lists in slices]))
 end
 
 # ---- cores of the workers --------------------------------------------------------------------------------------------------------

@@ -136,11 +136,12 @@ end
 
 # The `perturbation!` of a condition that runs at the same time as others: it also ends the run after an interrupt.
 function _stoppable(perturbation!, is_stopped)
-    return function (; kwargs...)
+    function call(; kwargs...)                              # with a name: Julia 1.13.5 reads `function (; kwargs...)` as `function (kwargs...)`
         is_stopped[] && throw(WorkerAborted())
         perturbation! === nothing || perturbation!(; kwargs...)
         return nothing
     end
+    return call
 end
 
 # Put the records of the copies in the archive of the model, in order, up to the first condition that failed.

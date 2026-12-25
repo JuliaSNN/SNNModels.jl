@@ -35,16 +35,34 @@ SNNModels._allgather!(t::MPITransport, received::Vector{Int32}, sent::Vector{Int
 SNNModels._allgatherv!(t::MPITransport, received::Vector{Int32}, sent::Vector{Int32}, n::Int, lengths::Vector{Int32}) =
     MPI.Allgatherv!(MPI.Buffer(sent, Cint(n), MPI.Datatype(Int32)), MPI.VBuffer(received, lengths), t.comm)
 
-# One process after the other, in pieces that the 32-bit counts of MPI can hold.
-function SNNModels._allgather_bytes(t::MPITransport, bytes::Vector{UInt8}; piece = 2^30)
-    lengths = MPI.Allgather(length(bytes), t.comm)
-    return map(0:(t.size-1)) do root
-        message = root == t.rank ? bytes : Vector{UInt8}(undef, lengths[root+1])
-        for first in 1:piece:length(message)
-            MPI.Bcast!(view(message, first:min(first + piece - 1, length(message))), t.comm; root)
-        end
-        message
-    end
+# The counts of MPI are 32-bit numbers: long messages go in pieces.
+const PIECE = 2^30
+_pieces(bytes) = (view(bytes, first:min(first + PIECE - 1, length(bytes))) for first in 1:PIECE:length(bytes))
+
+# The bytes of the process with the rank `root`.
+function _broadcast(t::MPITransport, bytes::Vector{UInt8}, root::Int)
+    count = [length(bytes)]
+    MPI.Bcast!(count, t.comm; root)
+    message = root == t.rank ? bytes : Vector{UInt8}(undef, only(count))
+    foreach(piece -> MPI.Bcast!(piece, t.comm; root), _pieces(message))
+    return message
+end
+
+SNNModels._broadcast_bytes(t::MPITransport, bytes::Vector{UInt8}) = _broadcast(t, bytes, 0)
+SNNModels._allgather_bytes(t::MPITransport, bytes::Vector{UInt8}) = map(root -> _broadcast(t, bytes, root), 0:(t.size-1))
+
+function SNNModels._send_bytes(t::MPITransport, bytes::Vector{UInt8}, q::Int)
+    MPI.Send([length(bytes)], t.comm; dest = q - 1, tag = 0)
+    foreach(piece -> MPI.Send(piece, t.comm; dest = q - 1, tag = 1), _pieces(bytes))
+    return nothing
+end
+
+function SNNModels._receive_bytes(t::MPITransport, q::Int)
+    count = [0]
+    MPI.Recv!(count, t.comm; source = q - 1, tag = 0)
+    bytes = Vector{UInt8}(undef, only(count))
+    foreach(piece -> MPI.Recv!(piece, t.comm; source = q - 1, tag = 1), _pieces(bytes))
+    return bytes
 end
 
 function SNNModels._abort_processes(t::MPITransport, exception, trace)

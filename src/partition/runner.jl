@@ -249,6 +249,7 @@ function _check_request(pm::PartitionedModel, nsteps::Int, plastic, workers, pin
     # the checks of a run of the serial simulation
     grid = _time_grid(pm.dt)
     _check_run(pm.time, nsteps, grid...)
+    _holds_model(pm) || return nothing                    # what follows reads the original components
     pm.nparts == 1 && _check_run_components(pm.pops, pm.conns, pm.stims)
     _check_float32_times(pm.stims, grid[1])
     _check_step_and_rates(pm.pops, pm.stims, grid[1])
@@ -330,7 +331,10 @@ function run_partitioned!(pm::PartitionedModel, nsteps::Integer; plastic::Bool =
                           merge::Bool = true, seed = nothing, duration = _elapsed(nsteps, _time_grid(pm.dt)...), perturbation! = nothing, pbar::Bool = false,
                           neurons_per_thread = nothing, flush_subnormals::Bool = true)
     nsteps = max(Int(nsteps), 0)                          # a negative duration is no run, as in the serial simulation
-    _check_request(pm, nsteps, plastic, workers, pin, perturbation!, pbar, neurons_per_thread)
+    _share_clock!(pm)
+    _in_agreement(pm.processes.transport, (; nsteps, plastic, merge, seed, pinned = pin !== false)) do
+        _check_request(pm, nsteps, plastic, workers, pin, perturbation!, pbar, neurons_per_thread)
+    end
     seed === nothing || foreach(part -> _seed_streams!(part, Int(seed)), pm.parts)
     nsteps == 0 && return 0.0
 
@@ -338,11 +342,9 @@ function run_partitioned!(pm::PartitionedModel, nsteps::Integer; plastic::Bool =
     caller_rng = copy(Random.default_rng())
     try
         pm.nparts == 1 && return _run_unsplit!(pm, nsteps, duration, plastic, pbar, perturbation!, flush_subnormals)
-        return _run_split!(pm, nsteps, duration, Int(workers), plastic, pin, merge, pbar, perturbation!, flush_subnormals)
-    catch e
-        # the other processes wait in a collective call, or will
-        _nprocesses(pm) == 1 || _abort_processes(pm.processes.transport, e, catch_backtrace())
-        rethrow()
+        return _or_abort(pm.processes.transport) do
+            _run_split!(pm, nsteps, duration, Int(workers), plastic, pin, merge, pbar, perturbation!, flush_subnormals)
+        end
     finally
         copy!(Random.default_rng(), caller_rng)
     end

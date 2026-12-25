@@ -20,25 +20,51 @@ The cost of both is proportional to the samples and spikes of the run, not to th
     _open_records!(pm, nsteps, duration)
 
 Before a run of `nsteps` steps: size the buffers of the original populations as the serial simulation does for `duration` (ms), extend those that
-would overflow during the run, and point the dense records of the slices to their rows.
+would overflow during the run, and point the dense records of the slices to their rows. The partitions of the other processes write into buffers of their own, with room
+for the samples of this run, which go to process 1 at its end.
 """
 function _open_records!(pm::PartitionedModel, nsteps::Int, duration)
     components = _recorded_components(pm)
-    _drop_cleared_spikes!(pm)                            # a cleared record can be told until its buffer is allocated again
-    clock = ClockReading(pm.parts[1].time)
-    foreach(component -> _follow_records!(component.original, clock, get_time(pm.parts[1].time)), components)
-    _allocate_records!(pm.pops, pm.conns, pm.stims, pm.dt, duration)
-    for (; original, variables, forms) in components, variable in variables
-        variable.dense && _ensure_samples!(original, variable.key, pm.parts[1].time, nsteps)
+    opened = _broadcast_object(pm.processes.transport, _holds_model(pm) ? _open_originals!(pm, components, nsteps, duration) : nothing)
+    for (c, (; original, variables, forms)) in enumerate(components), variable in variables
+        settings = opened.variables[(c, variable.key)]
         for (form, rows) in zip(forms, view(variable.rows, pm.processes.own))
-            rows === nothing || _open_rows!(form, original, variable, rows)
+            rows === nothing && continue
+            buffer = !variable.dense ? nothing : _holds_model(pm) ? _sample_rows(variable.role, original.records[variable.key], rows) :
+                     _buffer_of_rows(variable.role, settings, rows)
+            _open_rows!(form, variable, settings, buffer)
         end
     end
     for part in pm.parts, (i, log) in part.firelogs
-        log.end_time = get(pm.pops[i].records[:end_time], :fire, NaN)
+        (; is_cleared, end_time, allocated) = opened.fire[i]
+        is_cleared && _clear_log!(log)
+        log.end_time = end_time
+        _reserve_log!(log, allocated ÷ pm.nparts, nsteps)
     end
-    foreach(part -> _reserve_logs!(part, pm, nsteps), pm.parts)
     return nothing
+end
+
+# Prepare the records of the original components for a run. Returns what the partitions, also those of other processes, have to know of them: the state of the record of
+# every variable, by the position of its component, and that of the spikes of every population.
+function _open_originals!(pm::PartitionedModel, components, nsteps::Int, duration)
+    is_cleared = map(_is_fire_cleared, pm.pops)          # can be told until the buffer is allocated again
+    clock = ClockReading(pm.parts[1].time)
+    foreach(component -> _follow_records!(component.original, clock, get_time(pm.parts[1].time)), components)
+    _allocate_records!(pm.pops, pm.conns, pm.stims, pm.dt, duration)
+
+    states = Dict{Tuple{Int,Symbol},Any}()
+    for (c, (; original, variables)) in enumerate(components), variable in variables
+        (; key, dense) = variable
+        dense && _ensure_samples!(original, key, pm.parts[1].time, nsteps)
+        records = original.records
+        buffer = dense ? (; allocated = records[:meta][:allocated][key], period = records[:meta][:period][key], size = size(records[key])) : (;)
+        states[(c, key)] = (; sr = records[:sr][key], end_time = get(records[:end_time], key, NaN), buffer...)
+    end
+    fire = map(pm.pops, is_cleared) do pop, is_cleared
+        :fire in get(pop.records, :data, ()) || return (; is_cleared, end_time = NaN, allocated = 0)
+        (; is_cleared, end_time = Float64(get(pop.records[:end_time], :fire, NaN)), allocated = Int(get(pop.records[:meta][:allocated], :fire, 0)))
+    end
+    return (; variables = states, fire)
 end
 
 """
@@ -69,15 +95,9 @@ function _check_same_monitors(original, settings)
     return nothing
 end
 
-# Forget the spikes not yet merged whose record was cleared by the user (`clear_records!`, or `clear_monitor!` and `monitor!`). Every run
-# allocates at least one slot in the `:fire` buffer of the original population, so an empty buffer means that it was cleared since.
-function _drop_cleared_spikes!(pm::PartitionedModel)
-    for part in pm.parts, (i, log) in part.firelogs
-        records = pm.pops[i].records
-        haskey(records, :fire) && !isempty(records[:fire][:times_buf]) || _clear_log!(log)
-    end
-    return nothing
-end
+# Whether the `:fire` record of a population was cleared by the user (`clear_records!`, or `clear_monitor!` and `monitor!`), with which the spikes not yet merged are to be
+# forgotten. Every run allocates at least one slot in its buffer, so an empty buffer means that it was cleared since.
+_is_fire_cleared(pop) = !(haskey(pop.records, :fire) && !isempty(pop.records[:fire][:times_buf]))
 
 # Room in the buffer of `key` for the samples of the next `nsteps` steps.
 function _ensure_samples!(pop, key::Symbol, T::Time, nsteps::Int)
@@ -90,20 +110,19 @@ function _ensure_samples!(pop, key::Symbol, T::Time, nsteps::Int)
     return nothing
 end
 
-# Prepare the record of `variable` in the slice `q`, which writes the rows `rows` of every sample.
-function _open_rows!(form, pop, variable::MonitoredVariable, rows)
+# Prepare the record of `variable` in a slice. The record of the original component is in the state `settings`; `buffer` takes the samples, if they are dense.
+function _open_rows!(form, variable::MonitoredVariable, settings, buffer)
     (; key) = variable
     q = _recorder_of(form, key)
     if variable.dense
-        q.records[key] = _sample_rows(variable.role, pop.records[key], rows)
-        for setting in (:allocated, :period)
-            q.records[:meta][setting][key] = pop.records[:meta][setting][key]
-        end
+        q.records[key] = buffer
+        q.records[:meta][:allocated][key] = settings.allocated
+        q.records[:meta][:period][key] = settings.period
     else
-        q.records[:sr][key] = pop.records[:sr][key]
+        q.records[:sr][key] = settings.sr
     end
     q.records[:start_time][key] = NaN                    # first sample of this run
-    q.records[:end_time][key] = get(pop.records[:end_time], key, NaN)       # the sample at time 0 is not taken twice
+    q.records[:end_time][key] = settings.end_time        # the sample at time 0 is not taken twice
     return nothing
 end
 
@@ -112,15 +131,19 @@ _sample_rows(::PerNeuron, buffer, r) = view(buffer, r, ntuple(_ -> Colon(), ndim
 _sample_rows(::PerNeuronColumn, buffer, r) = view(buffer, ntuple(_ -> Colon(), ndims(buffer) - 2)..., r, :)
 _sample_rows(::Shared, buffer, r) = buffer
 
-# Room for the spikes that the buffers of the original populations expect, shared equally among the partitions.
-function _reserve_logs!(part::Partition, pm::PartitionedModel, nsteps::Int)
-    for (i, log) in part.firelogs
-        expected = get(pm.pops[i].records[:meta][:allocated], :fire, 0) ÷ pm.nparts
-        # more capacity, so that the loop does not allocate; the lengths are unchanged
-        reserve!(x, n) = sizehint!(x, length(x) + n; shrink = false)
-        reserve!(log.neurons, expected)
-        foreach(x -> reserve!(x, min(expected, nsteps + 1)), (log.steps, log.times, log.last))
-    end
+# Buffer for the rows `r` alone, with room for as many samples as are free in that of the original component.
+function _buffer_of_rows(role, settings, r)
+    sizes = settings.size[1:(end-1)]                     # of a sample
+    rows = role isa PerNeuron ? (length(r), sizes[2:end]...) : role isa PerNeuronColumn ? (sizes[1:(end-1)]..., length(r)) : sizes
+    return Array{Float32}(undef, rows..., settings.allocated)
+end
+
+# Room for `expected` more spikes, the share of a partition of those that the buffer of the population expects.
+function _reserve_log!(log::FireLog, expected::Int, nsteps::Int)
+    # more capacity, so that the loop does not allocate; the lengths are unchanged
+    reserve!(x, n) = sizehint!(x, length(x) + n; shrink = false)
+    reserve!(log.neurons, expected)
+    foreach(x -> reserve!(x, min(expected, nsteps + 1)), (log.steps, log.times, log.last))
     return nothing
 end
 
@@ -145,11 +168,13 @@ _record_first_sample!(x, T::Time) = isempty(getfield(x, :records)) ? nothing : (
 # After a run: the samples taken by the partitions become part of the records of the original populations. The times of the `:fire` record
 # are set here too, whether its spikes are merged now or later.
 function _close_records!(pm::PartitionedModel)
+    components = _recorded_components(pm)
+    remote = _records_of_other_processes(pm, components)
+    _holds_model(pm) || return _empty_records!(pm, components)
+
     for (i, log) in first(pm.parts).firelogs             # all the partitions logged the same steps
         _extend_sample_times!(pm.pops[i], :fire, log.start_time, log.end_time)
     end
-    components = _recorded_components(pm)
-    remote = _records_of_other_processes(pm, components)
     for (c, (; original, variables, forms)) in enumerate(components), variable in variables
         records = Vector{Any}(undef, pm.nparts)
         records[pm.processes.own] = [_recorder_of(form, variable.key).records for form in forms]
@@ -158,33 +183,45 @@ function _close_records!(pm::PartitionedModel)
             variable.dense && records[p] !== nothing && _write_rows!(original, variable, records[p], variable.rows[p])
         end
         _close_variable!(original, variable, records)
-        # a view of the whole buffer must not travel with the partition to the other processes (`_in_one_process`); the next run makes it again
-        _nprocesses(pm) > 1 && variable.dense && foreach(record -> record[variable.key] = Float32[], records[pm.processes.own])
     end
     clock = pm.parts[1].time                             # the time of the last recorded step
     foreach(component -> _follow_records!(component.original, ClockReading(clock), get_time(clock)), components)
     return nothing
 end
 
-# The samples that the partitions of the other processes took in this run: partition => ((position of the component, variable) => record). The records have
-# the entries that `_close_variable!` reads. Collective.
+# In process 1, the samples that the partitions of the other processes took in this run: partition => ((position of the component, variable) => record). The records
+# have the entries that `_close_variable!` reads. Collective.
 function _records_of_other_processes(pm::PartitionedModel, components)
-    (_nprocesses(pm) == 1 || all(component -> isempty(component.variables), components)) && return Pair{Int,Dict{Tuple{Int,Symbol},Any}}[]
-    own = map(enumerate(pm.processes.own)) do (k, p)
-        held = Dict{Tuple{Int,Symbol},Any}()
-        for (c, (; original, variables, forms)) in enumerate(components), variable in variables
-            variable.rows[p] === nothing && continue
-            (; key) = variable
-            records = _recorder_of(forms[k], key).records
-            left = variable.dense ? records[:meta][:allocated][key] : 0
-            samples = variable.dense ? Array(_samples_of_run(records[key], original.records[:meta][:allocated][key], left)) : records[key]
-            held[(c, key)] = Dict{Symbol,Any}(:meta => Dict(:allocated => Dict(key => left)), key => samples, :start_time => Dict(key => records[:start_time][key]),
-                                              :end_time => Dict(key => get(records[:end_time], key, NaN)))
-        end
-        p => held
+    none = Pair{Int,Dict{Tuple{Int,Symbol},Any}}[]
+    (_nprocesses(pm) == 1 || all(component -> isempty(component.variables), components)) && return none
+    own = _holds_model(pm) ? none : [p => _samples_to_send(components, k, p) for (k, p) in enumerate(pm.processes.own)]
+    processes = _gather_objects(pm.processes.transport, own)
+    return processes === nothing ? none : reduce(vcat, processes)
+end
+
+# The samples of the `k`-th partition of this process, which is partition `p` of the model.
+function _samples_to_send(components, k::Int, p::Int)
+    held = Dict{Tuple{Int,Symbol},Any}()
+    for (c, (; variables, forms)) in enumerate(components), variable in variables
+        variable.rows[p] === nothing && continue
+        (; key) = variable
+        records = _recorder_of(forms[k], key).records
+        left = variable.dense ? records[:meta][:allocated][key] : 0
+        samples = variable.dense ? Array(_samples_of_run(records[key], size(records[key], ndims(records[key])), left)) : records[key]
+        held[(c, key)] = Dict{Symbol,Any}(:meta => Dict(:allocated => Dict(key => left)), key => samples, :start_time => Dict(key => records[:start_time][key]),
+                                          :end_time => Dict(key => get(records[:end_time], key, NaN)))
     end
-    processes = _allgather_objects(pm.processes.transport, own)
-    return reduce(vcat, (parts for (q, parts) in enumerate(processes) if q != _process(pm.processes.transport)))
+    return held
+end
+
+# The samples of this process have been sent.
+function _empty_records!(pm::PartitionedModel, components)
+    for (; variables, forms) in components, variable in variables, (form, rows) in zip(forms, view(variable.rows, pm.processes.own))
+        rows === nothing && continue
+        records = _recorder_of(form, variable.key).records
+        variable.dense ? (records[variable.key] = Float32[]) : empty!(records[variable.key])
+    end
+    return nothing
 end
 
 # The samples of a dense buffer that were written since `before` were free, when `left` are.
@@ -248,23 +285,25 @@ original records during the run and need no merge. Spikes whose record was clear
 discarded, as the rest of the record. Spikes of partitions that are out of date or failed (see [`run_partitioned!`](@ref)) are an `ArgumentError`.
 """
 function merge_records!(pm::PartitionedModel)
+    _share_clock!(pm)
     is_empty(part) = all(((_, log),) -> isempty(log.neurons), part.firelogs)
-    pm.status === :ready && all(is_empty, pm.parts) && return nothing
-    _check_is_current(pm, "merge_records!")
-    _is_reset(pm) ? _take_reset!(pm) : _merge_logs!(pm)
+    _nprocesses(pm) == 1 && pm.status === :ready && all(is_empty, pm.parts) && return nothing
+    _in_agreement(() -> _check_is_current(pm, "merge_records!"), pm.processes.transport)
+    _or_abort(() -> _is_reset(pm) ? _take_reset!(pm) : _merge_logs!(pm), pm.processes.transport)
     return nothing
 end
 
+# With several processes the logs go to process 1. They are emptied in all of them.
 function _merge_logs!(pm::PartitionedModel)
-    _drop_cleared_spikes!(pm)
     isempty(first(pm.parts).firelogs) && return nothing                # the same in all partitions
     all_logs = _from_all_partitions(part -> part.firelogs, pm)
-    for (i, pop) in enumerate(pm.pops)
-        logs = FireLog[log for firelogs in all_logs for (k, log) in firelogs if k == i]
-        isempty(logs) && continue
-        :fire in get(pop.records, :data, ()) && _append_spikes!(pop, logs, _in_order(pm.slices[i]))
-        foreach(_clear_log!, logs)
+    if all_logs !== nothing
+        for (i, pop) in enumerate(pm.pops)
+            logs = FireLog[log for firelogs in all_logs for (k, log) in firelogs if k == i]
+            isempty(logs) || _is_fire_cleared(pop) || _append_spikes!(pop, logs, _in_order(pm.slices[i]))
+        end
     end
+    foreach(part -> foreach(((_, log),) -> _clear_log!(log), part.firelogs), pm.parts)
     return nothing
 end
 

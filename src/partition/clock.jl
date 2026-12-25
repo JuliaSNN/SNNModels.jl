@@ -34,7 +34,7 @@ if `reset_time!(model)` has not shifted them already.
 function _take_reset!(pm::PartitionedModel)
     _is_reset(pm) || return nothing
     before, after = ClockReading(pm.parts[1].time), ClockReading(pm.time)
-    foreach(component -> _follow_records!(component, after, after.time), Iterators.flatten((pm.pops, pm.conns, pm.stims)))
+    _holds_model(pm) && foreach(component -> _follow_records!(component, after, after.time), Iterators.flatten((pm.pops, pm.conns, pm.stims)))
 
     # the steps are counted from 0 again: the spikes logged before go into the records first
     foreach(part -> foreach(((_, log),) -> _shift_log!(log, before.time), part.firelogs), pm.parts)

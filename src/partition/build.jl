@@ -138,21 +138,24 @@ follows the same rules as with several partitions (see "Random numbers").
 - `transport`: [`mpi_transport`](@ref)`()` spreads the partitions over the processes of an MPI program. See "Several processes".
 
 # Several processes
-Every process runs the same program: it builds the same model from the same seed, calls `partition` with the same arguments, and holds the partitions of one
-contiguous range of `1:nparts` (as many as its share), which it runs on as many threads. A different model, option or random stream in one of them is an
-`ArgumentError`. The results do not depend on the number of processes.
+Every process runs the same program, and calls `partition` with the same arguments except the model: process 1 (rank 0) builds the model and gives it, the others give
+`nothing`. Every process then holds the partitions of one contiguous range of `1:nparts` (as many as its share), which it runs on as many threads. The results do not
+depend on the number of processes. The model is in the memory of process 1 only, which cuts the partitions a few at a time and sends them to the others.
 
 The calls `partition`, `sim!`, `train!`, [`merge_records!`](@ref), [`merged_weights`](@ref) and [`gather!`](@ref) are collective: all processes must make them, in the same
-order. After a run the records of the original populations are complete in every process, after `gather!` the whole model is. An error during a run stops all processes.
+order. The results are in process 1: after a run the records of the original populations, after `gather!` the whole model (process 1 then holds the partitions of all
+processes too, for the time of the call), and the value of `merged_weights`, which is `nothing` in the others. What is done to the model between two runs
+(`reset_time!`, `clear_records!`) is done in process 1. An `ArgumentError` in one process is thrown in all; an error during a run stops all processes. A function in
+the parameters of the model, e.g. the rate of a `PoissonVariable`, must be defined in every process, not only where the model is built.
 
 The processes exchange their spikes once per period, so `exchange = :block` is the mode to use; with `:in_step` they do it at every step. Connections of rate units, a
-turnover rule, `perturbation!` and `pbar` are refused with an `ArgumentError`. Every process needs the memory of the whole model during the construction.
+turnover rule, `perturbation!` and `pbar` are refused with an `ArgumentError`.
 
 ```julia
 using SNNModels, MPI                   # mpirun -n 4 julia -t 8 script.jl
-Random.seed!(1)
-model = ...
-pm = partition(model, 32; dt = 0.1ms, exchange = :block, streams = :independent, transport = mpi_transport())
+transport = mpi_transport()
+model = MPI.Comm_rank(MPI.COMM_WORLD) == 0 ? build_model() : nothing
+pm = SNNModels.partition(model, 32; dt = 0.125ms, exchange = :block, streams = :independent, transport)
 train!(pm, 10s)
 ```
 
@@ -246,19 +249,29 @@ gather!(pm)                       # the model has the state after 1 s
 function partition(P::AbstractVector, C::AbstractVector, S::AbstractVector, nparts::Integer;
                    dt, exchange::Symbol = :in_step, D = :auto, streams::Symbol = :replay, align::Integer = 16, assignment = nothing,
                    time = Time{_model_float(P)}(), transport::PartitionTransport = OneProcess())
+    make_plan() = _checked_plan(P, C, S, nparts; dt, exchange, D, streams, align, assignment, time)
+    _nprocesses(transport) == 1 || return _partition_in_processes(() -> _holds_model(transport) ? make_plan() : _refuse_model(), transport, Int(nparts),
+                                                                  _shared_options(nparts, dt, exchange, D, streams, align))
+    nparts == 1 || return _split_model(make_plan())
+
+    _check_streams(streams)
+    _check_exchange(exchange)
+    _check_state_is_whole(time, "partition")
+    assignment === nothing || _assigned_neurons(P, nparts, assignment)
+    return _unsplit_model(P, C, S, float_type(typeof(time))(dt), exchange, streams, time)
+end
+
+# The plan of a model with several partitions, for the arguments of `partition`.
+function _checked_plan(P, C, S, nparts; dt, exchange, D, streams, align, assignment, time)
     dt = float_type(typeof(time))(dt)
     _check_streams(streams)
     _check_exchange(exchange)
     _check_state_is_whole(time, "partition")
     assigned = assignment === nothing ? nothing : _assigned_neurons(P, nparts, assignment)
-    nparts >= _nprocesses(transport) || ProcessGroup(transport, Int(nparts))              # refuses
-    nparts == 1 && return _unsplit_model(P, C, S, dt, exchange, streams, time)
-
     slices = assigned === nothing ? _aligned_slices(P, nparts, align) : assigned
     plan = _plan_partition(P, C, S, slices; dt, exchange, D, streams, time)
-    _check_processes(transport, plan)
-    _process(transport) == 1 && _warn_inexact_slices(plan.pops, slices)
-    return _split_model(plan, transport)
+    _warn_inexact_slices(plan.pops, slices)
+    return plan
 end
 
 _aligned_slices(P, nparts, align) = Vector{NeuronList}[_slices(Int(p.N), nparts, align) for p in P]
@@ -343,41 +356,55 @@ _monitors_of_stimulus(s, index, pops, slices) = _is_monitored(s) ? _stimulus_mon
 # Position, among the stimuli that are not empty, of every stimulus of the model; 0 for an empty one.
 _positions_of_stimuli(S) = (n = 0; Int[s isa EmptyStimulus ? 0 : (n += 1) for s in S])
 
-# The partitioned model of a plan (`_plan_partition`). The components of the model are only read.
+# The partitioned model of a plan (`_plan_partition`). The components of the model are only read. With several processes this is process 1, which sends the others what
+# the partitions have in common, and then their partitions (`_receive_model`).
 function _split_model(plan, transport::PartitionTransport = OneProcess())
-    (; pops, conns, stims, slices, index, sources, in_order, dt, exchange, D, streams, time) = plan
+    (; pops, conns, stims, slices, index, sources, dt, exchange, D, streams, time) = plan
     nparts = length(first(slices))
     group = ProcessGroup(transport, nparts, length(sources), D)
-    outboxes = [[Outbox(r, D) for r in slices[i]] for i in sources]
+    common = (; nparts, exchange, streams, D, dt, plan.stim_slots, slices, sources, plan.in_order, plan.monitors, monitor_settings = map(_monitor_settings, pops),
+              plan.conn_monitors, conn_monitor_settings = map(_monitor_settings, conns), plan.stim_monitors,
+              stim_monitor_settings = map(_monitor_settings, stims), plan.layouts, plan.conn_layouts, time)
 
     # the constructors draw identifiers from the stream of the caller: it is saved first and restored at the end
     rng = copy(Random.default_rng())
     shift = exchange === :block ? D : 0
     parts, turnovers = try
-        network = (; plan..., delays = Dict(c.id => _delay_for_slices(c, dt, shift) for c in conns if _is_transmitting(c)),
-                   updates = Dict(c.id => (W = copy(c.W), columns = _balanced_columns(c.colptr, nparts)) for c in conns if c isa RateSynapse))
-        built = _build_on_workers(group) do p
-            part = _build_partition(network, p, dt, time, rng, streams)
-            p == first(group.own) && _check_wiring(network, part)           # the same for all partitions
-            part
+        _or_abort(transport) do
+            _broadcast_object(transport, common)
+            cores = _worker_cores(group, _building_workers(group.own), :auto)
+            network = (; plan..., delays = Dict(c.id => _delay_for_slices(c, dt, shift) for c in conns if _is_transmitting(c)),
+                       updates = Dict(c.id => (W = copy(c.W), columns = _balanced_columns(c.colptr, nparts)) for c in conns if c isa RateSynapse))
+            build(p) = _build_partition(network, p, dt, time, rng, streams)
+            built = _build_on_workers(group.own, cores) do p
+                part = build(p)
+                p == 1 && _check_wiring(network, part)           # the same for all partitions
+                part
+            end
+            _send_partitions(build, group)
+            (built, _whole_turnovers(conns, slices, index, sources, first(built), dt))
         end
-        (built, _whole_turnovers(conns, slices, index, sources, first(built), dt))
     finally
         copy!(Random.default_rng(), rng)
     end
-    return PartitionedModel(nparts, exchange, streams, D, dt, parts, pops, conns, stims, plan.stim_slots, slices, sources, outboxes, in_order, turnovers,
-                            plan.monitors, map(_monitor_settings, pops), plan.conn_monitors, map(_monitor_settings, conns), plan.stim_monitors,
-                            map(_monitor_settings, stims), plan.layouts, plan.conn_layouts, time, 0, Bool[], :ready, time.nruns, false, false, group)
+    return _partitioned_model(common, group, parts, turnovers, pops, conns, stims)
 end
 
-# `build(p)` for the partitions of this process, in their order. Every partition is built on the core on which a run with one worker per partition computes it: the
-# system puts a page of memory next to the core that first writes it, and the memory of another socket is slower. Inside a worker of another run, which cannot
-# wait for the threads, the calling thread builds all of them.
-function _build_on_workers(build, group::ProcessGroup)
-    n = length(group.own)
-    workers = min(n, Threads.nthreads())
-    cores = _worker_cores(group, workers, :auto)             # collective
-    workers > 1 && !get(task_local_storage(), :is_partition_worker, false) || return map(build, group.own)
+# `common`: what is the same in all processes; `pops`, `conns`, `stims`: the components of the model, or their stand-ins (`processes.jl`).
+function _partitioned_model(common, group::ProcessGroup, parts, turnovers, pops, conns, stims)
+    (; nparts, exchange, streams, D, dt, stim_slots, slices, sources, in_order, layouts, conn_layouts, time) = common
+    outboxes = [[Outbox(r, D) for r in slices[i]] for i in sources]
+    return PartitionedModel(nparts, exchange, streams, D, dt, parts, pops, conns, stims, stim_slots, slices, sources, outboxes, in_order, turnovers,
+                            common.monitors, common.monitor_settings, common.conn_monitors, common.conn_monitor_settings, common.stim_monitors,
+                            common.stim_monitor_settings, layouts, conn_layouts, time, 0, Bool[], :ready, time.nruns, false, false, group)
+end
+
+# `build(p)` for the `partitions`, in their order. Every partition is built on the core on which a run with one worker per partition computes it: the system puts a
+# page of memory next to the core that first writes it, and the memory of another socket is slower. Inside a worker of another run, which cannot wait for the
+# threads, the calling thread builds all of them.
+function _build_on_workers(build, partitions, cores::Vector{Int})
+    n, workers = length(partitions), _building_workers(partitions)
+    workers > 1 && !get(task_local_storage(), :is_partition_worker, false) || return map(build, partitions)
 
     built = Vector{Any}(undef, n)
     assignment = _assign_partitions(n, workers)
@@ -386,7 +413,7 @@ function _build_on_workers(build, group::ProcessGroup)
             affinity = _pin_worker!(_place_of_thread(), cores)
             try
                 for k in assignment[w]
-                    built[k] = build(group.own[k])
+                    built[k] = build(partitions[k])
                 end
             finally
                 _set_thread_affinity!(affinity)
@@ -395,6 +422,7 @@ function _build_on_workers(build, group::ProcessGroup)
     end
     return identity.(built)
 end
+_building_workers(partitions) = min(length(partitions), Threads.nthreads())
 
 _is_monitored(x) = !isempty(get(x.records, :data, ()))
 

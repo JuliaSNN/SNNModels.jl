@@ -9,10 +9,11 @@ Outputs   `merged_weights` (weights of one connection), `gather!` (the original 
     merged_weights(pm::PartitionedModel, k) -> Vector
 
 Current weights of the `k`-th connection of the model, in the order of the weights of the unsliced synapse (columns by presynaptic neuron,
-ascending postsynaptic index within a column).
+ascending postsynaptic index within a column). With several processes all must call it; process 1 gets the weights, the others `nothing`.
 """
 function merged_weights(pm::PartitionedModel, k::Integer)
     synapses, neurons = _slices_of_synapse(pm, k)
+    synapses === nothing && return nothing
     return _merge_columns(synapses, map(_current_weights, synapses), _column_order(synapses, neurons))
 end
 
@@ -160,15 +161,10 @@ several delays, queues of synapses, with the spikes of the last period in it (`g
 With one partition the model already has this state: only the random stream is set.
 """
 function gather!(pm::PartitionedModel)
+    _nprocesses(pm) > 1 && return _gather_processes!(pm)
     _check_is_current(pm, "gather!")
     if pm.nparts == 1 || !pm.has_run                      # the runs act on the original objects, or nothing has changed
         copy!(Random.default_rng(), first(pm.parts).rng)
-        return pm
-    end
-
-    if _nprocesses(pm) > 1
-        _take_reset!(pm)
-        gather!(_in_one_process(pm))
         return pm
     end
 
@@ -192,6 +188,22 @@ function gather!(pm::PartitionedModel)
 
     update_time!(pm.time, pm.parts[1].time)
     copy!(Random.default_rng(), _stream_after(pm.parts))
+    pm.time.is_in_partitions = false
+    return pm
+end
+
+# The partitions go to process 1, which writes them into the model as in a single process. The stream of the caller is the same in all processes afterwards.
+function _gather_processes!(pm::PartitionedModel)
+    transport = pm.processes.transport
+    _share_clock!(pm)
+    _in_agreement(() -> _check_is_current(pm, "gather!"), transport)
+    _or_abort(transport) do
+        _take_reset!(pm)
+        _merge_logs!(pm)                                  # empties the logs in all processes; `gather!` would empty those of the copies
+        whole = _in_one_process(pm)
+        whole === nothing || gather!(whole)
+        copy!(Random.default_rng(), _broadcast_object(transport, copy(Random.default_rng())))
+    end
     pm.time.is_in_partitions = false
     return pm
 end
