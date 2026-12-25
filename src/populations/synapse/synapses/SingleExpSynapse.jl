@@ -16,8 +16,14 @@ I_{syn} = g_{syn,e}\, g_e\,(V - E_e) + g_{syn,i}\, g_i\,(V - E_i)
 ```
 
 # Integration
-The accumulated input is added to `ge`/`gi`, then one forward Euler step of the decay is
-applied (`ge += -dt ge / τe`, `gi += -dt gi / τi`). The receptor buffers are then zeroed.
+Exact for a decay from one input to the next, at any `dt`. The input ``w`` received in a step enters as the mean over the step of the
+exponential it starts, so that the conductance used in a step is its exact mean over that step and the time integral of the conductance is exactly
+``w\,\tau``:
+```math
+g \leftarrow g\, e^{-dt/\tau} + c\, w, \qquad c = \frac{\tau}{dt}\left(1 - e^{-dt/\tau}\right)
+```
+A unit input therefore appears in `ge` as `c` in the step in which it arrives (0.99 for `τ = 6` ms and 0.88 for `τ = 0.5` ms at
+`dt = 0.125` ms). The receptor buffers are then zeroed.
 
 # Fields
 - `τe::FT = 6ms`: decay time constant of the excitatory conductance (ms).
@@ -42,12 +48,14 @@ SingleExpSynapse
 @snn_kw struct SingleExpSynapse{FT = Float32} <: AbstractSinExpParameter
     ## Synapses
     τe::FT = 6ms # Decay time for excitatory synapses
-    τi::FT = 0.5ms # Rise time for inhibitory synapses
+    τi::FT = 0.5ms # Decay time for inhibitory synapses
     E_i::FT = -75mV # Reversal potential excitatory synapses
     E_e::FT = 0mV # Reversal potential excitatory synapses
     gsyn_e::FT = 1.0 #norm_synapse(τre, τde) # Synaptic conductance for excitatory synapses
     gsyn_i::FT = 1.0 #norm_synapse(τri, τdi) # Synaptic conductance for inhibitory synapses
 end
+
+snn_kw_finalize(::Type{<:SingleExpSynapse}, f::NamedTuple) = _require_positive("SingleExpSynapse", f, :τe, :τi)
 
 """
     SingleExpSynapseVars{VFT} <: AbstractSynapseVariable
@@ -81,9 +89,8 @@ function update_synapses!(
     update_synapses!(p, synapse, receptors, synvars, dt, 1:Int(synvars.N))
 end
 
-# Chunk method: the neurons `rng` only; clears the spike buffers of the same neurons. `@noinline` and a separate clearing
-# loop: as in `CurrentSynapse`.
-@noinline function update_synapses!(
+# Chunk method: the neurons `rng` only; clears the spike buffers of the same neurons.
+function update_synapses!(
     p::P,
     synapse::T,
     receptors::RECT,
@@ -94,11 +101,11 @@ end
     @unpack ge, gi = synvars
     @unpack τe, τi = synapse
     @unpack glu, gaba = receptors
-    @fastmath @inbounds for i ∈ rng
-        ge[i] += glu[i]
-        gi[i] += gaba[i]
-        ge[i] += dt * (-ge[i] / τe)
-        gi[i] += dt * (-gi[i] / τi)
+    # decay over the step and mean over the step of a unit input, the same for all neurons
+    (Ee, ce), (Ei, ci) = _exp_step_mean(eltype(ge), τe, dt), _exp_step_mean(eltype(gi), τi, dt)
+    @inbounds @simd for i ∈ rng
+        ge[i] = Ee * ge[i] + ce * glu[i]
+        gi[i] = Ei * gi[i] + ci * gaba[i]
     end
     z = zero(eltype(glu))
     @inbounds for i ∈ rng

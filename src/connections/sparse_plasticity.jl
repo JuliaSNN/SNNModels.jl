@@ -11,6 +11,9 @@ variable (state) object:
 The state is created by `plasticityvariables(param, Npre, Npost)`. A rule is executed only
 if `any(vars.active)`. Both rules are called only from `train!` (never from `sim!`):
 per step and per connection, `update_traces!` before `forward!`, `plasticity!` after it.
+
+A rule that is switched off (`set_LTP!`, `set_STP!`) learns nothing, but time passes for its state: in every step of `train!`
+`bring_weights_up_to_date!` runs before `forward!` and `idle_step!` after it, instead of the two functions above.
 =#
 
 abstract type LTPVariables <: PlasticityVariables end
@@ -28,6 +31,18 @@ rules (`iSTDPParameter` subtypes), the voltage-based rules `vSTDPParameter` (eve
 """
 abstract type LTPParameter <: PlasticityParameter end
 
+# Values that no rule can use: a time constant that is not positive (or NaN), and Wmin > Wmax. `fields`: the field values of the rule `name`.
+function _check_rule_values(name, fields::NamedTuple)
+    for (key, value) in pairs(fields)
+        startswith(string(key), "τ") || continue
+        all(>(0), value) || throw(ArgumentError("$name: the time constant $key$(value isa Real ? " = $value ms" : "") must be positive"))
+    end
+    haskey(fields, :Wmin) && haskey(fields, :Wmax) && !(fields.Wmin <= fields.Wmax) &&
+        throw(ArgumentError("$name: Wmin = $(fields.Wmin) is above Wmax = $(fields.Wmax)"))
+    return fields
+end
+snn_kw_finalize(T::Type{<:LTPParameter}, fields::NamedTuple) = _check_rule_values(nameof(T), fields)
+
 # `false` for the rules whose weight passes always run serially (vSTDP, iSTDPPotential); the gate of the synapse (`gate_step!`) counts
 # no operations for them
 _rule_threads(::LTPParameter) = true
@@ -42,6 +57,10 @@ modulate the per-synapse efficacy `ρ`, so that a presynaptic spike adds `W[s] *
 target conductance.
 """
 abstract type STPParameter <: PlasticityParameter end
+
+# the weight bounds of the short-term rules are not used: only the time constants are checked
+snn_kw_finalize(T::Type{<:STPParameter}, fields::NamedTuple) =
+    (_check_rule_values(nameof(T), Base.structdiff(fields, NamedTuple{(:Wmin, :Wmax)})); fields)
 
 """
     NoLTP(; active = [false])
@@ -127,6 +146,8 @@ Apply one step of the plasticity rules of the sparse synapse `c`: first the shor
 `plasticity!(c, c.STPParam, c.STPVars, dt, T)` if `any(c.STPVars.active)`, then the long-term
 rule `plasticity!(c, c.LTPParam, c.LTPVars, dt, T)` if `any(c.LTPVars.active)`.
 
+For a rule that is switched off, [`idle_step!`](@ref) runs in its place.
+
 It is called by `train!` after `forward!` of the connection, at every step; `sim!` never
 calls it. The rule-specific methods `plasticity!(c, param::PlasticityParameter,
 variables::PlasticityVariables, dt, T)` update `c.W` (LTP) or `c.ρ` (STP) in place; see the
@@ -140,10 +161,32 @@ function plasticity!(
 ) where {PT<:AbstractSparseSynapse, ST<:AbstractSpikingSynapseParameter}
     _has_rules(c) || return nothing
     _ensure_rule_arrays!(c)   # serial, before the rule kernels fork
-    any(c.STPVars.active) && plasticity!(c, c.STPParam, c.STPVars, dt, T)
-    any(c.LTPVars.active) && plasticity!(c, c.LTPParam, c.LTPVars, dt, T)
+    any(c.STPVars.active) ? plasticity!(c, c.STPParam, c.STPVars, dt, T) : idle_step!(c, c.STPParam, c.STPVars, dt)
+    any(c.LTPVars.active) ? plasticity!(c, c.LTPParam, c.LTPVars, dt, T) : idle_step!(c, c.LTPParam, c.LTPVars, dt)
     return nothing
 end
+
+"""
+    idle_step!(c::AbstractSparseSynapse, param::PlasticityParameter, variables::PlasticityVariables, dt::AbstractFloat)
+
+One step of `train!` for a rule that is switched off: its traces decay as in a step without spikes, and filters of the membrane
+potential go on following it. No weight changes, and the spikes of the step leave no trace. Cost: one multiplication per trace type for
+the lazily decaying traces, a pass over the neurons for the others. The default does nothing (rules without a state that depends on the
+step; `u` and `x` of the event-driven short-term rules relax over the time since the last spike).
+"""
+idle_step!(c, param::PlasticityParameter, variables::PlasticityVariables, dt::AbstractFloat) = nothing
+
+"""
+    bring_weights_up_to_date!(c::AbstractSparseSynapse, variables::PlasticityVariables)
+
+Called before `forward!` in a step of `train!` with the long-term rule switched off, and at the start of a run of `sim!`: write the weight changes that the rule deferred while it
+was on into `c.W`, which `forward!` delivers. The default does nothing; cheap when nothing is pending.
+"""
+bring_weights_up_to_date!(c, variables::PlasticityVariables) = nothing
+
+# The same for any component, once at the start of a run of `sim!`, in which no rule acts.
+bring_weights_up_to_date!(c) = nothing
+bring_weights_up_to_date!(c::AbstractSparseSynapse) = hasfield(typeof(c), :LTPVars) ? bring_weights_up_to_date!(c, c.LTPVars) : nothing
 
 """
     update_traces!(c::AbstractSparseSynapse, param::AbstractSpikingSynapseParameter, dt::AbstractFloat, T::Time)
@@ -164,7 +207,7 @@ function update_traces!(
     _has_rules(c) || return nothing
     _ensure_rule_arrays!(c)
     any(c.STPVars.active) && update_traces!(c, c.STPParam, c.STPVars, dt, T)
-    any(c.LTPVars.active) && update_traces!(c, c.LTPParam, c.LTPVars, dt, T)
+    any(c.LTPVars.active) ? update_traces!(c, c.LTPParam, c.LTPVars, dt, T) : bring_weights_up_to_date!(c, c.LTPVars)
     return nothing
 end
 
@@ -198,7 +241,8 @@ end
 
 Activate (`true`) or deactivate (`false`) the short-term plasticity rule of a sparse synapse
 by setting `c.STPVars.active`. A no-op for connections that are not `AbstractSparseSynapse`.
-Deactivation freezes `ρ` at its current value. Has an effect only under `train!`.
+Deactivation freezes `ρ` at its current value. `u` and `x` relax while the rule is off, and the spikes of that time neither facilitate
+nor depress. Has an effect only under `train!`.
 
 # Example
 ```julia
@@ -220,6 +264,11 @@ end
 Activate (`true`) or deactivate (`false`) the long-term plasticity rule of a sparse synapse
 by setting `c.LTPVars.active`. A no-op for connections that are not `AbstractSparseSynapse`.
 Has an effect only under `train!` (`sim!` never runs plasticity).
+
+While the rule is off in `train!` the weights are constant and transmitted with their current value, and the time counts for the state of the
+rule: the traces decay, the spikes of that time are not added to them and are not learned from later, and the filters of the membrane
+potential (`vSTDPParameter`, `vSTDPDenseParameter`, `iSTDPPotential`) go on following it. `sim!` does not change the state of a rule,
+whether it is on or off: the traces are the same before and after it.
 """
 function set_LTP!(c::AbstractSparseSynapse, state::Bool)
     c.LTPVars.active .= state

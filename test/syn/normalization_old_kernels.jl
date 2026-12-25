@@ -1,6 +1,7 @@
 # Reference copy of the SynapseNormalization kernels of SNNModels <= 2.3.0 (row by row through the transposed index
 # `index`), used by test/syn/normalization_csc.jl and bench/normalisation_bench.jl to check that the CSC-order kernels give
-# the same bits. Test-only: not part of the library.
+# the same bits. Test-only: not part of the library. The weights of these tests are non-negative; the additive update stops a weight at 0, as the
+# library does.
 #
 # `OldNorm` is a NormParam whose step runs these kernels, so that a whole `train!` can use them.
 
@@ -62,7 +63,7 @@ function _old_apply_norm!(W, rowptr, index, μ, additive::Bool)
         m = μ[i]
         if additive
             for j = rowptr[i]:(rowptr[i+1]-1)
-                W[index[j]] += m
+                W[index[j]] = max(W[index[j]] + m, zero(m))
             end
         else
             for j = rowptr[i]:(rowptr[i+1]-1)

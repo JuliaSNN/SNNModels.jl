@@ -18,7 +18,8 @@ time (ms, a `Float64`; compare it with `Float64` times, a threshold such as `k *
 
 # Fields
 - `variables::Dict{Symbol,Any}` (required): arguments passed to `rate`.
-- `rate::Function` (required): `(t::Float64, variables) -> rate`.
+- `rate::Function` (required): `(t::Float64, variables) -> rate`. No input is given while the rate is 0 or negative; a `NaN` or infinite rate
+  stops the run with an `ArgumentError`.
 - `μ::Float32 = 1.0`: increment of the target variable per input spike (units of the target
   variable, e.g. nS for a conductance).
 - `active::Vector{Bool} = [true]`: the stimulus is applied only if `active[1]`.
@@ -50,7 +51,7 @@ receives an independent Poisson spike train of rate `rate`.
 
 # Fields
 - `rate::Float32 = 0`: rate of the Poisson input per target neuron (library units, use
-  `Hz`; e.g. `rate = 10Hz`).
+  `Hz`; e.g. `rate = 10Hz`), finite and not negative.
 - `μ::Float32 = 1.0`: increment of the target variable per input spike.
 - `active::Vector{Bool} = [true]`: the stimulus is applied only if `active[1]`.
 
@@ -70,6 +71,8 @@ PoissonFixed
     active::VBT = [true]
 end
 
+snn_kw_finalize(::Type{<:PoissonFixed}, f::NamedTuple) = (_check_rate("PoissonFixed", f.rate); f)
+
 
 """
     PoissonInterval(; rate, intervals = Vector{Vector{Float64}}([]), μ = 1.0f0, active = [true])
@@ -80,7 +83,7 @@ one interval `int` in `intervals`, and `0` otherwise. A bound that differs from 
 as equal to it.
 
 # Fields
-- `rate::Float32` (required): rate per target neuron while active (use `Hz`).
+- `rate::Float32` (required): rate per target neuron while active (use `Hz`), finite and not negative.
 - `intervals::Vector{Vector{Float64}} = []`: list of `[start, end]` intervals in ms; can be
   replaced at runtime with `set_intervals!`. Stored in `Float64` whatever the precision of the model; bounds given in `Float32` are
   0.125 ms apart above 1048576 ms (17 min), use `Float64` there.
@@ -107,7 +110,9 @@ end
 
 # Bounds given in Float32 are read as their decimal value (`20.3f0` as 20.3 ms), like the spike lists. A `Float64` list is stored as it is and
 # stays shared with the user.
-function snn_kw_finalize(::Type{T}, f::NamedTuple) where {T<:PoissonInterval{<:Any,Vector{Vector{Float64}}}}
+function snn_kw_finalize(::Type{T}, f::NamedTuple) where {T<:PoissonInterval}
+    _check_rate("PoissonInterval", f.rate)
+    T <: PoissonInterval{<:Any,Vector{Vector{Float64}}} || return f
     f.intervals isa Vector{Vector{Float64}} && return f
     return merge(f, (; intervals = _float64_intervals(f.intervals)))
 end
@@ -151,9 +156,11 @@ At every step the rate is read at the current time and the counts are drawn exac
 - `sym::Symbol`: target variable, resolved by `synaptic_target` of the population type
   (e.g. `:ge`/`:glu` and `:gi`/`:gaba` for generalized IF neurons).
 - `param` (required): `PoissonFixed`, `PoissonInterval` or `PoissonVariable`.
-- `neurons = :ALL`: all neurons of `post`; a `Vector{Int}` of indices; or `:p_post` to sample
+- `neurons = :ALL`: all neurons of `post`; a vector of indices; a Boolean mask with one entry per neuron of `post` (`true`: the
+  neuron is targeted); or `:p_post` to sample
   `round(Int, p_post * post.N)` neurons without replacement (if `p_post` is outside
-  `[0, 1]` a warning is emitted and all neurons are used).
+  `[0, 1]` a warning is emitted and all neurons are used). An index outside the population or a mask of another length is an
+  `ArgumentError`. A neuron listed `k` times receives `k` independent spike trains.
 - `comp = nothing`: compartment (multicompartment models, e.g. `:d1`).
 - `p_post = -1`: fraction of targeted neurons, used only with `neurons = :p_post`.
 - remaining keywords (e.g. `name = "Poisson"`, `id`) are forwarded to the struct.
@@ -197,6 +204,9 @@ _logs_writes(::Union{PoissonFixed,PoissonVariable,PoissonInterval}) = true
     inbox::TLT = nothing  # log of the neurons of `post` written (TouchList), if post has a sparse update
 end
 
+# `stimulate!` does not check the indices: they are checked here, against the target variable, for every constructor
+snn_kw_finalize(::Type{<:PoissonStimulus}, f::NamedTuple) =
+    merge(f, (; neurons = _neuron_ids(f.neurons, length(f.g), "PoissonStimulus $(f.name)")))
 
 function PoissonStimulus(
     post::T,
@@ -210,14 +220,12 @@ function PoissonStimulus(
     targets = Dict(:pre => :PoissonStim, :post => post.id)
     g, _ = synaptic_target(targets, post, sym, comp)
     param = convert_precision(param, eltype(g))   # the stimulus has the precision of its target (`float_type`)
-    if neurons == :ALL
-        neurons = eachindex(1:post.N)
-    elseif isa(neurons, Vector{Int})
-        neurons = neurons
-    elseif neurons == :p_post
+    if neurons === :ALL
+        neurons = 1:post.N
+    elseif neurons === :p_post
         if p_post < 0 || p_post > 1
             @warn "p_post should be between 0 and 1. Setting neurons to :ALL."
-            neurons = eachindex(1:post.N)
+            neurons = 1:post.N
         else
             neurons = sample(1:post.N, round(Int, p_post * post.N); replace = false)
         end
@@ -314,6 +322,9 @@ rejection of `Poisson(λ)` draws otherwise.
     end
 end
 
+# A step without input: the rate is 0 or negative. A rate given as a function of time is known only here: `NaN` or infinite is an error.
+@inline _no_input(p, λ) = isfinite(λ) ? nothing : _rate_error(p.name, λ)
+
 """
     stimulate!(p::PoissonStimulus, param::PoissonStimulusParameter, time::Time, dt)
 
@@ -334,7 +345,7 @@ function stimulate!(
 )
     param.active[1] || return nothing
     λ = Float64(get_poisson_rate(param, time) * dt)
-    λ > 0 || return nothing
+    0 < λ < Inf || return _no_input(p, λ)
     μ = param.μ
     @unpack neurons, g, inbox = p
     T = eltype(g)

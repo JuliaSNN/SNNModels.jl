@@ -61,7 +61,8 @@ Neurons targeted by each stimulus of `stim` (a `NamedTuple` of stimuli, e.g. `mo
 
 # Returns
 - A `NamedTuple`, sorted by name, mapping each stimulus `name` to the unique ids of the neurons
-  it targets.
+  it targets. Stimuli with the same `name` (e.g. the default one) share an entry with the neurons of all of them; use
+  `target_neurons` to select a stimulus by its key.
 """
 function subpopulations(stim, subset=nothing)
     populations = Dict{String,Vector{Int}}()
@@ -69,7 +70,8 @@ function subpopulations(stim, subset=nothing)
     for key in my_keys
         name = getfield(stim, key).name
         !isnothing(subset) && !(string(name) ∈ subset) && continue
-        populations[name] = vcat(neurons(getfield(stim, key))...) |> unique |> collect
+        targets = vcat(neurons(getfield(stim, key))...)
+        populations[name] = unique(vcat(get(populations, name, Int[]), targets))
     end
     return sorted_ntuple(populations)
 end

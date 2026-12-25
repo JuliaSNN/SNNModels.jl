@@ -57,6 +57,7 @@ The state variables have the precision of the population (`Float32` by default, 
 `VFT = Vector{Float64}`).
 """
 abstract type AbstractSynapseVariable <: AbstractComponent end
+_has_state(::AbstractSynapseVariable) = true     # see `rebuild_parameter`
 
 include("synapses/CurrentSynapse.jl")
 include("synapses/DeltaSynapse.jl")
@@ -75,6 +76,12 @@ Map the receptor symbol given to a connection (e.g. `SpikingSynapse(pre, post, :
 name of the receptor buffer of the postsynaptic population. The aliases `:ge` and `:he` map to
 `:glu`, and `:gi` and `:hi` map to `:gaba`; any other symbol (e.g. `:glu`, `:gaba`, or a receptor
 group name of a `MultiReceptorSynapse` such as `:AMPA`) is returned unchanged.
+
+    get_synapse_symbol(synapse::MultiReceptorSynapse, sym::Symbol) -> Symbol
+
+A receptor group called `sym` is taken as it is, also when its name is one of the aliases (a group `:he` next to `:glu`). Otherwise
+the three excitatory names `:glu`, `:ge`, `:he` stand for each other, and so do `:gaba`, `:gi`, `:hi`: `sym` selects the only group with
+one of these names. No such group, or more than one, is an `ArgumentError`.
 """
 function get_synapse_symbol(synapse::T, sym::Symbol) where {T<:AbstractSynapseParameter}
     sym == :glu && return :glu
@@ -84,7 +91,24 @@ function get_synapse_symbol(synapse::T, sym::Symbol) where {T<:AbstractSynapsePa
     sym == :ge && return :glu
     sym == :gi && return :gaba
     return sym
-    # error("Synapse symbol $sym not found in DoubleExpSynapse")
+end
+
+function get_synapse_symbol(synapse::MultiReceptorSynapse, sym::Symbol)
+    groups = keys(synapse.receptors)
+    sym in groups && return sym
+    alias_sets = ((:glu, :ge, :he), (:gaba, :gi, :hi))
+    n = findfirst(set -> sym in set, alias_sets)
+    matches = n === nothing ? () : filter(g -> g in alias_sets[n], groups)
+    length(matches) == 1 && return only(matches)
+    isempty(matches) && throw(ArgumentError("MultiReceptorSynapse has no receptor group `$sym`; groups: $groups"))
+    throw(ArgumentError("`$sym` is ambiguous: it may be any of the receptor groups $matches; give the name of the group"))
+end
+
+# Input buffer `sym` of the receptors of a population: `(name, buffer)`, an `ArgumentError` with the valid names otherwise
+function _receptor_input(post, synapse, buffers::NamedTuple, sym::Symbol, where_ = nameof(typeof(post)))
+    name = get_synapse_symbol(synapse, sym)
+    haskey(buffers, name) && return name, getfield(buffers, name)
+    throw(ArgumentError("$where_ has no receptor input `$name`; inputs: $(keys(buffers))"))
 end
 
 """

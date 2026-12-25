@@ -114,10 +114,14 @@ end
 
 _membrane(p) = (; C = p.C, gl = p.gl, R = p.R, τm = p.τm)
 
-snn_kw_finalize(T::Type{<:AdExParameter}, f::NamedTuple) =
-    _finalize_membrane(T, f, (C = 281pF, gl = 40nS), (C = 281.0, gl = 40.0), "AdExParameter")
-snn_kw_finalize(T::Type{<:IFParameter}, f::NamedTuple) =
-    _finalize_membrane(T, f, (τm = 15ms, R = 0.06f0), (τm = 15.0, R = 0.06), "IFParameter")
+function snn_kw_finalize(T::Type{<:AdExParameter}, f::NamedTuple)
+    p = _finalize_membrane(T, f, (C = 281pF, gl = 40nS), (C = 281.0, gl = 40.0), "AdExParameter")
+    return _require_positive("AdExParameter", p, MEMBRANE_FIELDS..., :τw)
+end
+function snn_kw_finalize(T::Type{<:IFParameter}, f::NamedTuple)
+    p = _finalize_membrane(T, f, (τm = 15ms, R = 0.06f0), (τm = 15.0, R = 0.06), "IFParameter")
+    return _require_nonnegative("IFParameter", _require_positive("IFParameter", p, MEMBRANE_FIELDS...), :τw)   # τw = 0: no adaptation
+end
 
 # The membrane quadruple in the precision `FT` of `T`: Float32 uses the default pair `default32` and the given values as they
 # are; another precision uses the decimal pair `default` and converts the given values to `FT` before deriving the others.

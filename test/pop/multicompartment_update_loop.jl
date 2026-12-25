@@ -83,7 +83,7 @@ function _ref_update_neuron!(p::Tripod, param, Δv, dt)
         Δv[i, 1] =
             (
                 gl * (El - vs) +
-                gl * ΔT * exp256((vs - θ[i]) / ΔT) - ws
+                gl * ΔT * SNNModels.somatic_exp((vs - θ[i]) / ΔT) - ws
                 - is[i, 1]
                 - ic[1] - ic[2]
                 + I[i]
@@ -188,7 +188,7 @@ function _ref_update_neuron!(p::BallAndStick, param, Δv, dt)
         Δv[i, 1] =
             (
                 gl * (El - vs) +
-                gl * ΔT * exp256((vs - θ[i]) / ΔT) - ws
+                gl * ΔT * SNNModels.somatic_exp((vs - θ[i]) / ΔT) - ws
                 - is[i, 1]
                 - ic[1]
                 + Is[i]

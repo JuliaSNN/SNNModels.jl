@@ -12,7 +12,7 @@ abstract type NormParam <: MetaPlasticityParameter end
 
 Multiplicative synaptic normalization, to be passed to `SynapseNormalization` (or
 `MetaPlasticity`). Every `τ`, the incoming weights of each postsynaptic neuron are scaled by a
-common factor so that their sum returns to its value at construction time (see
+common positive factor so that the sum of their absolute values returns to its value at construction time (see
 `SynapseNormalization`).
 
 # Fields
@@ -40,7 +40,7 @@ end
     AdditiveNorm(; τ, operator = +)
 
 Additive synaptic normalization, to be passed to `SynapseNormalization` (or
-`MetaPlasticity`). Every `τ`, a common offset is added to the incoming weights of each
+`MetaPlasticity`). Every `τ`, a common offset is added to the absolute values of the incoming weights of each
 postsynaptic neuron so that their sum returns to its value at construction time (see
 `SynapseNormalization`).
 
@@ -61,19 +61,23 @@ end
 @doc raw"""
     SynapseNormalization{VFT, VIT, VST} <: AbstractNormalization
 
-Metaplasticity object that keeps the total excitatory input weight of each postsynaptic
-neuron close to its initial value. It acts on one or more sparse synapses (`synapses`) that
+Metaplasticity object that keeps the total input weight of each postsynaptic neuron, the sum of the
+absolute values of its weights, close to its initial value. It acts on one or more sparse synapses (`synapses`) that
 share the same postsynaptic population, and is added to the model as a connection (it
 transmits nothing: its `forward!` is a no-op).
 
 # Update
-At construction ``W^0_i = \sum_{s \in \text{in}(i)} W_s`` (sum over all synapses of all
+At construction ``W^0_i = \sum_{s \in \text{in}(i)} |W_s|`` (sum over all synapses of all
 `synapses` onto neuron ``i``). Under `train!` only, when the step counter is a multiple of
 `round(Int, τ / dt)`, with ``W^1_i`` the current sum:
 - `MultiplicativeNorm`: ``\mu_i = W^0_i / W^1_i`` and ``W_s \leftarrow W_s\,\mu_i``, which
-  restores ``\sum_s W_s = W^0_i`` exactly.
+  restores ``\sum_s |W_s| = W^0_i`` exactly.
 - `AdditiveNorm`: ``\mu_i = (W^0_i - W^1_i)/n_i`` (``n_i`` inputs of neuron ``i``) and
-  ``W_s \leftarrow W_s + \mu_i``, which also restores ``\sum_s W_s = W^0_i`` exactly.
+  ``|W_s| \leftarrow \max(|W_s| + \mu_i, 0)``. This restores ``\sum_s |W_s| = W^0_i`` exactly if no weight reaches 0;
+  otherwise the sum is above ``W^0_i`` and approaches it over the next normalizations.
+
+A weight never changes its sign: negative weights (inhibitory inputs) are normalized as positive ones, and with mixed signs the
+excitatory and the inhibitory inputs are scaled together. A stored weight of 0 counts as positive.
 
 Neurons without inputs (``n_i = 0``), and for `MultiplicativeNorm` neurons with ``W^1_i = 0``,
 are left unchanged. The period is `max(1, round(Int, τ / dt))` steps.
@@ -93,8 +97,8 @@ results are bit-identical for any number of threads. Synapses with fewer than
 # Fields
 - `param::NormParam`: `MultiplicativeNorm` or `AdditiveNorm`.
 - `synapses::Vector{<:AbstractSparseSynapse}`: normalized connections.
-- `W0::Vector{Float32}`: initial summed input weight per postsynaptic neuron.
-- `W1::Vector{Float32}`: summed input weight at the last normalization.
+- `W0::Vector{Float32}`: initial summed input weight (absolute values) per postsynaptic neuron.
+- `W1::Vector{Float32}`: summed input weight (absolute values) at the last normalization.
 - `μ::Vector{Float32}`: last normalization factor/offset per neuron.
 - `t::Vector{Int32} = [0, 1]`: unused.
 - `id`, `name = "SynapseNormalization"`, `targets` (`:post` id and `:synapses` ids),
@@ -179,7 +183,7 @@ function SynapseNormalization(synapses; param::NormParam, kwargs...)
         @assert length(Is) == N
         for i in eachindex(Is)
             @simd for j ∈ rowptr[i]:(rowptr[i+1]-1) # all presynaptic neurons connected to neuron 
-                W0[i] += W[index[j]]
+                W0[i] += abs(W[index[j]])
             end
         end
     end
@@ -236,12 +240,12 @@ function plasticity!(c::SynapseNormalization, param::NormParam)
     for syn in synapses
         _sum_inputs!(W1, syn.W, syn.I, _norm_chunk_ptr(syn, length(W1)))
     end
-    # normalize
+    # normalize. `W0` is a sum of absolute values; `abs`: in files of SNNModels 2.6.4 and earlier it is a signed sum
     @inbounds for i in eachindex(μ)
         if additive
-            μ[i] = nsyn[i] > 0 ? (W0[i] - W1[i]) / nsyn[i] : zero(eltype(μ))
+            μ[i] = nsyn[i] > 0 ? (abs(W0[i]) - W1[i]) / nsyn[i] : zero(eltype(μ))
         else
-            μ[i] = W1[i] > 0 ? W0[i] / W1[i] : one(eltype(μ))
+            μ[i] = W1[i] > 0 ? abs(W0[i]) / W1[i] : one(eltype(μ))
         end
     end
     # apply
@@ -257,12 +261,12 @@ function _count_inputs!(nsyn, rowptr)
     return nsyn
 end
 
-# Row sums in CSC order: a sequential pass over the weights instead of a gather through the transposed
+# Sums of the absolute weights of every row, in CSC order: a sequential pass over the weights instead of a gather through the transposed
 # index. The inputs of a row are visited in increasing CSC position (the order of `index`, see
 # `_transpose_index!`), so every `W1[i]` receives the same additions in the same order: same bits.
 function _sum_inputs!(W1, W, I, ::Nothing)
     @inbounds for s in eachindex(W)
-        W1[I[s]] += W[s]
+        W1[I[s]] += abs(W[s])
     end
     return W1
 end
@@ -274,11 +278,17 @@ function _sum_inputs!(W1, W, I, ptr::Matrix{Int32})
     foreach_chunk_c(length(W1)) do c, _
         @inbounds for j in axes(ptr, 2)
             for s in ptr[c, j]:(ptr[c+1, j]-1)
-                W1[I[s]] += W[s]
+                W1[I[s]] += abs(W[s])
             end
         end
     end
     return W1
+end
+
+# weight whose absolute value is that of `w` plus `offset`, at least 0, and whose sign is that of `w` (kept by -0.0)
+@inline function _change_magnitude(w, offset)
+    magnitude = max(abs(w) + offset, zero(w))
+    return signbit(w) ? -magnitude : magnitude
 end
 
 # Per-synapse update, independent of the order: threaded over contiguous blocks of synapses when the sums were.
@@ -293,7 +303,7 @@ end
 function _apply_norm!(W, I, μ, additive::Bool, rng::AbstractUnitRange)
     if additive
         @inbounds for s in rng
-            W[s] += μ[I[s]]
+            W[s] = _change_magnitude(W[s], μ[I[s]])
         end
     else
         @inbounds for s in rng

@@ -56,7 +56,7 @@ function _eif_pair(N; α = 0.0f0, τabs = 5ms, nsteps = 300, seed = 1)
         inp = 2f0 .* rand(Float32, N) .* (rand(Float32, N) .< 0.2)
         p.g_Exc .+= inp; q.g_Exc .+= inp                  # what a connection would add
         SNNModels.integrate!(p, p.param, dt)
-        _eif_ref_synapses!(q, q.param, dt); _eif_ref_neuron!(q, q.param, dt)
+        _eif_ref_neuron!(q, q.param, dt); _eif_ref_synapses!(q, q.param, dt)     # the conductances decay after their use
         loop_state_equal(p, q, _EIF_FIELDS) || return (false, n, loop_first_diff(p, q, _EIF_FIELDS), nspk, nref)
         nspk += count(p.fire); nref += count(>(0), p.tabs)
     end
