@@ -189,6 +189,7 @@ end
 @testset "Analysis" verbose = true begin
     _ts("sttc",        "analysis/sttc.jl")
     _ts("spikes",      "analysis/spikes_test.jl")
+    _ts("targets",     "analysis/targets_test.jl")
     _ts("bins_and_lags", "analysis/bins_and_lags_test.jl")
     _ts("train_precision", "analysis/train_precision_test.jl")
     _ts("spike_generators", "analysis/spike_generators.jl")

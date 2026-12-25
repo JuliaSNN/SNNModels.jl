@@ -101,3 +101,29 @@ end
     end
     @test maximum(abs.(plasticity_value(se, :W) .- sd.W)) < 2.0e-5 * maximum(abs.(sd.W .- 1))
 end
+
+@testset "vSTDP delay_uv: a delay line that gets shorter starts again at its first slot" begin
+    rule = vSTDPParameter(A_LTD = 2.0e-4, θ_LTD = -69.0, θ_LTP = 100.0, τu = 35.0, delay_uv = 1.0, Wmin = -100.0, Wmax = 100.0)
+    pre, post = IF(N = 1), IF(N = 1)
+    syn = SpikingSynapse(pre, post, :ge; conn = fill(1.0f0, 1, 1), LTPParam = rule)
+    V0, V1 = -60.0f0, -40.0f0
+
+    # 13 steps of 0.05 ms: 20 slots, the next one is the 14th
+    _pp_run!(syn, pre, post.v, [Int[] for _ in 1:13], fill(V0, 1, 13); dt = 0.05f0)
+    @test syn.LTPVars.vslot == [14, 20]
+
+    # at 0.1 ms the delay is 10 steps: the 14th slot does not exist any more, the first step uses slot 1 and the next one is the 2nd
+    # the potential steps from V0 to V1 at step m and the presynaptic spike comes at step s (as in the closed form above, D = 10)
+    D, m, s, N = 10, 50, 70, 100
+    V = reshape([n < m ? V0 : V1 for n in 1:N], 1, N)
+    spikes = [n == s ? [1] : Int[] for n in 1:N]
+    _pp_run!(syn, pre, post.v, spikes[1:1], V[:, 1:1])
+    @test syn.LTPVars.vslot == [2, D]
+    _pp_run!(syn, pre, post.v, spikes[2:N], V[:, 2:N])
+    @test syn.LTPVars.vslot[2] == D
+
+    # the line was refilled with V0 at the change of dt: the drive of u is the potential of D steps before, as in a run from V0
+    qu = 1 - Float64(_PDT) / rule.τu
+    u = V1 + (V0 - V1) * qu^(s - m - D + 1)
+    @test plasticity_value(syn, :W)[1] - 1 ≈ -rule.A_LTD * (u - rule.θ_LTD) rtol = 1.0e-4
+end

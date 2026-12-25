@@ -13,7 +13,8 @@ using SNNModels
 using Test
 using Random
 using SparseArrays
-import SNNModels: forward!, integrate!
+using LinearAlgebra
+import SNNModels: forward!, plasticity!, integrate!
 @load_units
 
 # ── Helpers ───────────────────────────────────────────────────────────────────
@@ -356,4 +357,53 @@ end
     T = SNNModels.Time()
     alloc_forward(c, dt, T)
     @test alloc_forward(c, dt, T) == 0
+end
+
+# ── FLSparseSynapse: FORCE learning on the stored synapses ─────────────────────
+
+# dense `Npost × Npre` matrix with the entries `values` (one per stored synapse) of the CSC pattern of `c`; zero elsewhere
+function _dense_from_values(c, values, Npost)
+    M = zeros(Float64, Npost, length(c.colptr) - 1)
+    for j in axes(M, 2), s in c.colptr[j]:(c.colptr[j+1]-1)
+        M[c.I[s], j] = values[s]
+    end
+    return M
+end
+
+@testset "FLSparseSynapse: transmission and FORCE update against the dense equations" begin
+    Random.seed!(61)
+    N, α = 15, 2.0
+    R = Rate(N = N)
+    c = SNNModels.FLSparseSynapse(R, R; μ = 1.5, p = 0.25, α = α)
+    dense(values) = _dense_from_values(c, values, N)
+    pattern = dense(ones(length(c.W))) .== 1          # the stored synapses
+    @test 0 < count(pattern) < N^2
+
+    # initial state: P is α on the stored diagonal entries and zero elsewhere
+    W, P = dense(c.W), dense(c.P)
+    @test P == α .* (Matrix{Float64}(I, N, N) .* pattern)
+    w, u = Float64.(c.w), Float64.(c.u)
+
+    for (step, f) in enumerate((0.3, -0.5, 0.8, 0.1))
+        R.r .= rand(Float32, N)
+        R.g .= 100                                     # overwritten, not added to
+        c.f = f
+        r = Float64.(R.r)
+
+        # transmission:  z = wᵀ r,  q = P r,  g = W r + z u   (q and g are recomputed at every step)
+        forward!(c, c.param)
+        z, q = dot(w, r), P * r
+        @test c.z ≈ z rtol = 3e-5
+        @test c.q ≈ q rtol = 3e-5
+        @test R.g ≈ W * r .+ z .* u rtol = 3e-5
+
+        # RLS update on the stored synapses:  C = 1 / (1 + qᵀ r),  w += C (f - z) q,  P -= C q qᵀ
+        plasticity!(c, c.param, 0.1f0, SNNModels.Time())
+        C = 1 / (1 + dot(q, r))
+        w = w .+ C * (f - z) .* q
+        P = P .- C .* (q * q') .* pattern
+        @test c.w ≈ w rtol = 3e-5
+        @test dense(c.P) ≈ P rtol = 3e-5
+        @test W ≈ dense(c.W)                           # the recurrent weights are not plastic
+    end
 end

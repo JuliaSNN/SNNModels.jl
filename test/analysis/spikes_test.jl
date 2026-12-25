@@ -1,6 +1,7 @@
 using SNNModels
 using Test
 using SparseArrays
+using Random
 @load_units
 
 # Build a small driven IF network and run it once for all tests.
@@ -265,5 +266,76 @@ const _SPIKE_MODEL, _SPIKE_POP = _spike_model()
         @test size(fr) == (length(iv),)
         @test all(iszero, fr)
     end
+end
+
+@testset "merge_spiketimes of several simulations" begin
+    # three simulations of a network of two neurons; times in ms, exactly representable
+    simulations() = [
+        [[1.0, 5.0], [2.0]],
+        [[0.5, 3.0], Float64[]],
+        [[4.0], [1.5]],
+    ]
+
+    # a single simulation: its trains, sorted, neuron by neuron
+    @test merge_spiketimes([[[5.0, 1.0], [2.0]]]) == [[1.0, 5.0], [2.0]]
+
+    # without `start`: all the spikes of a neuron, sorted
+    @test merge_spiketimes(simulations()) == [[0.5, 1.0, 3.0, 4.0, 5.0], [1.5, 2.0]]
+
+    # with `start`: simulation k is moved by start * (k - 1), in place
+    runs = simulations()
+    @test merge_spiketimes(runs; start = 10.0) == [[1.0, 5.0, 10.5, 13.0, 24.0], [2.0, 21.5]]
+    @test runs == [[[1.0, 5.0], [2.0]], [[10.5, 13.0], Float64[]], [[24.0], [21.5]]]
+
+    # Float32 trains give Float64 results
+    merged = merge_spiketimes([Vector{Float32}[[1, 5], [2]], Vector{Float32}[[0.5], [1.5]]])
+    @test merged isa Vector{Vector{Float64}} && merged == [[0.5, 1.0, 5.0], [1.5, 2.0]]
+end
+
+@testset "CV of the inter-spike intervals" begin
+    # ISI 2, 6, 2, 6: mean 4, sample variance 16/3, CV = sqrt(16/3) / 4 = 1/sqrt(3)
+    irregular = [0.0, 2.0, 8.0, 10.0, 16.0]
+    # ISI 5, 5, 5: no variance
+    regular = [5.0, 10.0, 15.0, 20.0]
+    # no ISI (zero or one spike) or a single ISI (no variance estimate): 0 by convention
+    few = [Float64[], [3.0], [3.0, 9.0]]
+
+    cv = SNNModels.CV([irregular, regular, few...])
+    @test cv[1] ≈ 1 / sqrt(3) rtol = 1e-12
+    @test cv[2] == 0
+    @test all(==(0), cv[3:5])
+
+    # a second train with ISI 1, 1, 7 (mean 3, sample variance 12): the mean enters squared
+    @test SNNModels.CV([[0.0, 1.0, 2.0, 9.0]])[1] ≈ sqrt(12) / 3 rtol = 1e-12
+
+    # population, neuron 1 fires at 1, 3, 9, 11, 17 ms (the interval excludes its lower bound):
+    # with the interval (0, 10] only 1, 3, 9 count: ISI 2, 6 -> mean 4, sample variance 8, CV = 1/sqrt(2)
+    E = IF(N = 3)
+    E.records[:fire] = Dict{Symbol,AbstractVector}(
+        :time => Float32[1, 2, 3, 3, 9, 11, 17],
+        :neurons => [[1], [2], [1], [2], [1], [1], [1]],
+    )
+    @test SNNModels.CV(E) ≈ [1 / sqrt(3), 0, 0] rtol = 1e-6
+    @test SNNModels.CV(E; interval = (0, 10)) ≈ [1 / sqrt(2), 0, 0] rtol = 1e-6
+end
+
+@testset "rolling_mean and trolling_mean" begin
+    window_means(a, n) = [sum(a[i:(i+n-1)]) / n for i in 1:(length(a)-n+1)]
+
+    a = [1.0, 2.0, 4.0, 8.0, 16.0, 32.0]
+    @test SNNModels.rolling_mean(a, 3) ≈ [7 / 3, 14 / 3, 28 / 3, 56 / 3] rtol = 1e-12
+    @test SNNModels.rolling_mean(a, 1) == a
+    @test SNNModels.rolling_mean(a, 6) == [63 / 6]
+    @test_throws AssertionError SNNModels.rolling_mean(a, 0)
+    @test_throws AssertionError SNNModels.rolling_mean(a, 7)
+
+    # a series long enough for every thread to get a segment, and one that is not
+    long = rand(MersenneTwister(5), 1000)
+    for n in (1, 5, 40)
+        @test SNNModels.trolling_mean(long, n) ≈ window_means(long, n) rtol = 1e-10
+        @test SNNModels.rolling_mean(long, n) ≈ window_means(long, n) rtol = 1e-10
+    end
+    @test SNNModels.trolling_mean(a, 3) ≈ window_means(a, 3) rtol = 1e-12
+    @test_throws AssertionError SNNModels.trolling_mean(a, 7)
 end
 true

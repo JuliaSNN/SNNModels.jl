@@ -3,6 +3,16 @@ using SNNModels
 using Test
 @load_units
 
+# A `CurrentSynapse` without a chunk method: the dendritic models integrate it with the serial stages, not with the chunked ones.
+# Same equations and state as `CurrentSynapse`, so both routes must give the same trajectory.
+struct _SerialCurrentSynapse{FT} <: SNNModels.AbstractCurrentParameter
+    τe::FT
+    τi::FT
+end
+SNNModels.synaptic_variables(::_SerialCurrentSynapse, N::Int, ::Type{FT}) where {FT<:AbstractFloat} =
+    SNNModels.CurrentSynapseVars(; N = N, VFT = Vector{FT})
+SNNModels._chunk_synapse(::_SerialCurrentSynapse) = false
+
 # Right-hand side of the Tripod / BallAndStick equations (see the docstrings), without synapses.
 function _rhs(x, p, dends, I, Id)
     a = p.adex
@@ -135,4 +145,42 @@ end
     end
     r1, r2 = rate(0.1), rate(0.125)
     @test r1 < 100 && abs(r1 - r2) <= 3   # it was ~1100 Hz at dt = 0.125 ms
+end
+
+@testset "BallAndStick: serial and chunked integration of the synapses agree" begin
+    τe, τi = 3.0f0, 5.0f0
+    chunked() = CurrentSynapse(τe = τe, τi = τi)
+    serial() = _SerialCurrentSynapse(τe, τi)
+    @test SNNModels._chunk_synapse(chunked()) && !SNNModels._chunk_synapse(serial())
+
+    # the serial stages are used as soon as one of the two synapses has no chunk method
+    configurations = ("soma and dendrite serial" => (serial, serial), "soma serial" => (serial, chunked), "dendrite serial" => (chunked, serial))
+    for (label, (soma, dend)) in configurations
+        a = BallAndStick(N = 3, param = BallAndStickParameter(ds = [200um]), soma_syn = chunked(), dend_syn = chunked())
+        b = BallAndStick(N = 3, param = BallAndStickParameter(ds = [200um]), soma_syn = soma(), dend_syn = dend())
+        for p in (a, b)
+            p.v_s .= -60.0f0; p.v_d .= -62.0f0; p.tabs .= 0
+            p.Is .= [0.0f0, 1500.0f0, 2500.0f0]            # the second and third neurons fire
+        end
+
+        spikes = zeros(Int, 3, 2)
+        for k in 1:400, (column, p) in enumerate((a, b))
+            # the same synaptic input in both populations: excitation of the soma, excitation and inhibition of the dendrite
+            p.receptors_s.glu .= (k % 20 == 1) .* Float32[200, 100, 0]
+            p.receptors_d.glu .= (k % 15 == 1) .* Float32[0, 300, 600]
+            p.receptors_d.gaba .= (k % 10 == 1) .* 50.0f0
+            integrate!(p, p.param, 0.1f0)
+            spikes[:, column] .+= p.fire
+        end
+
+        @testset "$label" begin
+            @test all(>(0), spikes[2:3, 1])
+            @test spikes[:, 1] == spikes[:, 2]
+            for field in (:v_s, :v_d, :w_s, :θ, :tabs)
+                @test getfield(a, field) ≈ getfield(b, field) rtol = 3e-5
+            end
+            @test a.synvars_d.ge ≈ b.synvars_d.ge rtol = 3e-5
+            @test a.synvars_s.gi ≈ b.synvars_s.gi rtol = 3e-5
+        end
+    end
 end
