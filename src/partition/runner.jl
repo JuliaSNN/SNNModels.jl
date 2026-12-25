@@ -281,7 +281,8 @@ the original model too, since the run modifies it.
 
 # Keywords
 - `workers = length(pm.parts)`: number of threads of this process, by default one per partition; with fewer workers than partitions, a worker runs several partitions.
-- `pin = true`: pin every worker to one core during the run (Linux, more than one worker or process). The processes of a node take different cores, those to which
+- `pin = true`: pin every worker to one core during the run (Linux, more than one worker or process). `partition` builds every partition on the core of its worker, so
+  that its memory is on the same socket; this holds for the default number of workers. The processes of a node take different cores, those to which
   the launcher has bound them or, without binding, one after the other.
 - `merge = true`: append the recorded spikes to the records of the original populations at the end. With `false` they stay in the
   partitions until [`merge_records!`](@ref) or the end of a later run; the other recorded variables are written in place in both cases.

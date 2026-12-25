@@ -330,7 +330,7 @@ function _split_model(plan, transport::PartitionTransport = OneProcess())
     parts, turnovers = try
         network = (; plan..., delays = Dict(c.id => _delay_for_slices(c, dt, shift) for c in conns if _is_transmitting(c)),
                    updates = Dict(c.id => (W = copy(c.W), columns = _balanced_columns(c.colptr, nparts)) for c in conns if c isa RateSynapse))
-        built = map(group.own) do p
+        built = _build_on_workers(group) do p
             part = _build_partition(network, p, dt, time, rng, streams)
             p == first(group.own) && _check_wiring(network, part)           # the same for all partitions
             part
@@ -342,6 +342,32 @@ function _split_model(plan, transport::PartitionTransport = OneProcess())
     return PartitionedModel(nparts, exchange, streams, D, dt, parts, pops, conns, stims, plan.stim_slots, slices, sources, outboxes, in_order, turnovers,
                             plan.monitors, map(_monitor_settings, pops), plan.conn_monitors, map(_monitor_settings, conns), plan.stim_monitors,
                             map(_monitor_settings, stims), plan.layouts, plan.conn_layouts, time, 0, Bool[], false, false, group)
+end
+
+# `build(p)` for the partitions of this process, in their order. Every partition is built on the core on which a run with one worker per partition computes it: the
+# system puts a page of memory next to the core that first writes it, and the memory of another socket is slower. In a threaded region, where the threads
+# cannot be chosen, the calling thread builds all of them.
+function _build_on_workers(build, group::ProcessGroup)
+    n = length(group.own)
+    workers = min(n, Threads.nthreads())
+    cores = _worker_cores(group, workers, true)              # collective
+    ccall(:jl_in_threaded_region, Cint, ()) == 0 && Threads.threadid() == 1 && workers > 1 || return map(build, group.own)
+
+    built = Vector{Any}(undef, n)
+    assignment = _assign_partitions(n, workers)
+    _throw_first_failure() do
+        _on_threads(workers) do w
+            affinity = _pin_worker!(w, cores)
+            try
+                for k in assignment[w]
+                    built[k] = build(group.own[k])
+                end
+            finally
+                _set_thread_affinity!(affinity)
+            end
+        end
+    end
+    return identity.(built)
 end
 
 _is_monitored(x) = !isempty(get(x.records, :data, ()))
