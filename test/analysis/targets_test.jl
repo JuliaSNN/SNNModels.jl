@@ -131,6 +131,18 @@ end
     @test argmax(kde) == 2
     @test width_edge ≈ width rtol = 0.2
 
+    # the answer does not depend on where the bumps lie on the ring, also for an even number of neurons
+    for n in (50, 51), centre in 1:n
+        E = _population_with_spikes(_ring_trains(n, [centre]))
+        @test is_attractor_state(E, interval; σ)[1] ≈ width rtol = 0.2
+        E = _population_with_spikes(_ring_trains(n, [centre, mod1(centre + n ÷ 2, n)]))
+        @test is_attractor_state(E, interval; σ)[1] === missing
+    end
+
+    # no bump: silent population, same rate for all neurons
+    @test is_attractor_state(_population_with_spikes([Float64[] for _ in 1:N]), interval; σ)[1] === missing
+    @test is_attractor_state(_population_with_spikes([[100.0, 200.0] for _ in 1:N]), interval; σ)[1] === missing
+
     # two equal bumps: not a single bump, `false_value` is returned with the profile
     E = _population_with_spikes(_ring_trains(N, [13, 39]))
     @test is_attractor_state(E, interval; σ)[1] === missing

@@ -1,5 +1,18 @@
 # SNNModels changelog
 
+## 2.7.1 - 2026-12-25
+
+### Fixed: analysis (changes results)
+
+- **`is_attractor_state` depended on where the bumps lie on the ring.** Two opposite bumps of the same height could be returned as a single bump (51 neurons, bumps at 1 and 26: width 6.5 instead of `false_value`), and a bump centred on the first or last neuron was an error.
+  The maxima are now counted on the closed ring: the answer is the same for every position.
+  - *Who is affected*: results of `is_attractor_state` in every release. A profile with one bump away from the ends gives the same width as before.
+- **`is_attractor_state` of a silent population, or of one with the same rate for all neurons, was an error.** It returns `(false_value, kde)`.
+
+### Tests
+
+- New or stricter tests: values of the units, `CV`, `merge_spiketimes`, `rolling_mean`, the kernels and targets of `analysis/targets.jl`, `STTC` without an interval, `remove_element` of a stimulus, several connections between two populations in `graph`, `FLSparseSynapse` against the dense equations, the excitatory and inhibitory charge of every synapse model, the delay line of `delay_uv` when it gets shorter, the serial step of `BallAndStick`, spike records of the old layout when the clock is set back.
+
 ## 2.7.0 - 2026-12-25
 
 ### Fixed: neurons and synapse models (changes results)
