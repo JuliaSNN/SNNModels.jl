@@ -1,6 +1,6 @@
 # SNNModels changelog
 
-## Unreleased
+## 2.7.0 - 2026-12-25
 
 ### Fixed: neurons and synapse models (changes results)
 
