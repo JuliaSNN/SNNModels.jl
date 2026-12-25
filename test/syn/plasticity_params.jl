@@ -40,6 +40,8 @@ using Test
     @testset "iSTDPRate" begin
         p = iSTDPRate()
         @test p isa iSTDPRate
+        # documented defaults: 0.01 pA, 3 Hz, 50 ms, 243 pF, 0.01 pF
+        @test all((p.η, p.r, p.τy, p.Wmax, p.Wmin) .≈ (0.01f0, 0.003f0, 50, 243, 0.01f0))
         @test hasproperty(p, :η) && hasproperty(p, :r) && hasproperty(p, :τy)
 
         p2 = iSTDPRate(η = 0.02pA, r = 5Hz, τy = 80ms)

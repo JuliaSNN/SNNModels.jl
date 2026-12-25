@@ -67,5 +67,42 @@ using Graphs: nv, ne
         @test ne(g) >= 1
     end
 
+    @testset "graph(model) — several connections between the same two populations" begin
+        E = IF(N = 10, name = "E")
+        I = IF(N = 5, name = "I")
+        exc = SpikingSynapse(E, I, :ge; conn = (p = 0.5f0, μ = 1.0f0), name = "exc")
+        inh = SpikingSynapse(E, I, :gi; conn = (p = 0.5f0, μ = 1.0f0), name = "inh", LTPParam = STDPGerstner())
+        back = SpikingSynapse(I, E, :ge; conn = (p = 0.5f0, μ = 1.0f0), name = "back")
+        norm = SynapseNormalization([inh]; param = MultiplicativeNorm(τ = 20ms))
+        model = compose(; E, I, exc, inh, back, norm, silent = true)
+        g = graph(model)
+
+        # one vertex per population; one edge per ordered pair (the normalization adds none)
+        @test nv(g) == 2 && ne(g) == 2
+        v = Dict(get_prop(g, i, :key) => i for i in 1:nv(g))
+        edge = props(g, v[:E], v[:I])
+        @test edge[:multi] == 2
+        @test props(g, v[:I], v[:E])[:multi] == 1
+
+        # every per-connection list has one entry per connection, and entry i describes one single connection
+        lists = (:type, :name, :pop, :key, :id, :meta, :target, :count)
+        @test all(k -> length(edge[k]) == 2, lists)
+        @test edge[:count] == [1, 2]
+        @test sort(edge[:key]) == [:exc, :inh]
+        for (i, key) in enumerate(edge[:key])
+            syn = model.syn[key]
+            @test edge[:id][i] == syn.id
+            @test edge[:name][i] == syn.name
+            @test edge[:target][i] == syn.targets[:sym]
+            @test edge[:type][i] == syn.targets[:type]
+            @test edge[:pop][i] == "E -> I.$(syn.targets[:sym])"
+        end
+
+        # the normalization is labelled on the connection it acts on, wherever it is in the list
+        @test edge[:meta][findfirst(==(:inh), edge[:key])] == :norm
+        @test edge[:meta][findfirst(==(:exc), edge[:key])] == :none
+        @test props(g, v[:I], v[:E])[:meta] == [:none]
+    end
+
 end
 true

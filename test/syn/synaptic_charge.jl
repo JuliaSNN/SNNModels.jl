@@ -56,9 +56,75 @@ end
         @test _charge(p, both(p), p -> -p.syn_curr[1], dt) ≈ 0 atol = 1e-12   # excitation and inhibition cancel
         # exact kernel e^{-t/τd} - e^{-t/τr} at the grid points: ∫ = τd - τr, up to dt²/12 (1/τr - 1/τd) of the rectangle sum
         p = make(convert_precision(ReceptorSynapse(), Float64))
-        for (n, (τr, τd)) in enumerate(((1, 6), (1, 100), (0.5, 10)))
+        for (n, (τr, τd)) in enumerate(((1, 6), (1, 100), (0.5, 10), (30, 400)))
             p.synvars.g .= 0; p.synvars.h .= 0
-            @test _charge(p, both(p), p -> p.synvars.g[1, n], dt; duration = 3000) ≈ τd - τr atol = 1.01 * dt^2 / 12 * (1 / τr - 1 / τd) + 1e-6
+            @test _charge(p, both(p), p -> p.synvars.g[1, n], dt; duration = max(3000, 20τd)) ≈ τd - τr atol = 1.01 * dt^2 / 12 * (1 / τr - 1 / τd) + 1e-6
+        end
+    end
+
+    @testset "excitatory and inhibitory variables with different time constants, dt = $dt" for dt in (0.01, 0.125, 0.25)
+        make(synapse) = IF(; N = 1, VFT = Vector{Float64}, synapse)
+        tolerance = 1e-6
+
+        # (synapse, excitatory variable, its charge, inhibitory variable, its charge); the input of one kind drives its variable only
+        models = (
+            (SingleExpSynapse(FT = Float64, τe = 3.0, τi = 0.7), :ge, 3.0, :gi, 0.7),
+            (CurrentSynapse(FT = Float64, τe = 3.0, τi = 0.7), :ge, 3.0, :gi, 0.7),
+            (DoubleExpSynapse(FT = Float64, τre = 0.8, τde = 5.0, τri = 0.4, τdi = 3.0), :ge, 0.8 * 5.0, :gi, 0.4 * 3.0),
+            (DoubleExpCurrentSynapse(FT = Float64, τre = 0.8, τde = 5.0, τri = 0.4, τdi = 3.0), :ge, 0.8 * 5.0, :gi, 0.4 * 3.0),
+        )
+        for (synapse, excitatory, Qe, inhibitory, Qi) in models
+            p = make(synapse)
+            @test _charge(p, [p.receptors.glu], p -> getfield(p.synvars, excitatory)[1], dt) ≈ Qe rtol = tolerance
+            @test all(==(0), getfield(p.synvars, inhibitory))
+
+            p = make(synapse)
+            @test _charge(p, [p.receptors.gaba], p -> getfield(p.synvars, inhibitory)[1], dt) ≈ Qi rtol = tolerance
+            @test all(==(0), getfield(p.synvars, excitatory))
+        end
+
+        # a weight of 1 is a current of 1 pA during one step (charge dt), excitatory or inhibitory with the opposite sign
+        p = make(DeltaSynapse())
+        @test _charge(p, [p.receptors.glu], p -> -p.syn_curr[1], dt; duration = 10) ≈ dt rtol = tolerance
+        p = make(DeltaSynapse())
+        @test _charge(p, [p.receptors.gaba], p -> -p.syn_curr[1], dt; duration = 10) ≈ -dt rtol = tolerance
+
+        # one alpha receptor at a time: ∫ e t/τ e^{-t/τ} dt = e τ
+        for (n, τ) in enumerate((2.0, 5.0))
+            p = make(AlphaCurrentSynapse(VFT = Vector{Float64}, τ = [2.0, 5.0]))
+            @test _charge(p, [getfield(p.receptors, Symbol("r$n"))], p -> p.synvars.I_mean[1], dt) ≈ ℯ * τ rtol = tolerance
+        end
+    end
+
+    @testset "excitation depolarises and inhibition hyperpolarises, dt = $dt" for dt in (0.1, 0.5)
+        # a membrane at rest, where the leak current is 0 (C dv/dt = -g_l (v - E_l) - I_syn): one step moves v by dt (-I_syn) / C,
+        # with the current I_syn that the synapse has after its own update for the same step (weight w arrives at the start of the step)
+        C, gl, El, w = 200.0, 10.0, -70.0, 3.0
+        displacement(synapse, input) = begin
+            p = IF(; N = 1, VFT = Vector{Float64}, param = IFParameter(FT = Float64, C = C, gl = gl, El = El), synapse)
+            p.v .= El
+            p.tabs .= 0                                          # a new neuron is refractory for its first step
+            getfield(p.receptors, input) .= w
+            integrate!(p, p.param, dt)
+            return p.v[1] - El
+        end
+
+        τ = 6.0
+        mean_decay = τ * (1 - exp(-dt / τ)) / dt                 # mean over the step of the exponential of the current synapse
+        currents = (
+            DeltaSynapse() => 1.0,                                # the whole weight, for one step
+            CurrentSynapse(FT = Float64, τe = τ, τi = τ) => mean_decay,
+            DoubleExpCurrentSynapse(FT = Float64, τre = 1.0, τde = τ, τri = 1.0, τdi = τ) => dt,   # ge = dt he, he = w
+        )
+        for (synapse, factor) in currents
+            @test displacement(synapse, :glu) ≈ dt * factor * w / C rtol = 1e-10
+            @test displacement(synapse, :gaba) ≈ -dt * factor * w / C rtol = 1e-10
+        end
+
+        # conductances at -70 mV: excitation (reversal at 0 mV) pushes v up, inhibition (reversal at -75 mV) pushes it down
+        for synapse in (SingleExpSynapse(FT = Float64), DoubleExpSynapse(FT = Float64))
+            @test displacement(synapse, :glu) > 0
+            @test displacement(synapse, :gaba) < 0
         end
     end
 
