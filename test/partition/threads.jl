@@ -37,7 +37,7 @@ end
         in_loop[seed] = parallel_run(seed)
     end
     Threads.@threads :static for seed in seeds
-        in_static_loop[seed] = parallel_run(seed; workers = Threads.nthreads() ÷ 2 + 1)
+        in_static_loop[seed] = parallel_run(seed; workers = min(3, Threads.nthreads() ÷ 2 + 1))
     end
     for seed in seeds, nets in (in_tasks, in_loop, in_static_loop)
         @test full_differences(serial[seed], nets[seed]) == String[]
