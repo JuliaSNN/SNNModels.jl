@@ -14,7 +14,7 @@ using Random
 using Statistics
 using SparseArrays
 using Distributions: Dirac, LogNormal, Normal, Uniform, truncated
-using Logging
+using SNNModels.Logging
 @load_units
 
 const generators = (SNNModels.sparse_matrix, SNNModels.sparse_matrix_dense_legacy)

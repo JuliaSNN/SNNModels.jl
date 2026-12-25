@@ -13,7 +13,7 @@ using Test
 using Random
 using Statistics
 using Distributions: Normal
-using Logging
+using SNNModels.Logging
 @load_units
 
 const _BOX = (0.936f0, 0.464f0)       # mm, the box of an auditory cortex model
