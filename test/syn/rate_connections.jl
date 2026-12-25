@@ -381,7 +381,7 @@ end
 
     # initial state: P is α on the stored diagonal entries and zero elsewhere
     W, P = dense(c.W), dense(c.P)
-    @test P == α .* (Matrix{Float64}(I, N, N) .* pattern)
+    @test P == α .* ((1:N .== (1:N)') .* pattern)
     w, u = Float64.(c.w), Float64.(c.u)
 
     for (step, f) in enumerate((0.3, -0.5, 0.8, 0.1))
