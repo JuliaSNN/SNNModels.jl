@@ -172,7 +172,8 @@ increment computed at emission is added to ``g_i`` at the arrival step (see `Spi
 - `conn`: either a `NamedTuple` of `sparse_matrix` options (`p` or `ρ`, `μ`, `σ`, `dist`, `rule`,
   `γ`, `kmin`) or an explicit `Npost x Npre` matrix (dense or sparse, any element type).
 - `delay_dist`: optional `Distribution`; one delay (ms) per synapse is drawn from it (stored once if all
-  drawn delays are equal, e.g. `Dirac(d)`). Negative draws are set to 0, with a warning. To give the delay of every pair, or to change the
+  drawn delays are equal, e.g. `Dirac(d)`). A distribution with negative values is truncated at 0, with a warning
+  if they are more than 0.1 %; give it truncated to avoid the warning, e.g. `truncated(Normal(1.0, 1.0); lower = 0)`. To give the delay of every pair, or to change the
   delays later, use [`set_delays!`](@ref).
 - `dt`: unused (kept for backward compatibility).
 - `LTPParam`: long-term plasticity rule (`STDPGerstner`, `STDPTriplet`, `STDPWeightDependent`,
@@ -313,7 +314,7 @@ function SpikingSynapse(
         param = SpikingSynapseParameter()
     else
         # delays have the precision of the synapse whatever the element type of `delay_dist`
-        delaytime = FT.(_non_negative_delays(rand(delay_dist, length(W))))
+        delaytime = FT.(_draw_delays(delay_dist, length(W)))
         # a delay common to all synapses is stored once (a new vector: `resize!` would keep the memory)
         length(delaytime) > 1 && allequal(delaytime) && (delaytime = delaytime[1:1])
         param = SpikingSynapseDelayParameter(; delaytime, VFT = Vector{FT}, MFT = Matrix{FT})

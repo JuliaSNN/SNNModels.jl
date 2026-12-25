@@ -76,6 +76,8 @@
 - **Turnover ignored the weight bounds of the long-term rule** (changes results for synapses with `Wmin`, `Wmax`). The new weights are drawn between the bounds.
 - **Order of the connections** (changes results): `compose` puts the rules that act on whole synapses (`SynapseNormalization`, `AggregateScaling`, `Turnover`) after all synapses. They were sorted by name with them, so that a rule whose name comes before that of
   its synapse ran before the plasticity of the step.
+- **A `delay_dist` with negative values is truncated at 0** (changes results), e.g. `Normal(1.0, 1.0)`. The negative draws were transmitted without delay (16 % of the synapses in this example, mean delay 1.08 ms); the mean delay is now 1.29 ms.
+  A warning gives the fraction below 0 and the new mean. Give the distribution truncated, `truncated(Normal(1.0, 1.0); lower = 0)`, to avoid the warning. *Unchanged*: distributions without negative values, bit for bit. A distribution with only negative values is an `ArgumentError`.
 
 ### Fixed: stimuli and random numbers (changes results)
 
@@ -172,7 +174,6 @@
 - A connection or stimulus whose population is not in the model gives a warning, also with `silent = true`.
 - `monitor!` of a variable that is already recorded for other indices gives a warning (the new indices were ignored silently).
 - Sources that fire at most once per step (`PoissonPopulation`, `VariablePoisson`, `HetRec`, Poisson layers, `sample_spikes`) warn once if `rate * dt > 1`.
-- Negative delays drawn from `delay_dist` are set to 0, as before in the transmission; a warning gives their fraction.
 
 ### Documentation
 

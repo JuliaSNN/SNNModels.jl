@@ -1,12 +1,17 @@
-# Delays drawn from a distribution (ms): a negative one is 0, with one warning for all of them. One given by the user is an error (`_check_delay_values`).
-function _non_negative_delays(delays)
+# `n` transmission delays (ms) from `delay_dist`, truncated at 0 if it has negative values.
+# Delays given by the user are checked by `_check_delay_values`.
+function _draw_delays(delay_dist, n::Integer)
+    maximum(delay_dist) >= 0 || throw(ArgumentError("`delay_dist` has only negative values: $delay_dist"))
+    p_negative = minimum(delay_dist) < 0 ? cdf(delay_dist, prevfloat(0.0)) : 0.0      # P(delay < 0)
+    if p_negative > 0
+        delay_dist = truncated(delay_dist; lower = 0)
+        p_negative > 1e-3 && @warn "$(round(100 * p_negative, digits = 1)) % of `delay_dist` is below 0: it is truncated at 0, and the mean delay is " *
+            "$(round(mean(delay_dist), digits = 3)) ms. Give the truncated distribution to avoid this warning, e.g. `truncated(Normal(μ, σ); lower = 0)`."
+    end
+    delays = rand(delay_dist, n)
     wrong = findfirst(!isfinite, delays)
     wrong === nothing || throw(ArgumentError("the synaptic delays must be finite, got $(delays[wrong])"))
-    negative = count(<(0), delays)
-    negative == 0 && return delays
-    @warn "$(round(100 * negative / length(delays), digits = 1)) % of the synaptic delays were negative and are set to 0. Use a distribution with " *
-        "positive values, e.g. `truncated(Normal(μ, σ), 0, Inf)`."
-    return max.(delays, zero(eltype(delays)))
+    return delays
 end
 
 snn_kw_finalize(::Type{<:SpikingSynapseDelayParameter}, f::NamedTuple) = merge(f, (; delaytime = _check_delay_values(f.delaytime)))

@@ -86,7 +86,7 @@ and autapses are kept. The synapses are reordered into the CSC order of `W` (by 
 
 # Sparse-matrix form
 `conn` is a `SparseMatrixCSC` of size `post.N x pre.N` (its stored entries are the synapses, in CSC order) and `receptor` an integer or a vector with
-one entry per stored entry; `delay_dist` draws one delay per synapse (negative draws are set to 0, with a warning that gives their fraction).
+one entry per stored entry; `delay_dist` draws one delay per synapse (a distribution with negative values is truncated at 0, with a warning).
 Autapses are not removed.
 
 # Delivery
@@ -203,7 +203,7 @@ function _receptor_synapse_from_matrix(pre, post, conn, receptor, delay_dist, na
     size(conn) == (output_N(post), input_N(pre)) || throw(ArgumentError(
         "conn has size $(size(conn)), expected ($(output_N(post)), $(input_N(pre)))"))
     i, j, w = SparseArrays.findnz(conn)
-    delaytime = isnothing(delay_dist) ? nothing : _non_negative_delays(rand(delay_dist, length(w)))
+    delaytime = isnothing(delay_dist) ? nothing : _draw_delays(delay_dist, length(w))
     return SpikingSynapse(pre, post; i, j, w, receptor, delaytime, name)
 end
 
