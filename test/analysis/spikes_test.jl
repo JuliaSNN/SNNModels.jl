@@ -624,3 +624,19 @@ end
 end
 
 true
+
+@testset "spike analysis: empty input and bounds outside the data" begin
+    # no trains: no rows, one column per bin
+    counts, r = bin_spiketimes(Spiketimes(); interval = 0:1.0:3.0)
+    @test size(counts) == (0, 4)
+    @test r == 0:1.0:3.0
+
+    # the interval has no default
+    @test_throws UndefKeywordError bin_spiketimes(NamedTuple())
+    @test_throws UndefKeywordError bin_spiketimes(Spiketimes())
+
+    # a bound above all times
+    @test_throws ArgumentError SNNModels.find_interval_indices([1, 2, 3], [2, 10])
+    @test_throws ArgumentError SNNModels.find_interval_indices([1, 2, 3], [5, 10])
+    @test_throws ArgumentError SNNModels.find_interval_indices(Int[], [1, 2])
+end
