@@ -3,8 +3,8 @@
                      τabs = 5ms, steepness = 1, τm = 20ms, τrate = 100ms)
 
 Parameters of the `HetRec` population: stochastic spiking units whose input is filtered by
-`Nd` dendritic compartments per neuron with heterogeneous time constants. The docstring of the
-original code describes it as a heterogeneous-timescale, non-recurrent layer.
+`Nd` dendritic compartments per neuron with heterogeneous time constants: a
+heterogeneous-timescale layer without recurrent connections of its own.
 
 # Fields
 - `Nd::Int = 2`: number of dendritic compartments per neuron (the population has `N * Nd`

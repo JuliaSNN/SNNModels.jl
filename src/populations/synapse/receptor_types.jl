@@ -147,7 +147,7 @@ Dendritic synapse of the mouse Tripod: `TripodDendSynapse` with the glutamatergi
 ```julia
 Tripod(param = TripodParameter(ds = distal_proximal, physiology = mouse_dend), dend_syn = TripodDendSynapseMouse)
 ```
-The default `dend_syn` of `Tripod` is unchanged (`TripodDendSynapse`); `TripodPaper(physiology = :mouse)` selects both.
+The default `dend_syn` of `Tripod` is `TripodDendSynapse` for both physiologies; `TripodPaper(physiology = :mouse)` selects both.
 """
 TripodDendSynapseMouse = ReceptorSynapse(
     glu_receptors = [1, 2],
