@@ -275,13 +275,15 @@ soma_only = [0um, 0um]
 """
     random_proximal_distal = [(150um, 400um), (150um, 400um)]
 
-Two dendrites with lengths drawn in 150-400 μm (Tripod `ds`).
+Two dendrites with random lengths (Tripod `ds`): each length is drawn uniformly in 150-400 μm (steps of 1 μm), independently for
+every neuron and dendrite. `d1` is therefore not always the shorter one. The fixed lengths are `proximal_distal`.
 """
 random_proximal_distal = [(150um, 400um), (150um, 400um)]
 """
     random_proximal_proximal = [(150um, 300um), (150um, 300um)]
 
-Two dendrites with lengths drawn in 150-300 μm (Tripod `ds`).
+Two dendrites with random lengths (Tripod `ds`): each length is drawn uniformly in 150-300 μm (steps of 1 μm), independently for
+every neuron and dendrite. The fixed lengths are `proximal_proximal`.
 """
 random_proximal_proximal = [(150um, 300um), (150um, 300um)]
 """
