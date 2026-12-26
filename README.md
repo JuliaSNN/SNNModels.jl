@@ -164,7 +164,7 @@ Long-term plasticity rules are passed to `SpikingSynapse` with the `LTPParam` ke
 | `STDPTriplet` | minimal triplet rule of Pfister & Gerstner (2006), all-to-all (Auryn `MinimalTriplet`) |
 | `STDPWeightDependent` | soft-bound pair STDP of Gütig et al. (2003) (Auryn `STDPwd`) |
 | `STDPConfavreux2025` | pair STDP with rate terms |
-| `STDPMexicanHat`, `STDPSymmetric`, `STDPAntiSymmetric` | kernels with zero integral / structured inhibition (Euler traces) |
+| `STDPMexicanHat`, `STDPSymmetric`, `STDPAntiSymmetric` | Mexican-hat kernel (net potentiation) / structured inhibition, kernels with zero integral at the defaults (Euler traces) |
 | `iSTDPRate`, `iSTDPPotential` | inhibitory STDP of Vogels et al. (2011) |
 | `vSTDPParameter`, `vSTDPDenseParameter` | voltage-based STDP of Clopath et al. (2010), event-driven (default, lazy weights: `plasticity_value(syn, :W)`) and clock-driven reference |
 
