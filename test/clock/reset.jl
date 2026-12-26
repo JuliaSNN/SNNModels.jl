@@ -440,6 +440,19 @@ end
     @test only(perturbation_windows(E, :fire, "kick")).data.times == [-88, -87]
 end
 
+@testset "Spikes recorded one entry per step (legacy layout)" begin
+    # `:time` holds the time of each step with spikes, `:neurons` the neurons that fired in it
+    E = IF(N = 3, name = "E")
+    E.records[:fire] = Dict{Symbol,AbstractVector}(:time => [110.5, 120.0, 135.25], :neurons => [[1, 2], [3], [1]])
+    model = compose(; E, silent = true, time = Time(100.0))
+    reset_time!(model)
+
+    # every time is 100 ms earlier, the neurons are the same
+    @test E.records[:fire][:time] == [10.5, 20.0, 35.25]
+    @test E.records[:fire][:neurons] == [[1, 2], [3], [1]]
+    @test spiketimes(E; interval = (0, 40)) == [[10.5, 35.25], [10.5], [20.0]]
+end
+
 @testset "No allocation per step" begin
     # as in test/sim/allocations.jl: the bytes of a run do not depend on its length
     bytes(model, duration) = @allocated train!(model, duration)

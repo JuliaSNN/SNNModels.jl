@@ -64,4 +64,31 @@ using Test
         @test haskey(model2.pop, :E)
         @test !haskey(model2.pop, :I)
     end
+
+    @testset "remove_element: synapse and stimulus" begin
+        E = IF(N = 10, name = "E")
+        I = IF(N = 5, name = "I")
+        EI = SpikingSynapse(E, I, :ge; conn = (p = 0.5, μ = 1.0), name = "EI")
+        stim = PoissonStimulus(E, :ge; param = PoissonFixed(rate = 5Hz), name = "stim")
+        model = compose(; E, I, EI, stim, silent = true)
+        @test haskey(model.stim, :stim) && haskey(model.syn, :EI)
+
+        # the stimulus goes, everything else stays (same objects)
+        without_stim = remove_element(model, :stim)
+        @test !haskey(without_stim.stim, :stim) && isempty(without_stim.stim)
+        @test without_stim.pop.E === E && without_stim.pop.I === I && without_stim.syn.EI === EI
+
+        # the synapse goes, stimulus and populations stay
+        without_syn = remove_element(model, :EI)
+        @test isempty(without_syn.syn)
+        @test without_syn.stim.stim === stim && without_syn.pop.E === E
+
+        # several keys at once, in any order
+        bare = remove_element(model, [:stim, :EI, :I])
+        @test isempty(bare.stim) && isempty(bare.syn) && keys(bare.pop) == (:E,)
+
+        # an unknown key leaves the model as it is
+        same = remove_element(model, :missing)
+        @test keys(same.pop) == keys(model.pop) && keys(same.syn) == keys(model.syn) && keys(same.stim) == keys(model.stim)
+    end
 end

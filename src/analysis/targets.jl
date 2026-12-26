@@ -54,12 +54,13 @@ Test whether the time-averaged firing-rate profile over the neurons of `pop` (or
 e.g. a ring network) is a single bump.
 
 The per-neuron mean rate over `interval` (from `average_firing_rate`) is smoothed with
-`gaussian_kernel_estimate(rates, σ; boundary = :continuous)` (periodic). The profile is
-unimodal if `is_unimodal(kde, ratio)` holds for the profile or for the profile shifted by half
-its length.
+`gaussian_kernel_estimate(rates, σ; boundary = :continuous)` (periodic). The profile is a single
+bump if at most one of its maxima on the ring exceeds `ratio` times the largest one (see
+`is_unimodal`), wherever the bump lies. A flat profile (silent population, or the same rate for
+all neurons) has no bump.
 
 # Returns
-- `(width, kde)`: if unimodal, `width` is the number of neurons above half of the peak divided
+- `(width, kde)`: if there is a single bump, `width` is the number of neurons above half of the peak divided
   by `σ`;
 - `(false_value, kde)` otherwise.
 """
@@ -74,14 +75,23 @@ function is_attractor_state(
 
     ave_rate = average_firing_rate(spiketimes(pop); interval)
     kde = gaussian_kernel_estimate(ave_rate, σ, boundary = :continuous)
-    # Check if the firing rate distribution is unimodal
-    if (is_unimodal(kde, ratio) || is_unimodal(circshift(kde, length(kde) ÷ 2), ratio))
+    if _is_single_bump(kde, ratio)
         # get the half width in σ
         peak, center = findmax(kde)
         return length(findall(x -> x > peak/2, kde))/σ, kde
     else
         return false_value, kde
     end
+end
+
+# Whether a profile over the neurons of a ring has one bump. The ring is opened at its minimum, which is repeated at the end, so that
+# every bump lies inside; neighbours of equal height count as one sample, so that a flat top is a maximum too.
+function _is_single_bump(profile, ratio)
+    minimum(profile) ≈ maximum(profile) && return false
+    ring = circshift(profile, 1 - argmin(profile))
+    push!(ring, ring[1])
+    distinct = [1; findall(!iszero, diff(ring)) .+ 1]
+    return is_unimodal(ring[distinct], ratio)
 end
 
 
