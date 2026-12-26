@@ -19,9 +19,11 @@ excitation-SST interaction term.
 - `E_e::FT = 0mV`: excitatory reversal potential (mV).
 - `τabs::FT = 5ms`: absolute refractory period (ms).
 - `α::FT = 0.0`: strength of the interaction term ``-α\, g_E\, g_{SST} (E_e - v)``
-  (1/nS); `0` disables it ("dendritic interaction term" in the code).
+  (1/nS, i.e. GΩ: 70 MΩ is `0.07`); `0` disables it.
 
-Reference not given in the code.
+# References
+Del Rosario J., Coletta S., Kim S. H. et al. (2025), see `ExtendedIF`. The defaults of `Cm`, `Vt`, `Vr`, `El`, `τe`, `τi`,
+`E_i`, `E_e` and `τabs` are the values of its Table 2. The paper uses `α` = 40 to 80 MΩ, for excitatory neurons only.
 """
 ExtendedIFParameter
 
@@ -82,6 +84,15 @@ one forward-Euler step of ``v``, threshold test, reset to `Vr` and `tabs = refra
 - `fire::Vector{Bool}`; `I`: external current (pA); `records::Dict`.
 - `spikes::SpikeIndex`: neurons that fired in the step (see `spike_index`).
 - `Δv`, `Δv_temp`: unused buffers.
+
+# References
+Del Rosario J., Coletta S., Kim S. H., Mobille Z., Peelman K., Williams B., Otsuki A. J., Del Castillo Valerio A., Worden K.,
+Blanpain L. T., Lovell L., Choi H., Haider B. (2025). Lateral inhibition in V1 controls neural and perceptual contrast
+sensitivity. Nat. Neurosci. 28:836-847, doi:10.1038/s41593-025-01888-4 (Eqs. 6 and 7). Two conventions differ: the paper prints
+the interaction term with a plus sign, here it is subtracted, so that `α > 0` weakens excitation; the paper divides the
+synaptic weights by the time constants, here a spike adds ``w`` to the conductance.
+The interaction term follows Li S., Liu N., Zhang X., McLaughlin D. W., Zhou D., Cai D. (2019). Dendritic computations captured
+by an effective point neuron model. PNAS 116:15244-15252, doi:10.1073/pnas.1904463116.
 
 # Example
 ```julia

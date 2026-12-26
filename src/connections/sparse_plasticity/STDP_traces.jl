@@ -85,8 +85,9 @@ Applied only under `train!`. State: `STDPVariables`.
 
 Reference: Confavreux B, Harrington Z, Kania M, Ramesh P, Krouglova AN, Bozelos P, Macke JH,
 Saxe AM, Goncalves PJH, Vogels TP (2025). Memory by a thousand rules: Automated discovery of
-functional multi-type plasticity rules reveals variety and degeneracy at the heart of learning.
-bioRxiv, doi:10.1101/2025.05.28.656584.
+multi-type plasticity rules reveals variety and degeneracy at the heart of learning.
+bioRxiv, doi:10.1101/2025.05.28.656584. The updates are those of the six-parameter rule in the companion code
+(`SixParamConnection` of `VogelsLab/Mem1kRules`), with the same names; the paper uses `η = 0.01` and `Wmax = 20`.
 
 # Example
 ```julia

@@ -111,9 +111,12 @@ example).
 - `records::Dict`.
 
 # References
-- Wilson H. R., Cowan J. D. (1972). Biophys. J.
-- Amari S. (1977). Biol. Cybern.
-- Pinto D. J., Ermentrout G. B. (2001). SIAM J. Appl. Math.
+- Wilson H. R., Cowan J. D. (1972). Excitatory and inhibitory interactions in localized populations of model neurons.
+  Biophys. J. 12:1-24, doi:10.1016/S0006-3495(72)86068-5.
+- Amari S. (1977). Dynamics of pattern formation in lateral-inhibition type neural fields. Biol. Cybern. 27:77-87,
+  doi:10.1007/BF00337259.
+- Pinto D. J., Ermentrout G. B. (2001). Spatially structured activity in synaptically coupled neuronal networks: I. Traveling
+  fronts and pulses. SIAM J. Appl. Math. 62:206-225, doi:10.1137/S0036139900346453.
 
 # Example
 ```julia

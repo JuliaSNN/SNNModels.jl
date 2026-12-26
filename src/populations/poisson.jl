@@ -282,6 +282,11 @@ total rate ``\nu``:
 and each neuron fires with probability ``\nu\, dt / N``, so ``\nu`` is the rate of the whole
 population.
 
+# Integration
+Per step, in this order: ``\eta`` is advanced with one uniform draw; ``\nu`` is evaluated from the new ``\eta`` and the current
+``\rho`` and clipped at 0; ``\rho`` takes a forward-Euler step with the clipped ``\nu``; the spikes are sampled with probability
+``\nu\, dt / N`` (Bernoulli approximation), as in `PoissonPopulation`.
+
 # Rate statistics
 - The noise is a sum of independent draws, one per step, with weight ``dt/\tau``, so its stationary standard deviation depends on the time step:
 ```math

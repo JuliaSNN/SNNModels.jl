@@ -23,6 +23,11 @@ and the excitatory target of neuron ``n`` receives ``w\,k^{E}_n`` with
 `same_input = true` a single rate process (``\eta``, ``r``, ``r^E`` shared by all neurons) is used
 and every neuron draws its own Poisson count at that rate.
 
+# Integration
+Per step, in this order: the inhibitory counts of all neurons are drawn; ``\eta`` is advanced; ``r^E`` is evaluated from the new
+``\eta`` and the current ``r`` and clipped at 0; ``r`` takes a forward-Euler step with the clipped ``r^E``; the excitatory count is
+drawn. The counts are exact Poisson draws at the rate of the step (no Bernoulli approximation).
+
 # Rate statistics
 - The noise is a sum of independent draws, one per step, with weight ``\Delta t/\tau``. Its stationary standard deviation depends on the time
   step:
