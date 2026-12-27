@@ -81,30 +81,52 @@ function _proxy(pop::AbstractPopulation)
     return Identity(; N = N, name = "proxy_" * pop.name, VFT = Vector{float_type(pop)}, spikes = fed_spike_index(N))
 end
 
-# Remove the spikes of the previous step: the flags are cleared where they were set, not over the whole population.
-function _clear_proxy!(proxy::Identity)
+# Whether the connection `c` reads the flags `fire` of its proxy, and not only the list of the spikes. The flags cost two writes per spike of the whole network in
+# every partition, at places that are in no cache in a large network. True for what is not known: a rule of a user, a monitor of `fireJ`.
+_reads_flags(c) = true
+_reads_flags(c::SpikingSynapse) = !(_reads_only_spike_list(c.LTPParam) && _reads_only_spike_list(c.STPParam)) || _is_monitored(c)
+_reads_only_spike_list(rule) = _is_library_type(rule) && !(rule isa Union{iSTDPPotential,vSTDPDenseParameter})      # these call `arriving_flags`
+
+# From now on write the flags of `proxy`, or leave them all false. The spikes of the last step are still in the list.
+function _write_flags!(proxy::Identity, written::Bool)
     spikes, fire = proxy.spikes, proxy.fire
-    @inbounds for q in 1:spikes.n
-        fire[spikes.idx[q]] = false
+    fill!(fire, false)
+    if written
+        @inbounds for q in 1:spikes.n
+            fire[spikes.idx[q]] = true
+        end
+    end
+    return nothing
+end
+
+# Remove the spikes of the previous step: the flags are cleared where they were set, not over the whole population.
+function _clear_proxy!(proxy::Identity, flagged::Bool)
+    spikes, fire = proxy.spikes, proxy.fire
+    if flagged
+        @inbounds for q in 1:spikes.n
+            fire[spikes.idx[q]] = false
+        end
     end
     spikes.n = 0
     return nothing
 end
 
 # Spikes of step `k` of buffer `b` of all partitions, one partition after the other. The list is ascending, as in a serial run, if the slices
-# follow one another in the population; otherwise `_sort_proxy!` sorts it.
-function _feed_proxy!(proxy::Identity, outboxes::Vector{Outbox}, b::Int, k::Int)
-    _clear_proxy!(proxy)
+# follow one another in the population; otherwise `_sort_proxy!` sorts it. `flagged`: write the flags too (`_reads_flags`).
+function _feed_proxy!(proxy::Identity, outboxes::Vector{Outbox}, b::Int, k::Int, flagged::Bool)
+    _clear_proxy!(proxy, flagged)
     fire, idx = proxy.fire, proxy.spikes.idx
 
     n = 0
     @inbounds for outbox in outboxes
         ids, last = outbox.ids[b], outbox.last[b]
-        for q in (Int(last[k])+1):Int(last[k+1])
-            j = ids[q]
-            n += 1
-            idx[n] = j
-            fire[j] = true
+        before, nspikes = Int(last[k]), Int(last[k+1] - last[k])
+        copyto!(idx, n + 1, ids, before + 1, nspikes)
+        n += nspikes
+    end
+    if flagged
+        @inbounds for q in 1:n
+            fire[idx[q]] = true
         end
     end
     proxy.spikes.n = n

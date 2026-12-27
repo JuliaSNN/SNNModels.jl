@@ -104,8 +104,8 @@ function _phase_b_with_turnover!(pm::PartitionedModel, mine, barrier::PartitionB
 end
 
 function _feed_proxies!(part::Partition, pm::PartitionedModel, b::Int, k::Int)
-    for (proxy, outboxes, in_order) in zip(part.proxies, pm.outboxes, pm.in_order)
-        _feed_proxy!(proxy, outboxes, b, k)
+    for (proxy, outboxes, in_order, flagged) in zip(part.proxies, pm.outboxes, pm.in_order, part.flagged)
+        _feed_proxy!(proxy, outboxes, b, k, flagged)
         in_order || _sort_proxy!(proxy, outboxes, b, k, part.merging)
     end
     return nothing
@@ -184,7 +184,7 @@ function _loop_block!(pm::PartitionedModel, mine, nsteps::Int, barrier::Partitio
         previous = 3 - b                     # read in this block; empty in the first one
         for p in mine, k in 1:pm.D
             part = pm.parts[p]
-            block > 1 ? _feed_proxies!(part, pm, previous, k) : foreach(_clear_proxy!, part.proxies)
+            block > 1 ? _feed_proxies!(part, pm, previous, k) : foreach(_clear_proxy!, part.proxies, part.flagged)
             _phase_a!(part, pm, b, k, dtr, plastic)
             _phase_b!(part, dtr, plastic)
         end
@@ -382,6 +382,7 @@ function _run_split!(pm::PartitionedModel, nsteps::Int, duration, workers::Int, 
     try
         calls === nothing || (pm.is_perturbed = true)
         _start_clock!(pm)
+        foreach(part -> _choose_flags!(part, calls !== nothing), pm.parts)
         _open_records!(pm, nsteps, duration)
         plastic || foreach(part -> foreach(bring_weights_up_to_date!, part.C), pm.parts)      # as the serial `sim!`
         progress = pbar ? _start_progress(pm, nsteps) : nothing

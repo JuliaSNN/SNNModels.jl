@@ -611,7 +611,9 @@ end
 
 function _forward_nodelay!(g, W, ρ, I, colptr, ptr, spikes, Npost)
     if ptr === nothing
-        @inbounds for j ∈ spikes # loop on presynaptic neurons that fired
+        @inbounds for q ∈ eachindex(spikes) # loop on presynaptic neurons that fired
+            _prefetch_column!(colptr, I, W, spikes, q)
+            j = spikes[q]
             @inbounds @fastmath @simd for s ∈ colptr[j]:(colptr[j+1]-1)
                 g[I[s]] += _wρ_fast(W, ρ, s)
             end
@@ -626,7 +628,9 @@ function _forward_nodelay!(g, W, ρ, I, colptr, ptr, spikes, Npost)
 end
 
 @inline function _forward_chunk!(g, W, ρ, I, ptr, ch, spikes)
-    @inbounds for j ∈ spikes
+    @inbounds for q ∈ eachindex(spikes)
+        _prefetch_subcolumn!(ptr, ch, I, W, spikes, q)
+        j = spikes[q]
         @inbounds @fastmath @simd for s ∈ ptr[ch, j]:(ptr[ch+1, j]-1)
             g[I[s]] += _wρ_fast(W, ρ, s)
         end

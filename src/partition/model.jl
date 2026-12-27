@@ -16,7 +16,8 @@ recorded spikes (position in `P` => log). `unchecked_draws` are the positions in
 without a declaration: the stream is compared before (`stream`) and after their update. `merging` are the work arrays of the merge of the spikes.
 `writers` are the values that the other partitions read (position in `P` => `ValueWriter`), `readers` the connections that read those of whole
 populations (`value_exchange.jl`), `learning` those whose weights are updated by columns
-(`LocalRateSynapse`). `params` are the parameters of `P`, read once per run (`_read_parameters!`). The only partition of a model that is not split holds the original
+(`LocalRateSynapse`). `params` are the parameters of `P`, read once per run (`_read_parameters!`). `flagged` tells for every proxy whether its flags are written in
+this run, or only the list of its spikes (`_choose_flags!`). The only partition of a model that is not split holds the original
 objects and has no proxies nor logs.
 """
 mutable struct Partition{FT<:AbstractFloat}
@@ -38,13 +39,29 @@ mutable struct Partition{FT<:AbstractFloat}
     readers::Vector{ValueReader}
     learning::Vector{LocalRateSynapse}
     params::Vector{Any}
+    flagged::Vector{Bool}
 end
 function Partition{FT}(id, P, C, S, proxies, time, rng; noise = [], random = RandomUpdate[], firelogs = [], unchecked_draws = Int[],
                        merging = MergeBuffer(0, 0), writers = [], readers = ValueReader[]) where {FT}
     population_noise = Pair{Int,Random.Xoshiro}[i => stream for (i, stream) in enumerate(random) if stream isa Random.Xoshiro]
     return Partition{FT}(id, P, C, S, proxies, time, rng, noise, population_noise, random, firelogs, unchecked_draws, copy(rng), merging,
-                         writers, readers, LocalRateSynapse[c for c in C if c isa LocalRateSynapse], Any[getfield(p, :param) for p in P])
+                         writers, readers, LocalRateSynapse[c for c in C if c isa LocalRateSynapse], Any[getfield(p, :param) for p in P],
+                         fill(true, length(proxies)))
 end
+
+# At the start of a run: the flags of a proxy are written if a connection reads them, and for a `perturbation!`, which may read those of any connection.
+function _choose_flags!(part::Partition, perturbed::Bool)
+    for (k, proxy) in enumerate(part.proxies)
+        needed = perturbed || any(c -> _holds_flags(c, proxy.fire) && _reads_flags(c), part.C)
+        needed == part.flagged[k] && continue
+        _write_flags!(proxy, needed)
+        part.flagged[k] = needed
+    end
+    return nothing
+end
+_holds_flags(c, fire) = hasfield(typeof(c), :fireJ) && getfield(c, :fireJ) === fire
+# the traces of a turnover rule, which reads the flags of both populations
+_holds_flags(c::Turnover, fire) = c.synapse.fireJ === fire || c.synapse.fireI === fire
 
 # An immutable parameter stored inside a population would be copied to the heap each time it is read from a population of unknown type.
 function _read_parameters!(part::Partition)

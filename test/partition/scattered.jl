@@ -151,11 +151,56 @@ end
             merged_steps += !issorted(reduce(vcat, [pm.slices[1][p][fired[p]] for p in 1:3]))
             for part in pm.parts
                 spikes = part.proxies[1].spikes
-                @test spikes.idx[1:spikes.n] == expected && findall(part.proxies[1].fire) == expected
+                @test spikes.idx[1:spikes.n] == expected
+                @test !any(part.proxies[1].fire)                    # nothing reads the flags in this network
             end
         end
         @test merged_steps > 20                                     # concatenation would not give this order
     end
+end
+
+@testset "flags of the presynaptic spikes: written if something reads them" begin
+    strong(E, I) = [PoissonStimulus(p, :ge; param = PoissonFixed(rate = 20kHz, μ = 3.0f0)) for p in (E, I)]
+    split(; kw...) = (net = ei_network(; stimuli = strong, kw...); (net, partition(net.P, net.C, net.S, 3; dt = PDT)))
+    spikes_of(proxy) = proxy.spikes.idx[1:proxy.spikes.n]
+    agree(pm) = all(findall(proxy.fire) == spikes_of(proxy) for part in pm.parts for proxy in part.proxies)
+    empty_flags(pm) = !any(any(proxy.fire) for part in pm.parts for proxy in part.proxies)
+    nspikes(pm) = sum(proxy.spikes.n for proxy in pm.parts[1].proxies)
+
+    # a function of the user may read them: they follow the kind of each run
+    _, pm = split(; delay = :none)
+    look = LocalPerturbation((; kwargs...) -> nothing)
+    seen = 0
+    for _ in 1:20
+        run_partitioned!(pm, 3; workers = 1)
+        @test empty_flags(pm)
+        run_partitioned!(pm, 3; workers = 1, perturbation! = look)
+        @test agree(pm)
+        seen += nspikes(pm)
+    end
+    @test seen > 0
+
+    # only the proxy of the population whose connection reads them: E -> E, not I -> E
+    for (rule, reads) in ((STDPGerstner(), false), (vSTDPDenseParameter(), true))
+        _, pm = split(; delay = :none, ltp = rule)
+        seen = 0
+        for _ in 1:20
+            run_partitioned!(pm, 3; workers = 1, plastic = true)
+            for part in pm.parts
+                @test findall(part.proxies[1].fire) == (reads ? spikes_of(part.proxies[1]) : Int[])
+                @test !any(part.proxies[2].fire)
+            end
+            seen += pm.parts[1].proxies[1].spikes.n
+        end
+        @test seen > 0
+    end
+
+    # a monitor of the presynaptic spikes
+    net = ei_network(; stimuli = strong, delay = :none)
+    monitor!(net.C[1], [:fireJ]; SAMPLE_SIZE...)
+    pm = partition(net.P, net.C, net.S, 3; dt = PDT)
+    run_partitioned!(pm, 50; workers = 1)
+    @test pm.parts[1].flagged == [true, false] && !any(pm.parts[2].flagged)
 end
 
 @testset "records" begin

@@ -49,7 +49,9 @@ end
 
 function _ring_deliver!(g, W, ρ, I, colptr, ptr, spikes, Npost)
     if ptr === nothing
-        @inbounds for j ∈ spikes
+        @inbounds for q ∈ eachindex(spikes)
+            _prefetch_column!(colptr, I, W, spikes, q)
+            j = spikes[q]
             @simd ivdep for s ∈ colptr[j]:(colptr[j+1]-1)
                 g[I[s]] += _wρ(W, ρ, s)
             end
@@ -63,7 +65,9 @@ function _ring_deliver!(g, W, ρ, I, colptr, ptr, spikes, Npost)
 end
 
 @inline function _ring_chunk!(g, W, ρ, I, ptr, ch, spikes)
-    @inbounds for j ∈ spikes
+    @inbounds for q ∈ eachindex(spikes)
+        _prefetch_subcolumn!(ptr, ch, I, W, spikes, q)
+        j = spikes[q]
         @simd ivdep for s ∈ ptr[ch, j]:(ptr[ch+1, j]-1)
             g[I[s]] += _wρ(W, ρ, s)
         end
