@@ -359,7 +359,7 @@ w = SNN.SNNModels.sparse_matrix(100, 40; p = 0.1, μ = 2.0, σ = 0.5, rule = :Be
 size(w)   # (40, 100): Npost x Npre
 ```
 
-The earlier dense generator (another random stream, same statistics) is available as
+A generator that draws a dense matrix (another random stream, same statistics) is available as
 `SNNModels.sparse_matrix_dense_legacy`.
 """
 function sparse_matrix(

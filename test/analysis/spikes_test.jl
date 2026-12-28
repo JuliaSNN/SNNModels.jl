@@ -338,4 +338,305 @@ end
     @test SNNModels.trolling_mean(a, 3) ≈ window_means(a, 3) rtol = 1e-12
     @test_throws AssertionError SNNModels.trolling_mean(a, 7)
 end
+
+@testset "alpha_function" begin
+    alpha = SNNModels.alpha_function
+    τ = 10.0f0
+
+    # analytic values of (t/τ) exp(1 - t/τ): peak 1 at t = τ
+    @test alpha(τ, τ) ≈ 1
+    @test alpha(5.0f0, τ) ≈ 0.5 * exp(0.5) rtol = 1e-6
+    @test alpha(2τ, τ) ≈ 2 * exp(-1) rtol = 1e-6
+    @test alpha(10τ, τ) ≈ 10 * exp(-9) rtol = 1e-6
+
+    # causal: zero at the onset and before it
+    @test alpha(0.0f0, τ) == 0
+    @test alpha(-0.5f0, τ) == 0
+    @test alpha(-100.0f0, τ) == 0
+
+    # the maximum of a sampled kernel is 1, at τ, whatever τ is
+    for τ_k in (0.5f0, 3.0f0, 25.0f0)
+        times = Float32.(0:0.01:10τ_k)
+        samples = [alpha(t, τ_k) for t in times]
+        @test maximum(samples) ≈ 1 atol = 1e-6
+        @test times[argmax(samples)] ≈ τ_k atol = 0.01
+    end
+end
+
+@testset "st_order" begin
+    st_order = SNNModels.st_order
+
+    # one vector: the permutation that sorts it
+    @test st_order([3.0, 1.0, 2.0]) == [2, 3, 1]
+    @test st_order([1.0, 2.0, 3.0]) == [1, 2, 3]
+    @test st_order(Float64[]) == Int[]
+    @test st_order([7.5]) == [1]
+
+    # trains are compared lexicographically: an empty train is first, a prefix comes before its extension
+    @test st_order([[5.0], [1.0, 9.0], [1.0], Float64[]]) == [4, 3, 2, 1]
+
+    # first spike inside the window; its edges belong to it; neurons without a spike in it come last
+    for T in (Float32, Float64)
+        trains = [T[3, 25], T[12, 14], T[20, 21], T[11, 30], T[40], T[]]
+        order = st_order(trains, [1, 2, 3, 4, 5, 6], [[10, 20]])
+        @test order[1:3] == [4, 2, 3]            # first spikes 11, 12, 20 (on the upper edge)
+        @test sort(order[4:6]) == [1, 5, 6]      # no spike in [10, 20]
+
+        @test st_order([T[10], T[10.5]], [1, 2], [[10, 20]]) == [1, 2]       # lower edge
+        @test st_order([T[20], T[10.5]], [1, 2], [[10, 20]]) == [2, 1]       # upper edge
+        @test st_order([T[9.5], T[19]], [1, 2], [[10, 20]]) == [2, 1]        # just before the window
+        @test st_order([T[20.5], T[19]], [1, 2], [[10, 20]]) == [2, 1]       # just after the window
+    end
+
+    # several windows: the first spike over all of them, not the first one found
+    trains = [[5.0, 65.0], [15.0], [55.0]]
+    @test st_order(trains, [1, 2, 3], [[0.0, 10.0], [50.0, 70.0]]) == [1, 3, 2]
+    @test st_order(trains, [1, 2, 3], [[10.0, 20.0], [50.0, 70.0]]) == [2, 3, 1]
+
+    # a subset of the neurons: only those, sorted by their spikes
+    trains = [[1.0], [4.0], [2.0], [3.0]]
+    @test st_order(trains, [2, 4, 3], [[0.0, 10.0]]) == [3, 4, 2]
+    @test st_order(trains, Int[], [[0.0, 10.0]]) == Int[]
+
+    # the window is its first and last element
+    @test st_order(trains, [1, 2, 3, 4], [[0.0, 2.5, 10.0]]) == [1, 3, 4, 2]
+
+    # one list of neurons per population
+    trains = [[4.0], [2.0], [3.0], [1.0]]
+    @test st_order(trains, [[1, 2], [3, 4]], [[0.0, 10.0]]) == [[2, 1], [4, 3]]
+    @test st_order(trains, Vector{Int}[], [[0.0, 10.0]]) == Vector{Int}[]
+end
+
+@testset "resample_spikes" begin
+    # up to 200 000 points the input is returned as it is, without a warning
+    X, Y = collect(1:200_000), collect(1:200_000) .* 2
+    x, y = @test_logs SNNModels.resample_spikes(X, Y)
+    @test x === X && y === Y
+    @test SNNModels.resample_spikes(Int[], Int[]) == (Int[], Int[])
+    @test SNNModels.resample_spikes(1:5, 1:5) == (1:5, 1:5)
+
+    # above, 200 000 distinct pairs of the input; the warning gives the ratio, rounded up
+    Random.seed!(12)
+    for (n, ratio) in ((200_001, 2), (300_000, 2), (400_000, 2), (450_000, 3))
+        X, Y = collect(1:n), collect(1:n) .* 2
+        x, y = @test_logs (:warn, "Subsampling raster plot, 1 out of $ratio spikes") SNNModels.resample_spikes(X, Y)
+        @test length(x) == length(y) == 200_000
+        @test allunique(x)                    # without replacement
+        @test y == 2 .* x                     # the pairs stay together
+        @test all(in(1:n), x)
+        @test length(X) == n                  # the input is not modified
+    end
+
+    # the sample is over the whole input, not its first points
+    x, _ = @test_logs (:warn,) SNNModels.resample_spikes(collect(1:400_000), collect(1:400_000))
+    @test maximum(x) > 300_000
+end
+
+@testset "find_interval_indices" begin
+    find = SNNModels.find_interval_indices
+    times = [0, 10, 20, 30, 40]
+
+    # first index at or after each bound: a bound on a value takes that value
+    @test find(times, [10, 30]) == 2:4
+    @test find(times, [0, 40]) == 1:5
+    @test find(times, [20, 20]) == 3:3
+
+    # a bound between two values takes the next one
+    @test find(times, [5, 25]) == 2:4
+    @test find(times, [11, 12]) == 3:3
+    @test find(times, [1, 9]) == 2:2
+
+    # any real type, if both arguments have it
+    @test find(Float32[0, 0.5, 1, 1.5], Float32[0.5, 1.5]) == 2:4
+    @test find([0.0, 0.1, 0.2, 0.3], [0.1, 0.3]) == 2:4
+    @test find(0:5:50, [10, 30]) == 3:7
+
+    # the first of repeated values
+    @test find([1, 2, 2, 2, 3], [2, 3]) == 2:5
+end
+
+@testset "bin_spiketimes of one train: edges" begin
+    bin = SNNModels.bin_spiketimes
+    dense(train; interval) = bin(train; interval, do_sparse = false)[1]
+
+    # bin k covers [first + (k-1)Δ, first + kΔ); a spike at or before the first element is ignored
+    @test dense([0.0, 0.5, 1.0, 1.5, 2.0, 2.5]; interval = 0:1.0:4.0) == [1, 2, 2, 0, 0]
+    @test dense([-3.0, -0.1, 0.0]; interval = 0:1.0:4.0) == zeros(5)
+    @test bin([0.5]; interval = 0:1.0:4.0, do_sparse = false)[2] == 0:1.0:4.0
+
+    # a window that does not start at 0: a spike on its first element is ignored, a spike just after it is not
+    @test dense([100.0, 100.001, 101.0]; interval = 100.0:1.0:103.0) == [1, 1, 0, 0]
+
+    # the bin that starts at the last element is the last one; spikes from its end on are dropped
+    @test dense([3.0, 3.9, 4.0, 4.5, 5.0, 100.0]; interval = 0:1.0:4.0) == [0, 0, 0, 2, 2]
+
+    # an interval that is not a multiple of the bin: 0:3:10 holds 0, 3, 6, 9, the bins end at 12
+    @test dense([2.0, 3.0, 8.9, 9.0, 11.9, 12.0, 12.5]; interval = 0:3.0:10.0) == [1, 1, 1, 2]
+
+    # one element: one bin
+    @test dense([0.5, 1.5]; interval = 0:1.0:0.0) == [1]
+
+    # unsorted trains
+    @test dense([2.5, 0.5, 1.5, 1.7]; interval = 0:1.0:3.0) == [1, 2, 1, 0]
+
+    # no spikes, in Float64 and Float32, dense and sparse
+    @test dense(Float64[]; interval = 0:1.0:4.0) == zeros(5)
+    @test dense(Float32[]; interval = 0:1.0:4.0) == zeros(5)
+    empty_counts, _ = bin(Float64[]; interval = 0:1.0:4.0)
+    @test empty_counts isa SparseVector && length(empty_counts) == 5 && nnz(empty_counts) == 0
+
+    # sparse and dense agree, and every spike of the window is counted once
+    train = [0.2, 0.2, 1.7, 3.3]
+    @test Vector(bin(train; interval = 0:1.0:4.0)[1]) == dense(train; interval = 0:1.0:4.0) == [2, 1, 0, 1, 0]
+end
+
+@testset "bin_spiketimes of one train: spikes on the time grid" begin
+    bin = SNNModels.bin_spiketimes
+    dense(train; interval) = bin(train; interval, do_sparse = false)[1]
+    edges = 0:0.1:1.0
+
+    # Float64: the spike at 0.1 k opens the bin k + 1, although 0.1 k / 0.1 can be just below k
+    @test dense([0.1 * k for k in 1:9]; interval = edges) == [0, 1, 1, 1, 1, 1, 1, 1, 1, 1, 0]
+    @test dense([0.3, 0.7, 0.30000000000000004, 0.6999999999999999]; interval = edges)[[4, 8]] == [2, 2]
+    @test dense([0.25, 0.75]; interval = edges) == [0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0]
+
+    # Float32 trains are compared as they are: 0.7f0 is below 0.7, so it is in the bin before the one of 0.7
+    @test findall(>(0), dense(Float32[0.3, 0.7]; interval = edges)) == [4, 7]
+    @test findall(>(0), dense([0.3, 0.7]; interval = edges)) == [4, 8]
+
+    # the first element is left out in Float32 too; a Float64 spike within rounding of it is on it
+    @test dense(Float32[0.0, 0.5]; interval = 0:1.0:4.0) == [1, 0, 0, 0, 0]
+    @test dense([1e-7, 0.5]; interval = 0:1.0:4.0) == [1, 0, 0, 0, 0]
+
+    # Float32 times on the 0.125 ms grid are exact after 10 min, where Float32 numbers are 0.06 ms apart
+    t0 = 600_000.0
+    train = Float32[t0 + 0.5, t0 + 1.0, t0 + 1.5, t0 + 3.0, t0 + 3.125]
+    @test dense(train; interval = t0:1.0:(t0 + 4.0)) == [1, 2, 0, 2, 0]
+    @test dense(Float64.(train); interval = t0:1.0:(t0 + 4.0)) == [1, 2, 0, 2, 0]
+
+    # at 24 h Float32 numbers are 8 ms apart: the times of different steps are the same number, but none is lost
+    late = 86_400_000.0
+    train = Float32[late + 8, late + 8.5, late + 16, late + 16.1]
+    @test dense(train; interval = late:8.0:(late + 24.0)) == [0, 2, 2, 0]
+end
+
+@testset "bin_spiketimes of trains, stimuli and populations" begin
+    # trains: one row per neuron
+    trains = Spiketimes([[0.5, 1.5, 1.5], Float64[], [2.0, 3.5]])
+    counts, r = bin_spiketimes(trains; interval = 0:1.0:4.0)
+    @test counts isa Matrix{Float64}
+    @test counts == [1 2 0 0 0; 0 0 0 0 0; 0 0 1 1 0]
+    @test r == 0:1.0:4.0
+    @test bin_spiketimes(trains, 0:1.0:4.0)[1] == counts
+
+    # one neuron: one row
+    one_neuron, _ = bin_spiketimes(Spiketimes([[0.5, 2.5]]); interval = 0:1.0:4.0)
+    @test one_neuron == [1 0 1 0 0]
+
+    # one model: a recorded stimulus with spikes on the edges of the bins [0,5) [5,10) ..., a recorded
+    # Poisson population and a population that is not recorded
+    Random.seed!(3)
+    E = IF(N = 3, name = "E")
+    stim = SpikeTimeStimulusIdentity(E, :ge; param = SpikeTimeParameter([2.0, 5.0, 5.0, 12.0], [1, 2, 1, 3]), name = "stim")
+    P = PoissonPopulation(N = 6, param = PoissonParameter(40Hz), name = "P")
+    unrecorded = IF(N = 2, name = "Q")
+    monitor!(stim, [:fire])
+    monitor!(P, [:fire])
+    sim!(compose(; E, stim, P, unrecorded, silent = true); duration = 200ms)
+
+    expected = [1 1 0 0 0; 0 1 0 0 0; 0 0 1 0 0]
+    counts, r = bin_spiketimes(stim; interval = 0:5.0:20.0)
+    @test counts == expected && r == 0:5.0:20.0
+    @test bin_spiketimes(stim, 0:5.0:20.0)[1] == expected
+
+    # a window that starts at 5: the spikes at 5 are on its first element and are ignored
+    @test bin_spiketimes(stim; interval = 5.0:5.0:15.0)[1] == [0 0 0; 0 0 0; 0 1 0]
+
+    # a NamedTuple: the populations and stimuli with a :fire record, in order, with their names
+    interval = 0:10.0:200.0
+    counts_by_population, r, names = bin_spiketimes((P = P, Q = unrecorded, stim = stim); interval)
+    @test names == ["P", "stim"] && r === interval
+    @test length(counts_by_population) == 2
+    @test counts_by_population[2] == bin_spiketimes(stim; interval)[1]
+
+    # independent count: a spike at t is in the bin floor(t / 10) + 1, and t > 0 for every spike
+    trains = spiketimes(P)
+    by_hand = zeros(P.N, length(interval))
+    for (n, train) in enumerate(trains), t in train
+        by_hand[n, floor(Int, t / 10) + 1] += 1
+    end
+    @test sum(by_hand) > 20
+    @test counts_by_population[1] == by_hand
+
+    # do_sparse does not change the result; no recorded population: nothing
+    @test bin_spiketimes((P = P,); interval, do_sparse = false)[1][1] == by_hand
+    @test isempty(first(bin_spiketimes((Q = unrecorded,); interval)))
+    @test last(bin_spiketimes((Q = unrecorded,); interval)) == String[]
+end
+
+@testset "_substeps_per_bin" begin
+    per_bin = SNNModels._substeps_per_bin
+
+    # a bin of a whole number of sub-steps
+    @test per_bin(0:10.0:100.0, 0.1) == 100.0
+    @test per_bin(0:1.0:10.0, 0.125) == 8.0
+    @test per_bin(0:10:100, 0.1) == 100.0
+    @test per_bin(0.0f0:0.1f0:1.0f0, 0.1) == 1.0       # a Float32 step is its decimal value
+
+    # whole up to rounding: 0.3 / 0.1 is 2.9999999999999996
+    @test per_bin(0:0.3:3.0, 0.1) == 3.0
+    @test per_bin(range(0.0, step = 3.0000001, length = 4), 1.0) == 3.0
+
+    # not whole: the fraction itself
+    @test per_bin(0:1.0:10.0, 0.3) ≈ 1 / 0.3 rtol = 1e-12
+    @test per_bin(0:1.0:5.0, 0.7) ≈ 1 / 0.7 rtol = 1e-12
+    @test per_bin(range(0.0, step = 3.001, length = 4), 1.0) ≈ 3.001 rtol = 1e-12
+    @test per_bin(0:0.25:1.0, 1.0) == 0.25             # a sub-step holds four bins
+    @test per_bin(0:0.5:2.0, 1.0) == 0.5
+    @test per_bin(range(0.0, step = 1e-9, length = 3), 1.0) ≈ 1e-9
+
+    # a bin must have a positive length
+    @test_throws ArgumentError per_bin(10.0:-1.0:0.0, 0.1)
+    @test_throws ArgumentError per_bin(range(0.0, step = 0.0, length = 3), 0.1)
+end
+
+@testset "_check_train_rounding" begin
+    check = SNNModels._check_train_rounding
+
+    # a rounding error up to the limit is accepted, silently
+    @test @test_logs(check(0.0)) === nothing
+    @test @test_logs(check(0.049)) === nothing
+    @test @test_logs(check(SNNModels._FLOAT32_TIME_ERROR)) === nothing
+
+    # above it: a warning that names the way out
+    @test @test_logs((:warn, r"spike times returned in Float32"), check(0.06)) === nothing
+    @test @test_logs((:warn, r"spiketimes\(Float32, p; interval, origin\)"), check(1.0)) === nothing
+
+    # in `spiketimes`: after 24 h Float32 times are 8 ms apart, relative to the origin they are exact
+    late, dt = 86_400_000.0, 0.125f0
+    Random.seed!(41)
+    p = PoissonPopulation(; N = 4, param = PoissonParameter(30Hz), name = "p")
+    monitor!(p, [:fire])
+    sim!([p]; duration = 200.0, dt, time = Time(late; dt))
+    @test_logs (:warn, r"spike times returned in Float32") spiketimes(Float32, p)
+    @test_logs spiketimes(Float32, p; origin = late)
+    @test_logs spiketimes(p)
+end
+
 true
+
+@testset "spike analysis: empty input and bounds outside the data" begin
+    # no trains: no rows, one column per bin
+    counts, r = bin_spiketimes(Spiketimes(); interval = 0:1.0:3.0)
+    @test size(counts) == (0, 4)
+    @test r == 0:1.0:3.0
+
+    # the interval has no default
+    @test_throws UndefKeywordError bin_spiketimes(NamedTuple())
+    @test_throws UndefKeywordError bin_spiketimes(Spiketimes())
+
+    # a bound above all times
+    @test_throws ArgumentError SNNModels.find_interval_indices([1, 2, 3], [2, 10])
+    @test_throws ArgumentError SNNModels.find_interval_indices([1, 2, 3], [5, 10])
+    @test_throws ArgumentError SNNModels.find_interval_indices(Int[], [1, 2])
+end

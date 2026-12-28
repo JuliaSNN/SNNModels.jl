@@ -162,7 +162,6 @@ str_name(pre::String, k = nothing) = isnothing(k) ? "$pre" : "$(pre)_$(k)"
     sorted_ntuple(d::AbstractDict; by = identity)
 
 `NamedTuple` with the entries of `d` ordered by `sort(keys; by)`; `String` keys become `Symbol`s.
-Replaces `DrWatson.dict2ntuple(sort(d; by))`: OrderedCollections 2 removed `sort(::Dict)`.
 """
 function sorted_ntuple(d::AbstractDict; by = identity)
     ks = sort!(collect(keys(d)); by = by)
