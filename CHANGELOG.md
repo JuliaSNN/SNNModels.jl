@@ -1,5 +1,14 @@
 # SNNModels changelog
 
+## 2.7.3 - 2026-12-28
+
+No change of the package code.
+
+### Tests
+
+- Julia 1.13: `test/pop/multicompartment_update_loop.jl` compares `Tripod` and `BallAndStick` with the `@fastmath` reference loops within the bounds used for other targets (4 ulp per stage, 3e-5 relative per step). Julia 1.13 compiles the reference
+  loops in another order; on 1.12 the comparison is still bit for bit.
+
 ## 2.7.2 - 2026-12-28
 
 ### Fixed
