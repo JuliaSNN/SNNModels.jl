@@ -21,12 +21,15 @@ const BATCH = 128                           # neurons per batch
     ThreadSettings(batches_per_chunk, syn_min_ops)
 
 Threading settings of a run: 128-neuron batches per chunk (0 = threading off, see [`neurons_per_thread`](@ref)) and the synaptic
-operations per step from which a synapse is threaded (`SNNModels.SYN_MIN_OPS`).
+operations per step from which a synapse is threaded (`SNNModels.SYN_MIN_OPS`). With `serial = true` threading is off and stays off: `set_neurons_per_thread!` has no
+effect.
 """
 mutable struct ThreadSettings
     batches_per_chunk::Int
     syn_min_ops::Int
+    const serial::Bool
 end
+ThreadSettings(batches_per_chunk, syn_min_ops) = ThreadSettings(batches_per_chunk, syn_min_ops, false)
 
 # Settings of the session, and those of the enclosing run or block for the tasks started inside it
 const _THREAD_SETTINGS = ScopedValue(ThreadSettings(0, 3000))
@@ -42,6 +45,7 @@ end
 struct CurrentSetting{field} end
 @inline Base.getindex(::CurrentSetting{field}) where {field} = getfield(_thread_settings(), field)
 @inline Base.setindex!(::CurrentSetting{field}, n) where {field} = setfield!(_thread_settings(), field, Int(n))
+@inline Base.setindex!(::CurrentSetting{:batches_per_chunk}, n) = (s = _thread_settings(); s.serial || (s.batches_per_chunk = Int(n)); n)
 
 const _BPC = CurrentSetting{:batches_per_chunk}()
 
@@ -52,9 +56,15 @@ const _BPC = CurrentSetting{:batches_per_chunk}()
 # `set_optimal_neurons_per_thread!` times candidates and sets it.
 const SYN_MIN_OPS = CurrentSetting{:syn_min_ops}()
 
-# Run `f()` with its own copy of the settings in force, with `neurons_per_thread = n` (`nothing`: the present value).
-function _with_run_settings(f::F, n = nothing) where {F}
-    settings = ThreadSettings(_bpc_value(n), SYN_MIN_OPS[])
+# Whether this task may start a threaded loop. The threads of Polyester are tasks, one per Julia thread: a task that does not leave its thread, and is not on the
+# first one, waits for ever for the one that shares its thread. This is the case inside `Threads.@threads :static` and in a worker of a partitioned run.
+_may_use_threaded_loops() = ccall(:jl_in_threaded_region, Cint, ()) == 0 && !(current_task().sticky && Threads.threadid() != 1)
+
+# Run `f()` with its own copy of the settings in force, with `neurons_per_thread = n` (`nothing`: the present value). `serial`: without threaded loops, whatever `f` sets.
+function _with_run_settings(f::F, n = nothing; serial::Bool = !_may_use_threaded_loops()) where {F}
+    batches = _bpc_value(n)                          # also checks `n`
+    serial |= _thread_settings().serial
+    settings = ThreadSettings(serial ? 0 : batches, SYN_MIN_OPS[], serial)
     return with(_THREAD_SETTINGS => settings) do
         task_local_storage(f, :SNNModels_thread_settings, settings)
     end
@@ -74,7 +84,8 @@ Neurons per chunk of the threaded updates, rounded to whole 128-neuron batches (
 population; see `foreach_chunk`. Change it with [`set_neurons_per_thread!`](@ref) or [`with_neurons_per_thread`](@ref).
 
 `sim!` and `train!` accept it as a keyword for the duration of the run. A run reads the setting at its start and keeps it: runs at the
-same time in other tasks, or `set_neurons_per_thread!` called outside the run, do not change it. """
+same time in other tasks, or `set_neurons_per_thread!` called outside the run, do not change it. A run inside `Threads.@threads :static`, or in another task that is bound
+to a thread, uses no threaded loops: the results are the same. """
 neurons_per_thread() = _BPC[] * BATCH
 
 """

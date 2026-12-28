@@ -62,7 +62,7 @@ model = compose(; E, input)
 
 # hyperpolarise all neurons from 100 to 200 ms
 hyperpolarise = LocalPerturbation((; P, t, _...) -> (100 <= t < 200 && (P[1].v .-= 0.1f0)))
-pm = partition(model, 4; dt = 0.125ms)
+pm = SNNModels.partition(model, 4; dt = 0.125ms)
 sim!(pm, 300ms; perturbation! = hyperpolarise)      # as `sim!(model, 300ms; perturbation! = hyperpolarise)`
 ```
 """

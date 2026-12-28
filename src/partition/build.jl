@@ -125,8 +125,8 @@ follows the same rules as with several partitions (see "Random numbers").
 - `dt`: time step of the runs (ms).
 - `exchange = :in_step`: the partitions exchange their spikes inside every step, between the integration and the connections; any delay
   is allowed. `:block`: they exchange them every `D` steps, for networks in which every synapse has a delay. The plasticity rules act when a spike
-  arrives at the synapse, at least `D` steps after its emission, and see it on time. The duration of every run must be a multiple of `D` steps (`ArgumentError`
-  otherwise). See "Exchange by blocks".
+  arrives at the synapse, at least `D` steps after its emission, and see it on time. The duration of every run must be a multiple of `D` steps: otherwise it is an
+  `ArgumentError`, which names the longest `D` for the run. See "Exchange by blocks".
 - `D = :auto`: exchange period (steps) of `:block`, at most the smallest delay (the default).
 - `streams = :replay`: the random input equals that of the serial run. `:independent`: private noise is drawn by each partition for its own
   neurons only, which is cheaper, but its values differ from the serial run (see "Random numbers").
@@ -274,7 +274,12 @@ function _checked_plan(P, C, S, nparts; dt, exchange, D, streams, align, assignm
     return plan
 end
 
-_aligned_slices(P, nparts, align) = Vector{NeuronList}[_slices(Int(p.N), nparts, align) for p in P]
+function _aligned_slices(P, nparts, align)
+    small = [p.name for p in P if 1 <= p.N < nparts]
+    isempty(small) || throw(ArgumentError(
+        "partition: fewer neurons than partitions ($nparts) in the population(s) $(join(small, ", ")): every partition needs at least one neuron of each. Use fewer partitions"))
+    return Vector{NeuronList}[_slices(Int(p.N), nparts, align) for p in P]
+end
 
 """
     _plan_partition(P, C, S, slices; dt, exchange, D, streams, time, refusals = nothing) -> NamedTuple
@@ -404,19 +409,19 @@ end
 # threads, the calling thread builds all of them.
 function _build_on_workers(build, partitions, cores::Vector{Int})
     n, workers = length(partitions), _building_workers(partitions)
-    workers > 1 && !get(task_local_storage(), :is_partition_worker, false) || return map(build, partitions)
+    workers > 1 && !_IN_WORKER[] || return map(build, partitions)
 
     built = Vector{Any}(undef, n)
     assignment = _assign_partitions(n, workers)
     _throw_first_failure() do
         _on_threads(workers) do w
-            affinity = _pin_worker!(_place_of_thread(), cores)
+            affinity = _pin_worker!(w, cores)
             try
                 for k in assignment[w]
                     built[k] = build(partitions[k])
                 end
             finally
-                _set_thread_affinity!(affinity)
+                _unpin_worker!(affinity)
             end
         end
     end

@@ -159,6 +159,7 @@ function _common_rate!(r, noise, param::BalancedParameter, u::Float32, dt::Float
 end
 
 function _add_poisson_input!(g, weight::Float32, λ::Float64, rng::Random.Xoshiro)
+    isfinite(λ) || _rate_error("BalancedStimulus", λ)
     λ > 0 || return nothing
     _draw_poisson_counts!(length(g), λ, rng) do i, count
         @inbounds g[i] += weight * Float32(count)

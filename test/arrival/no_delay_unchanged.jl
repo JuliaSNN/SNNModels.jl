@@ -4,6 +4,7 @@ Synapses without transmission delay give the results recorded before the rules r
 Inputs    `test/data/arrival/no_delay_digests.txt`, written by `make_no_delay_digests.jl` with the package at the commit named there: for every rule and
           precision a SHA-256 of the bits of the results, and three numbers.
 Outputs   tests: on the processor type of the file the bits are the same. On another one the compiler may round differently: the numbers are compared.
+          Those of `vSTDPDenseParameter` are always compared as numbers.
 =#
 @isdefined(reference_run) || include("reference.jl")
 using SHA
@@ -61,7 +62,9 @@ if !@isdefined(WRITE_DIGESTS)                                     # set by the s
         runs = all_runs()
         @test length(recorded) == length(runs)
         @testset "$key" for (key, (hash, numbers)) in runs
-            if Sys.CPU_NAME == cpu
+            if startswith(key, "vSTDPDenseParameter")             # its vectorised loops are rounded according to the version of the compiler too
+                @test all(isapprox.(numbers, recorded[key][2]; rtol = occursin("Float32", key) ? 3e-5 : 1e-10))
+            elseif Sys.CPU_NAME == cpu
                 @test hash == recorded[key][1]
             elseif key != "network"                               # a recurrent network amplifies a different last bit
                 @test all(isapprox.(numbers, recorded[key][2]; rtol = 1e-3))

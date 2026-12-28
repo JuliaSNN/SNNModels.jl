@@ -95,6 +95,42 @@ end
     sim!(partition(net.P, net.C, net.S, 2; dt = PDT, time = pm.time), 0.8)
 end
 
+@testset "a run in a task of its own that occupies all threads can be stopped, exchange = $exchange" for exchange in (:in_step, :block)
+    net = ei_network(; delay = 8, monitors = Symbol[])
+    n = Threads.nthreads(:default)
+    pm = partition(net.P, net.C, net.S, n; dt = PDT, exchange)
+    run = Threads.@spawn sim!(pm, 1.0f7; workers = n, pin = false)
+    @test timedwait(() -> get_time(pm.parts[1].time) > 10, 60.0) === :ok
+    # other tasks are run too
+    others = [Threads.@spawn(k) for k in 1:4]
+    @test timedwait(() -> all(istaskdone, others), 30.0) === :ok
+    schedule(run, InterruptException(); error = true)
+    @test timedwait(() -> istaskdone(run), 30.0) === :ok
+    @test istaskfailed(run) && isempty(PSM._BUSY_THREADS)
+    # the pauses do not change the mode of the threads
+    @test !any(fetch.([Threads.@spawn(get_zero_subnormals()) for _ in 1:8n]))
+end
+
+@testset "a process ends during a run that occupies all threads" begin
+    script = """
+    using SNNModels
+    E = IF(; N = 500)
+    pm = SNNModels.partition([E], [], [Stimulus(PoissonFixed(rate = 3.0f0), E, :ge)], 2; dt = 0.1f0)
+    Threads.@spawn sim!(pm, 1.0f8)
+    while get_time(pm.parts[1].time) < 10; sleep(0.05); end
+    exit(3)
+    """
+    command = `$(Base.julia_cmd()) --startup-file=no -t 2,1 --project=$(Base.active_project()) -e $script`
+    process = run(pipeline(ignorestatus(command); stderr = devnull, stdout = devnull); wait = false)
+    ended = timedwait(() -> process_exited(process), 240.0) === :ok
+    ended || kill(process, Base.SIGKILL)
+    @test ended && process.exitcode == 3
+end
+
+@testset "a task started by a worker is refused as the worker" begin
+    @test_throws "from inside another one" PSM._throw_first_failure(() -> PSM._on_threads(k -> k == 1 && fetch(Threads.@spawn PSM._on_threads(identity, 2)), 2))
+end
+
 @testset "an interrupt stops conditions that run at the same time" begin
     E = IF(; N = 64, name = "E")
     model = compose(; E, silent = true)
@@ -139,6 +175,10 @@ end
         @test PSM._cores_for_workers(true, 2) == allowed
         @test PSM._cores_for_workers(:auto, 2) == Int[] && PSM._cores_for_workers(:auto, cld(n, 2)) == allowed
     end
+    # with fewer cores than threads the workers are counted: two of them may be on threads of the same place
+    @test [PSM._core_of_worker(w, [0, 1], place, 4) for (w, place) in ((1, 1), (2, 3))] == [0, 1]
+    # with a core for every thread, two runs at the same time are on different ones
+    @test [PSM._core_of_worker(1, [4, 5, 6, 7], place, 4) for place in 1:4] == [4, 5, 6, 7]
     # the threads get their own cores back, and the results do not depend on it
     nets = map((true, false, :auto)) do pin
         net = busy_network(1)
@@ -151,12 +191,13 @@ end
 
 @testset "the threads are free again after a pinned run$(fails ? " that failed" : "")" for fails in (false, true)
     number_of_cores() = (n = zeros(Int, Threads.nthreads()); Threads.@threads(:static, for k in eachindex(n); n[k] = length(PSM._cores(PSM._thread_affinity())); end); n)
-    before, during = number_of_cores(), Threads.Atomic{Int}(0)
+    before, during, allowed = number_of_cores(), Threads.Atomic{Int}(0), Threads.Atomic{Int}(0)
     net = busy_network(1)
     pm = partition(net.P, net.C, net.S, 2; dt = PDT)
-    look = LocalPerturbation((; t, kwargs...) -> (during[] = length(PSM._cores(PSM._thread_affinity())); fails && t > 0.5 && error("stop"); nothing))
+    look = LocalPerturbation((; t, kwargs...) -> (during[] = length(PSM._cores(PSM._thread_affinity())); allowed[] = length(PSM._allowed_cores()); fails && t > 0.5 && error("stop"); nothing))
     fails ? (@test_throws "stop" sim!(pm, 2.0; pin = true, perturbation! = look)) : sim!(pm, 2.0; pin = true, perturbation! = look)
-    Sys.islinux() && @test during[] == 1
+    Sys.islinux() && @test during[] == 1 && allowed[] == before[1]            # a task that runs there in a pause still sees all the cores
+    @test isempty(PSM._PINNED_THREADS)
     # also not left pinned by an earlier run
     @test number_of_cores() == before && allequal([before; length(PSM._cores(PSM._thread_affinity()))])
 end

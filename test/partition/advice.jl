@@ -262,11 +262,51 @@ else
 
     @testset "the advice is kept with the clock" begin
         net, time = ei_network(; delay = 8), Time()
-        kept = advice_for(net; parallel = 2)
-        question = (Float64(PDT), false, :replay, Threads.nthreads(:default))
-        PSM._KEPT_ADVICE[time] = (question, kept)
+        kept, trained = advice_for(net; parallel = 2), advice_for(net; parallel = 1)
+        question(plastic) = (Float64(PDT), plastic, :replay, Threads.nthreads(:default))
         network_ = (; net.P, net.C, net.S, time)
-        @test PSM._automatic_advice(network_, PDT, false, 10^6, :replay) === kept
-        @test PSM._automatic_advice(network_, PDT, true, 1, :replay) === nothing        # another question, and a short run
+        keep(advice) = PSM.KeptAdvice(PSM._parts_of(network_), 1e-3, advice)
+        PSM._KEPT_ADVICE[time] = Dict{Any,PSM.KeptAdvice}(question(false) => keep(kept), question(true) => keep(trained))
+        ask(network, plastic, nsteps; dt = PDT) = PSM._automatic_advice(network, dt, plastic, nsteps, :replay)
+        @test ask(network_, false, 10^6) === kept && ask(network_, true, 10^6) === trained && ask(network_, false, 10^6) === kept
+        @test ask(network_, true, 1; dt = 0.05f0) === nothing                           # another question, and a short run
+        # the clock goes on with another model
+        larger = (; P = [net.P; IF(; N = 1, name = "one")], net.C, net.S, time)
+        @test ask(larger, false, 1) === nothing
+
+        # the duration of a step is measured once
+        network_ = (; network_..., time = Time())
+        @test ask(network_, false, 1000) === nothing
+        per_step = PSM._KEPT_ADVICE[network_.time][question(false)].per_step
+        @test per_step > 0 && ask(network_, false, 1200) === nothing && PSM._KEPT_ADVICE[network_.time][question(false)].per_step === per_step
+    end
+
+    @testset "a period D with an advice" begin
+        advised(net) = advice_for(net; parallel = 2)
+        for D in (1, 4, 8)
+            test_follows(advised; D, steps = (160,))
+        end
+        test_follows(advised; D = 4, exchange = :block, steps = (160,))
+        test_follows(advised; D = 1, exchange = :in_step)
+        net = ei_network(; delay = 8)
+        run(; steps = 160, parallel = advised(net), kwargs...) = train!(net.P, net.C, net.S; dt = PDT, duration = PSM._duration_of(steps, PDT), parallel, kwargs...)
+        for parallel in (advised(net), :auto)
+            @test_throws "which must be a multiple of the period" run(; D = 7, parallel)
+            @test_throws "between 1 and the smallest delay" run(; D = 9, parallel)
+            @test_throws "D must be" run(; D = 4, exchange = :in_step, parallel)
+            @test_throws "does not support `pbar`" run(; D = 4, pbar = true, parallel)
+        end
+    end
+
+    @testset "advise inside a threaded loop" begin
+        nets = [ei_network(; delay = 8) for _ in 1:Threads.nthreads()]
+        advices = Vector{Any}(nothing, length(nets))
+        loop = Threads.@spawn begin
+            Threads.@threads :static for k in eachindex(nets)
+                k == 2 && (advices[k] = advise(nets[k].P, nets[k].C, nets[k].S; dt = PDT, seconds = 0.05))
+            end
+        end
+        @test timedwait(() -> istaskdone(loop), 300.0) === :ok
+        @test advices[2] isa PSM.ModelAdvice && !any(t -> t.mode === :neurons_per_thread, advices[2].timings)
     end
 end

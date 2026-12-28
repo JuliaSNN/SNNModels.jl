@@ -19,7 +19,7 @@ function _run_parallel!(plastic::Bool, P, C, S, dt::AbstractFloat, duration::Rea
     nsteps = _number_of_steps(dt, duration)
     follows_advice = parallel === :auto || parallel isa ModelAdvice
     if follows_advice
-        only_in_step = pbar || perturbation! !== nothing || D !== :auto
+        only_in_step = pbar || perturbation! !== nothing
         (; parallel, exchange, D, streams, neurons_per_thread) =
             _follow_advice(parallel, (; P, C, S, time), dt, plastic, nsteps; exchange, D, streams, neurons_per_thread, only_in_step)
     end
@@ -33,6 +33,7 @@ function _run_parallel!(plastic::Bool, P, C, S, dt::AbstractFloat, duration::Rea
         refusals = Refusals()
         plan = _plan_partition(P, C, S, _aligned_slices(P, nparts, 16); dt, exchange, D, streams, time, refusals)
         _examine_perturbation!(refusals, perturbation!, plan)
+        D === :auto && plan !== nothing && (plan = (; plan..., D = _longest_divisor(nsteps, plan.D)))      # the longest period that divides the run
         pm = _all_accepted(refusals) ? _examine(() -> _split_model(plan), refusals, :construction) : nothing
         if !_all_accepted(refusals)
             _warn_serial(refusals.messages, nparts)
@@ -56,21 +57,34 @@ function _follow_advice(parallel, network, dt, plastic::Bool, nsteps::Int; excha
     serial = (; parallel = 1, exchange, D, streams, neurons_per_thread)
     nsteps == 0 && return serial
     _check_state_is_whole(network.time, "sim!/train!")
+    D === :auto || (exchange = _check_given_period(network, dt, nsteps, streams, exchange, D, only_in_step))      # before the measurement
     advice = parallel isa ModelAdvice ? parallel : _automatic_advice(network, dt, plastic, nsteps, streams)
     advice === nothing && return serial
     advice.neurons_per_thread > 0 && return (; serial..., advice.neurons_per_thread)
     advice.parallel == 1 && return serial
-    exchange === :auto || return (; serial..., advice.parallel)
+    exchange === :auto || return (; serial..., exchange, advice.parallel)
 
     period = only_in_step ? 1 : _longest_period(network, dt, nsteps, streams)
     return period > 1 ? (; parallel = advice.parallel, exchange = :block, D = period, streams, neurons_per_thread) :
            (; parallel = advice.parallel, exchange = :in_step, D, streams, neurons_per_thread)
 end
 
+# The exchange mode for a period `D` given together with `parallel = :auto` or an advice.
+function _check_given_period(network, dt, nsteps::Int, streams::Symbol, exchange::Symbol, D, only_in_step::Bool)
+    (D == 1 || exchange === :in_step) && return exchange === :auto ? :in_step : (_exchange_period(network.C, exchange, D, dt); exchange)
+    only_in_step && throw(ArgumentError(
+        "D = $D is a period of exchange = :block, which does not support `pbar` and `perturbation!`: run without `D`, or without them"))
+    choice = with_neurons_per_thread(() -> _examine_choice(network, dt, streams, 1), 0)
+    choice.exchange === :block || return :block                       # the run is serial, with a warning that says why
+    _exchange_period(network.C, :block, D, dt)
+    nsteps % D == 0 || throw(ArgumentError("D = $D: the run has $nsteps steps, which must be a multiple of the period; without `D` it is chosen"))
+    return :block
+end
+
 # The longest period of `:block` that divides the run in whole periods; 1 if the model, in its present state, refuses `:block`.
 function _longest_period(network, dt, nsteps::Int, streams::Symbol)
     choice = with_neurons_per_thread(() -> _examine_choice(network, dt, streams, 1), 0)
-    return choice.exchange === :block ? maximum(filter(d -> nsteps % d == 0, 1:choice.D)) : 1
+    return choice.exchange === :block ? _longest_divisor(nsteps, choice.D) : 1
 end
 
 function _number_of_partitions(parallel, neurons_per_thread)

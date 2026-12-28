@@ -146,11 +146,12 @@ end
 # `mine`: positions in `pm.parts` of the partitions of the worker. The outbox buffers alternate, so a buffer is never written while it is read.
 
 function _loop_in_step!(pm::PartitionedModel, mine, nsteps::Int, barrier::PartitionBarrier, plastic::Bool, progress = nothing,
-                        calls = nothing)
+                        calls = nothing, pause::Pause = Pause())
     dtr = Ref(pm.dt)
     reporting = progress !== nothing && 1 in mine           # the worker of the first partition shows the bar
     for step in pm.nblocks .+ (1:nsteps)
         b = (step & 1) + 1
+        _let_others_run!(pause)
         calls === nothing || _perturb_partitions!(calls, pm, mine, barrier, step - pm.nblocks - 1)
         for p in mine
             _phase_a!(pm.parts[p], pm, b, 1, dtr, plastic)
@@ -177,11 +178,12 @@ function _loop_in_step!(pm::PartitionedModel, mine, nsteps::Int, barrier::Partit
     return nothing
 end
 
-function _loop_block!(pm::PartitionedModel, mine, nsteps::Int, barrier::PartitionBarrier, plastic::Bool)
+function _loop_block!(pm::PartitionedModel, mine, nsteps::Int, barrier::PartitionBarrier, plastic::Bool, pause::Pause = Pause())
     dtr = Ref(pm.dt)
     for block in pm.nblocks .+ (1:(nsteps÷pm.D))
         b = (block & 1) + 1                  # written in this block
         previous = 3 - b                     # read in this block; empty in the first one
+        _let_others_run!(pause)
         for p in mine, k in 1:pm.D
             part = pm.parts[p]
             block > 1 ? _feed_proxies!(part, pm, previous, k) : foreach(_clear_proxy!, part.proxies, part.flagged)
@@ -202,25 +204,28 @@ function _meet_processes!(pm::PartitionedModel, mine, barrier::PartitionBarrier,
     return nothing
 end
 
-# Body of the worker of the partitions `mine`: thread settings around the loop. `cores` is empty when the threads are not pinned.
+# Body of the worker `w`, which runs the partitions `mine`: thread settings around the loop. `cores` is empty when the threads are not pinned.
 function _run_worker!(pm::PartitionedModel, mine, nsteps::Int, barrier::PartitionBarrier, plastic::Bool, cores, progress = nothing,
-                      calls = nothing, flush::Bool = true)
+                      calls = nothing, flush::Bool = true, w::Int = 1)
     affinity, subnormals = _CpuMask(), get_zero_subnormals()
+    pause = barrier.n == 1 ? Pause() : Pause(subnormals)
     try
         # every failure, also of the settings, must release the workers that wait at the barrier
-        affinity = _pin_worker!(_place_of_thread(), cores)
+        affinity = _pin_worker!(w, cores)
         set_zero_subnormals(flush)           # as in `sim!` and `train!`
-        if pm.exchange === :in_step
-            _loop_in_step!(pm, mine, nsteps, barrier, plastic, progress, calls)
-        else
-            _loop_block!(pm, mine, nsteps, barrier, plastic)
+        _with_run_settings(0; serial = true) do                  # the setting of the session may change during the run
+            if pm.exchange === :in_step
+                _loop_in_step!(pm, mine, nsteps, barrier, plastic, progress, calls, pause)
+            else
+                _loop_block!(pm, mine, nsteps, barrier, plastic, pause)
+            end
         end
     catch
         abort_barrier!(barrier)
         rethrow()
     finally
         set_zero_subnormals(subnormals)
-        _set_thread_affinity!(affinity)      # no-op if the thread was not pinned
+        _unpin_worker!(affinity)             # no-op if the thread was not pinned
     end
     return nothing
 end
@@ -236,7 +241,9 @@ function _check_request(pm::PartitionedModel, nsteps::Int, plastic, workers, pin
         "not at one place to be counted (the bar shows the rate of the last step before every step). Use exchange = :in_step, or run without the bar"))
     (npt === nothing || npt == 0) && neurons_per_thread() == 0 || throw(ArgumentError(
         "run_partitioned!: neurons_per_thread must be 0 (the partitions replace the threaded loops)"))
-    nsteps % pm.D == 0 || throw(ArgumentError("run_partitioned!: nsteps = $nsteps must be a multiple of the exchange period D = $(pm.D)"))
+    nsteps % pm.D == 0 || throw(ArgumentError(
+        "run_partitioned!: the run has $nsteps steps, which must be a multiple of the exchange period D = $(pm.D) steps. Choose another duration, or give the period " *
+        "to `partition`: `D = $(_longest_divisor(nsteps, pm.D))` is the longest one for this run (`sim!` and `train!` of the model, with `parallel = n`, choose it themselves)"))
     _check_emission_rules_kept(pm, plastic)
     _check_pin(pin)
     1 <= workers <= length(pm.parts) || throw(ArgumentError(
@@ -300,11 +307,14 @@ A run that is refused (`ArgumentError` before the first step) changes nothing. A
 marked as failed, and every further use of them is an `ArgumentError`. Discard them. The original model still holds the state that it had before the run (with several
 partitions), so that it can be partitioned again if `gather!` had been called; with one partition the run modifies it, discard it too.
 
+Ctrl-C reaches the task that Julia runs on its first thread. A run in a task of its own (`task = Threads.@spawn sim!(pm, 10s)`) does not see it: stop it with
+`schedule(task, InterruptException(); error = true)`. The workers let other tasks run on their threads about every 0.1 s, so that this works also if they occupy all threads.
+
 # Several runs at the same time
 Runs of different models may be started from several tasks, also from a threaded loop: each takes the threads that it needs, or waits until they are free. A worker starts
 when its thread has nothing else to do: a task of yours that computes on it without a pause delays the start, and so the end, of the run. A run started by
 a function that a worker calls (a rate function, a `perturbation!`) is an `ArgumentError`, unless it needs one thread. The workers wait for one another without giving their
-core away: with more workers than cores that the process may use (e.g. a SLURM job with too few of them) the results are right, but a step takes milliseconds; a
+core away, except to other tasks about every 0.1 s: with more workers than cores that the process may use (e.g. a SLURM job with too few of them) the results are right, but a step takes milliseconds; a
 warning says so once.
 
 # Keywords
@@ -363,7 +373,9 @@ function _run_unsplit!(pm::PartitionedModel, nsteps::Int, duration, plastic::Boo
         copy!(Random.default_rng(), rng)
         start = time_ns()
         loop! = pbar ? _run_pbar! : _run_loop!
-        loop!(plastic ? _train_step! : _sim_step!, P, C, S, pm.dt, Ref(pm.dt), nsteps, grid, time, perturbation!, get_time(time), flush)
+        _with_run_settings(0; serial = true) do                  # the setting of the session may change during the run
+            loop!(plastic ? _train_step! : _sim_step!, P, C, S, pm.dt, Ref(pm.dt), nsteps, grid, time, perturbation!, get_time(time), flush)
+        end
         elapsed = (time_ns() - start) * 1e-9
         foreach(_check_sums, P)
         copy!(rng, Random.default_rng())
@@ -432,10 +444,10 @@ end
 # The values inferred to be common to all neurons (user populations and rules) must be equal in all partitions.
 function _check_common_values(pm::PartitionedModel)
     for (i, (pop, layout)) in enumerate(zip(pm.pops, pm.layouts))
-        _check_common_values([part.P[i] for part in pm.parts], layout, _describe(pop))
+        _check_common_values(pop, [part.P[i] for part in pm.parts], layout, _describe(pop))
     end
     for (k, (c, layout)) in enumerate(zip(pm.conns, pm.conn_layouts))
-        c isa SpikingSynapse && _check_common_values([part.C[k] for part in pm.parts], layout, "synapse $(c.name)")
+        c isa SpikingSynapse && _check_common_values(c, [part.C[k] for part in pm.parts], layout, "synapse $(c.name)")
     end
     return nothing
 end
@@ -459,10 +471,10 @@ function _run_workers!(pm::PartitionedModel, nsteps::Int, workers::Int, plastic:
     _nprocesses(pm) == 1 || _synchronise(pm.processes.transport)
     start = time_ns()
     if workers == 1
-        _run_worker!(pm, assignment[1], nsteps, barrier, plastic, cores, progress, calls, subnormals)
+        _on_this_thread(() -> _run_worker!(pm, assignment[1], nsteps, barrier, plastic, cores, progress, calls, subnormals))
     else
         _throw_first_failure() do
-            _on_threads(w -> _run_worker!(pm, assignment[w], nsteps, barrier, plastic, cores, progress, calls, subnormals), workers;
+            _on_threads(w -> _run_worker!(pm, assignment[w], nsteps, barrier, plastic, cores, progress, calls, subnormals, w), workers;
                         stop = () -> abort_barrier!(barrier))
         end
     end
@@ -481,6 +493,9 @@ function _throw_first_failure(f)
     end
     return nothing
 end
+
+# The longest period, at most `longest`, that divides a run of `nsteps` steps.
+_longest_divisor(nsteps::Int, longest::Int) = maximum(filter(d -> nsteps % d == 0, 1:longest))
 
 # Number of steps of the serial loop for the same arguments.
 _number_of_steps(dt, duration) = _step_count(duration, first(_time_grid(dt)))

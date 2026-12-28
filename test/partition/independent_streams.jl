@@ -327,3 +327,13 @@ end
     end
     @test allunique(streams)
 end
+
+@testset "a rate that is not finite is an error, as in the serial run: $rate, $streams" for rate in (NaN, Inf), streams in (:replay, :independent)
+    variable(E) = [PoissonStimulus(E, :ge; param = PoissonVariable(; rate = (t, v) -> t > 0.5 ? rate : 1.0, variables = Dict{Symbol,Any}()), name = "input")]
+    net = driven_population(variable)
+    @test_throws r"input.*rate"s sim!(net.P, net.C, net.S; dt = PDT, duration = 1.0f0)
+    net = driven_population(variable)
+    pm = partition(net.P, net.C, net.S, 2; dt = PDT, streams)
+    @test_throws r"input.*rate"s sim!(pm, 1.0f0; workers = 1)
+    @test_throws ArgumentError PSM._add_poisson_input!(zeros(Float32, 4), 1.0f0, Float64(rate), Xoshiro(1))
+end

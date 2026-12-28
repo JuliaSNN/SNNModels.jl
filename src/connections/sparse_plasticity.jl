@@ -251,7 +251,8 @@ end
 Activate (`true`) or deactivate (`false`) the short-term plasticity rule of a sparse synapse
 by setting `c.STPVars.active`. A no-op for connections that are not `AbstractSparseSynapse`.
 Deactivation freezes `ρ` at its current value. `u` and `x` relax while the rule is off, and the spikes of that time neither facilitate
-nor depress. Has an effect only under `train!`.
+nor depress. Has an effect only under `train!`. With one delay per pair the efficacy travels with the spike: `ρ` still changes when the spikes that were emitted before the
+call arrive.
 
 # Example
 ```julia

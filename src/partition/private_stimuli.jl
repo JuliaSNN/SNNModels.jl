@@ -49,7 +49,7 @@ function stimulate!(p::LocalPoissonStimulus, param::PoissonStimulusParameter, ti
     # The rate is common to all neurons. It is computed in every partition, also in one without target neurons, and a rate function that
     # draws does so on the common stream, not on `rng`: it takes the same values everywhere.
     λ = _poisson_mean(param, time, dt)
-    λ > 0 || return nothing
+    0 < λ < Inf || return _no_input(p, λ)                # as the serial stimulus: a rate that is not finite is an error
 
     (; local_index, g, rng, inbox) = p
     μ = param.μ

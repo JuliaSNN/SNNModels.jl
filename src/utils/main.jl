@@ -55,7 +55,9 @@ plasticity, metaplasticity components).
   before a longer one the model is measured for some seconds, once for all the runs of its clock. [`advise`](@ref) makes the same measurements and says more, e.g. whether
   Julia should have more threads; `parallel = advice` follows its result, also its `streams`. A function declared [`LocalPerturbation`](@ref) that turns out not to be local is an error too.
 - `exchange = :auto`, `streams = :replay`, `D = :auto`: options of [`partition`](@ref) for `parallel = n`; not used by a serial run. `exchange = :auto` is `:in_step` for a
-  number `n`; with `parallel = :auto` or an advice it is `:block` where the model and the run allow it. With another value of `streams` the
+  number `n`; with `parallel = :auto` or an advice it is `:block` where the model and the run allow it, and if `D` is given. `D = :auto` with `:block` is the longest period
+  that divides the run. `:block` needs a model without spikes in flight: a second run of the same model is serial, with a warning. For runs in pieces keep the partitions
+  (`pm = SNNModels.partition(model, n; dt, exchange = :block)`, then `sim!(pm, t)` as often as needed, and `gather!(pm)`). With another value of `streams` the
   results may differ from the serial run, as described there.
 - `pin = :auto`: whether the threads of `parallel = n` are pinned to one core each, see [`run_partitioned!`](@ref); not used by a serial run.
 
@@ -382,7 +384,9 @@ or `STPParam`. Use [`train!`](@ref) for plastic networks.
   before a longer one the model is measured for some seconds, once for all the runs of its clock. [`advise`](@ref) makes the same measurements and says more, e.g. whether
   Julia should have more threads; `parallel = advice` follows its result, also its `streams`. A function declared [`LocalPerturbation`](@ref) that turns out not to be local is an error too.
 - `exchange = :auto`, `streams = :replay`, `D = :auto`: options of [`partition`](@ref) for `parallel = n`; not used by a serial run. `exchange = :auto` is `:in_step` for a
-  number `n`; with `parallel = :auto` or an advice it is `:block` where the model and the run allow it. With another value of `streams` the
+  number `n`; with `parallel = :auto` or an advice it is `:block` where the model and the run allow it, and if `D` is given. `D = :auto` with `:block` is the longest period
+  that divides the run. `:block` needs a model without spikes in flight: a second run of the same model is serial, with a warning. For runs in pieces keep the partitions
+  (`pm = SNNModels.partition(model, n; dt, exchange = :block)`, then `sim!(pm, t)` as often as needed, and `gather!(pm)`). With another value of `streams` the
   results may differ from the serial run, as described there.
 - `pin = :auto`: whether the threads of `parallel = n` are pinned to one core each, see [`run_partitioned!`](@ref); not used by a serial run.
 

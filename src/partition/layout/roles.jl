@@ -198,7 +198,7 @@ fields and the draws that are not declared:
 The slice of a population has its own `N` and numbers its neurons from 1. The following updates give wrong results in partitions, and nothing in the
 fields tells so: they are NOT detected.
 - Neuron numbers stored as values: a list, a `Set` or the keys of a `Dict` whose size does not follow `N`, e.g. `leaders = [3, 70, 90]` read as
-  `i in p.leaders`. Store a vector with one entry per neuron instead: `is_leader::Vector{Bool}`.
+  `i in p.leaders`. A list whose size follows `N` (`partner = shuffle(1:N)`) is cut as one entry per neuron, with the numbers of the whole population. Store a vector with one entry per neuron instead: `is_leader::Vector{Bool}`.
 - A function of the neuron number, e.g. `gain(i)` in a field, or a formula with the loop index in the update. Store its values, one per neuron.
 - `N` in a formula, e.g. `rate / p.N`: it is the number of neurons of the partition. Store the size of the whole population in the parameter.
 - A value per neuron given to a field whose default has a constant length: with the default `table = zeros(Float32, 100)`, the size of the field does not

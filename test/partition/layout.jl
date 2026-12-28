@@ -168,6 +168,16 @@ end
     @test occursin("no role cuts such a value", message) && occursin("SNNModels.Shared()", message) && !occursin("PerNeuron", message)
 end
 
+@testset "refused: a value that is computed from the number of neurons" begin
+    message = message_of(() -> split_population(UserModels.Halved(; N = 64)))
+    @test occursin("population E.half: the field `half` of Halved holds the number 32, which changes with the number of neurons (N = 64) but is not this number", message)
+    @test occursin("Compute it from `N`", message) && !occursin("NeuronCount", message)
+    message = message_of(() -> split_population(UserModels.Labelled(; N = 64)))
+    @test occursin("population E.label: the field `label` of Labelled holds a text of 64 characters", message)
+    message = message_of(() -> split_network(ei_network(; delay = 8, ltp = UserModels.HalfRule())))
+    @test occursin("the field `half` of HalfState holds the number 150, which changes with the number of neurons", message)
+end
+
 @testset "containers with the same size for any number of neurons" begin
     A, B = network([UserModels.Named(; N = 64)]), network([UserModels.Named(; N = 64)])
     run_serial!(A; chunks = [1.0f0])
@@ -281,6 +291,13 @@ end
     @test_throws "population E: the field `$field`" gather!(pm)
     # one partition runs the whole population
     @test sim!(split_population(population, 1), 1.0f0) > 0
+end
+
+@testset "an array that the update allocates" begin
+    pm = split_population(UserModels.Late(; N = 64))
+    @test_throws "the field `buffer` of Late was empty when the model was split" sim!(pm, 1.0f0; workers = 1)
+    @test_throws "the field `buffer` of Late was empty" gather!(pm)
+    @test sim!(split_population(UserModels.Late(; N = 64), 1), 1.0f0) > 0
 end
 
 @testset "an update that replaces a struct" begin

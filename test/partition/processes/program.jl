@@ -188,7 +188,8 @@ end
 
 # Every process gets the same advice, the model stays as it was, and a run of all processes is measured with both kinds of random streams.
 function advice()
-    build = () -> ei_network(; delay = 8, ltp = STDPGerstner())
+    # with noise of its own for each neuron: only then the two kinds of random streams differ
+    build = () -> ei_network(; delay = 8, ltp = STDPGerstner(), stimuli = (E, I) -> [PoissonStimulus(E, :ge; param = PoissonFixed(rate = 3kHz))])
     net = on_first(() -> (Random.seed!(1); build()))
     options = (; dt = PDT, plastic = true, seconds = 0.05, transport = TRANSPORT)
     advice = IS_FIRST ? advise(net.P, net.C, net.S; options...) : advise(nothing; options...)

@@ -121,3 +121,17 @@ end
     # a second emission afterwards: the common delay of 2 steps
     install || @test all(==(2), first.(_arrivals(pre, post, syn, 30)))
 end
+
+@testset "a plastic synapse with one delay per pair is left with one connection" begin
+    pre, post = Identity(N = 2), Identity(N = 2)
+    syn = SpikingSynapse(pre, post, :g; conn = _SD.sparse([1, 2], [1, 2], Float32[1, 4]), delay_dist = Dirac(1.0), LTPParam = STDPGerstner())
+    set_delays!(syn, [2, 10] .* 0.125)
+    _arrivals(pre, post, syn, 20; plastic = true)
+    update_sparse_matrix!(syn, _SD.sparse([1], [1], Float32[1], 2, 2))
+    for steps in (4, 6)
+        set_delays!(syn, [steps * 0.125])
+        @test first.(_arrivals(pre, post, syn, 20; plastic = true)) == [steps]
+    end
+    set_delays!(syn, 0.25)
+    @test first.(_arrivals(pre, post, syn, 20; plastic = true)) == [2]
+end

@@ -207,7 +207,7 @@ end
 function _worker_cores(group::ProcessGroup, workers::Int, pin)
     _nprocesses(group) == 1 && return _cores_for_workers(pin, workers)
     pin === false && return Int[]
-    cores = _cores(_thread_affinity())
+    cores = _allowed_cores()
     neighbours = _allgather_objects(group.transport, (gethostname(), cores, workers))
     chosen = _cores_beside(neighbours, _process(group.transport))
     chosen === nothing || return chosen

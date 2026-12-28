@@ -146,6 +146,19 @@ end
     compare_runs(plastic_network, run)
 end
 
+@testset "exchange = :block for a run of any length" begin
+    @test [PSM._longest_divisor(n, 8) for n in (80, 82, 83, 84, 800)] == [8, 2, 1, 7, 8]
+    in_blocks(net; parallel, steps) = (sim!(net.P, net.C, net.S; dt = PDT, duration = PSM._duration_of(steps, PDT), parallel, exchange = :block); nothing)
+    foreach(steps -> compare_runs(() -> ei_network(; delay = 8), in_blocks; steps), (80, 82, 83, 84))
+    # the smallest of random delays is rarely a divisor of the run
+    dt, delayed = 0.125f0, () -> ei_network(; delay = :het)
+    compare_runs(delayed, (net; parallel) -> (sim!(net.P, net.C, net.S; dt, duration = 100ms, parallel, exchange = :block); nothing))
+
+    # partitions with a fixed period say which one the run needs
+    pm = partition(ei_network(; delay = 8)..., 2; dt = PDT, exchange = :block)
+    @test occursin("`D = 7` is the longest one", parallel_refusal(() -> run_partitioned!(pm, 84; workers = 1)))
+end
+
 @testset "exchange and streams" begin
     build() = ei_network(; delay = 8)
     # without plasticity a run with an exchange period equals the serial one too
@@ -308,7 +321,7 @@ end
     @test get_time(time) == 0 && net.P[1].v == v
     @test stream == Random.default_rng()
     tiny = network([IF(; N = 2)])
-    NPARALLEL >= 3 && @test occursin("cannot be split", parallel_refusal(() -> sim!(tiny.P; parallel = 3)))
+    NPARALLEL >= 3 && @test occursin("fewer neurons than partitions (3) in the population(s) $(tiny.P[1].name)", parallel_refusal(() -> sim!(tiny.P; parallel = 3)))
 
     # a wrong keyword is an error also when the model is not supported
     net = network_with_everything()

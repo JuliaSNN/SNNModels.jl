@@ -171,6 +171,9 @@ SNNModels.partition_layout(::DeclaredView) = PartitionLayout(; roles = (; shown 
 @population_with(Keyed, gains::XT = Dict(i => 1.0f0 for i in 1:N), unchanged)
 @population_with(Members, members::XT = Set(1:N), unchanged)
 @population_with(Listed, gains::XT = Tuple(ones(Float32, N)), unchanged)
+# a number that is computed from the number of neurons, and a text with a character per neuron
+@population_with(Halved, half::XT = Int(N) ÷ 2, unchanged)
+@population_with(Labelled, label::XT = "e"^Int(N), unchanged)
 # a container with the same number of entries for any number of neurons
 @population_with(Named, constants::XT = (Dict(:a => 0.5f0, :b => 2.0f0), Set([1, 7]), (1.0f0, 2.0f0, 3.0f0)),
                  (p, dt) -> (p.v .*= p.constants[1][:a] * p.constants[3][2]))
@@ -217,6 +220,8 @@ end
 @population_with(PooledNumber, total::XT = 0.0f0, (p, dt) -> (p.total = sum(p.v)))
 # a list that is empty at first and gets one entry per neuron
 @population_with(Growing, history::XT = Float32[], (p, dt) -> (p.history = copy(p.v)))
+# the same, with equal entries in all partitions
+@population_with(Late, buffer::XT = Float32[], (p, dt) -> (p.buffer = zeros(Float32, length(p.v))))
 # noise that is not declared
 @population_with(Noisy, σ::XT = 0.1f0, (p, dt) -> (p.v .+= p.σ .* randn(Float32, length(p.v))))
 
@@ -335,6 +340,18 @@ function plasticity!(c::SNNModels.SpikingSynapse, param::CountingRule, vars::Cou
     end
     return nothing
 end
+
+# A rule whose state holds a number computed from that of the postsynaptic neurons.
+struct HalfRule <: LTPParameter end
+struct HalfState <: LTPVariables
+    half::Int
+    active::Vector{Bool}
+end
+plasticityvariables(::HalfRule, Npre, Npost) = HalfState(Npost ÷ 2, [true])
+SNNModels.convert_precision(rule::HalfRule, ::Type{<:AbstractFloat}) = rule
+SNNModels.needs_transpose(::HalfRule) = false
+SNNModels.sees_arrivals(::HalfRule) = true
+plasticity!(c::SNNModels.SpikingSynapse, ::HalfRule, ::HalfState, dt::Float32, T::Time) = nothing
 
 # ---- rules with one parameter per synapse ---------------------------------------------------------------------------------------
 

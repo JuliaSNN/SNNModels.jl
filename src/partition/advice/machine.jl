@@ -51,7 +51,7 @@ end
 
 # Outside Linux the affinity cannot be read: all cores of the machine.
 function _this_place()
-    cores = _cores(_thread_affinity())
+    cores = _allowed_cores()
     isempty(cores) && (cores = collect(0:(Sys.CPU_THREADS-1)))
     return ProcessPlace(gethostname(), Threads.nthreads(:default), cores, _physical_cores(cores))
 end

@@ -2,7 +2,7 @@
 The spin barrier between the workers of a partitioned run, and their pinning to cores.
 
 Inputs    the number of workers; for the pinning, the cores that the process may use.
-Outputs   `PartitionBarrier`, `barrier_wait!`, `abort_barrier!`; `_pin_worker!` and `_set_thread_affinity!`.
+Outputs   `PartitionBarrier`, `barrier_wait!`, `abort_barrier!`; `_pin_worker!` and `_unpin_worker!`.
 =#
 using Base.Threads: @atomic
 
@@ -80,16 +80,35 @@ end
 # Cores of a mask (0-based), in ascending order.
 _cores(mask::_CpuMask) = [c for c in 0:(64*length(mask)-1) if (mask[(c>>6)+1] >> (c & 63)) & 1 == 1]
 
-# Pin the calling OS thread to the core of `cores` at the place `k`, that of the thread in its pool: the threads of one process are on different cores.
-# Returns its previous mask, for `_set_thread_affinity!`. Without cores the thread is left as it is and the mask is empty.
-function _pin_worker!(k::Int, cores::AbstractVector{Int})
+# Masks of the threads that are pinned now, before they were: while a worker lets other tasks run, these must not take its one core for all that they may use.
+const _PINNED_THREADS = Dict{Int,_CpuMask}()
+const _PINNED_LOCK = ReentrantLock()
+
+# The cores that the process may use, also on a thread that is pinned to one of them for a run.
+_allowed_cores() = _cores(@lock _PINNED_LOCK get(_thread_affinity, _PINNED_THREADS, Threads.threadid()))
+
+# Core of the worker `w`. If there is a core for every thread, it is that of the thread: two runs at the same time are on different cores. Otherwise two threads would
+# have the same one, and the workers are counted.
+_core_of_worker(w::Int, cores::AbstractVector{Int}, place::Int, nthreads::Int) = cores[mod1(nthreads <= length(cores) ? place : w, length(cores))]
+
+# Pin the calling OS thread, that of the worker `w`, to one of the `cores`. Returns its previous mask, for `_unpin_worker!`. Without cores the thread is left as it is and
+# the mask is empty.
+function _pin_worker!(w::Int, cores::AbstractVector{Int})
     isempty(cores) && return _CpuMask()
     previous = _thread_affinity()
-    core = cores[mod1(k, length(cores))]
+    core = _core_of_worker(w, cores, _place_of_thread(), Threads.nthreads(:default))
     mask = zeros(UInt64, 16)
     mask[(core>>6)+1] = UInt64(1) << (core & 63)
+    isempty(previous) || @lock _PINNED_LOCK _PINNED_THREADS[Threads.threadid()] = previous
     _set_thread_affinity!(mask)
     return previous
+end
+
+function _unpin_worker!(previous::_CpuMask)
+    isempty(previous) && return nothing
+    _set_thread_affinity!(previous)
+    @lock _PINNED_LOCK delete!(_PINNED_THREADS, Threads.threadid())
+    return nothing
 end
 
 """
@@ -100,7 +119,7 @@ may use: every process counts its cores from the first one, so that two processe
 """
 function _cores_for_workers(pin, workers::Int)
     (pin === false || workers == 1) && return Int[]
-    cores = _cores(_thread_affinity())
+    cores = _allowed_cores()
     return pin === true || 2workers >= length(cores) ? cores : Int[]
 end
 
@@ -108,7 +127,7 @@ _check_pin(pin) = pin isa Bool || pin === :auto || throw(ArgumentError("pin must
 
 # Workers that share a core wait for one another until the system takes the core from the one that waits: some milliseconds per meeting.
 function _warn_too_few_cores(workers::Int)
-    cores = length(_cores(_thread_affinity()))
+    cores = length(_allowed_cores())
     0 < cores < workers && @warn "A partitioned run has $workers workers, but the process may use only $cores core(s): it will be very slow, each step takes " *
         "milliseconds. Use fewer workers, or give the process more cores (`--cpus-per-task` in SLURM, `taskset`)." maxlog = 1
     return nothing

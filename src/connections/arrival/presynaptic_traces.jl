@@ -92,7 +92,7 @@ function _check_trace_storage(c, name, n)
         "assigned to the field `LTPParam`, use `update_plasticity!`, or `with_plasticity` for another type of rule: they make the state that it needs"))
     Symbol(:LTPVars_, name) in get(c.records, :data, ()) && n != length(c.W) && throw(ArgumentError(
         "synapse $(c.name): the trace $name is monitored, with one value per presynaptic neuron, and now needs one per synapse, for the different delays that the " *
-        "synapse was given. Set the delays before `monitor!`, or build a new synapse with them"))
+        "synapse was given. Remove its monitor with `clear_monitor!` and call `monitor!` again, or set the delays before `monitor!`"))
     return nothing
 end
 

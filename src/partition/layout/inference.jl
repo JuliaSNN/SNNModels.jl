@@ -115,11 +115,21 @@ _conventional_role(::AbstractPopulation, ::Val{:N}, value) = NeuronCount()
 _conventional_role(::AbstractPopulation, ::Val{:name}, value) = Shared()
 _conventional_role(::AbstractPopulation, ::Union{Val{:id},Val{:records},Val{:targets}}, value) = Rebuilt()
 
-# A number of neurons is told from another number by the probes. A parameter does not depend on the population: it is common.
+# A number of neurons is told from another number by the probes. A parameter does not depend on the population: it is common. An integer that changes with `N` in another
+# way (`N ÷ 2`) would keep in a slice the value of the whole population.
 function _role_of_content(owner, field, value::Number, probes, probed, what)
+    derived = value isa Integer && !isempty(probes) && !allequal(probes) && !(value == probed.N && all(probes .== probed.sizes))
+    derived && _refuse_undecided(owner, field, value, probed, what; sizes_follow = true)
     (value isa Integer && value == probed.N && !probed.is_parameter) || return Shared()
     isempty(probes) && _refuse_undecided(owner, field, value, probed, what)
     return all(probes .== probed.sizes) ? NeuronCount() : Shared()
+end
+
+# A text with one character per neuron.
+function _role_of_content(owner, field, value::AbstractString, probes, probed, what)
+    per_neuron = !isempty(probes) && length(value) == probed.N && all(length.(probes) .== probed.sizes)
+    per_neuron && _refuse_undecided(owner, field, value, probed, what; sizes_follow = true)
+    return Shared()
 end
 
 # An array of the same size in all the probes is common, one whose first dimension follows `N` has a row per neuron. Any other size that changes with
@@ -377,6 +387,8 @@ function _infer_rule_role(c, vars, field::Symbol, probes, probed, what)
             return x isa Number ? NeuronCount() : PerNeuron()
         end
     end
+    # a number derived from the number of postsynaptic neurons: a slice would keep that of the whole synapse
+    x isa Integer && follows_post && _refuse_undecided(vars, field, x, probed, what; sizes_follow = true)
     # an array of another size than in a new rule, or whose size depends on the neurons in another way
     x isa AbstractArray && !isempty(x) && follows_post && _refuse_undecided(vars, field, x, probed, what; sizes_follow = true)
 

@@ -95,7 +95,7 @@ sim!(model, 10s; parallel = Threads.nthreads())         # or by hand: at most th
 - `advise` says whether Julia has too few threads or more than the model needs, and whether several MPI processes are worth it. `parallel = :auto` does this inside
   the run, if the run is long enough.
 - `exchange = :block` exchanges the spikes once per smallest delay instead of in every step. All synapses must have a delay
-  (`delay_dist`).
+  (`delay_dist`). The period is chosen to divide the run; for `SNNModels.partition` every run must be a multiple of it, and `D = 8` sets it to 8 steps.
 - `streams = :independent`: with random input to every neuron (`PoissonStimulus`, `CurrentNoise`), the default `:replay` repeats all the random numbers in every
   partition, to give the spikes of the serial run. With `:independent` each partition draws its own: faster, other spikes, the same statistics.
 

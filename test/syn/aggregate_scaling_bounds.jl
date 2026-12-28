@@ -150,3 +150,12 @@ end
     @test_throws ArgumentError AggregateScaling(2, [syn]; param = AggregateScalingParameter(1, 5Hz))
     @test_logs (:warn, r"input cannot grow") min_level = SNNModels.Logging.Warn AggregateScaling(2, [syn]; param = AggregateScalingParameter(2, 5Hz; Wmin = 1.0, Wmax = 2.0))
 end
+
+@testset "AggregateScaling announces the changes of the weights, also if its constructor did not" begin
+    pre, post = Identity(N = 2), Identity(N = 1)
+    syn = SpikingSynapse(pre, post, :g; conn = ones(1, 2), delay_dist = SNNModels.Uniform(1.0, 5.0))
+    scaling = AggregateScaling(1, [syn]; param = AggregateScalingParameter(1, _AS_Y; τe = 100ms, Wmax = 250.0, Wmin = 0.5))
+    syn.param.weights_change = false                             # as in a file of an earlier version
+    SNNModels.plasticity!(scaling, scaling.param)
+    @test syn.param.weights_change
+end

@@ -791,6 +791,8 @@ function _set_delays!(c, param::SpikingSynapseDelayParameter, delays)
     new = _new_delays(c, delays)
     _drop_spikes_in_flight!(param)
     param.drain[1] = 0
+    # the only synapse of a rule with one trace per synapse: a single value would be read as common to all, it is stored twice (see `_slice_field`)
+    param.pair_traces && length(new) == 1 && (new = [new; new])
     # one common delay is stored once, unless the rule has one trace per synapse, which stays so
     param.delaytime = length(new) > 1 && allequal(new) && !param.pair_traces ? new[1:1] : new
     _forget_delay_steps!(param)

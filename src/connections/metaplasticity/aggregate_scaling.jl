@@ -252,6 +252,7 @@ function plasticity!(c::AggregateScaling, param::AggregateScalingParameter)
     @unpack Wt, WT, WTmin, μ, synapses = c
     @unpack Wmin = param
     foreach(sync_weights!, synapses)   # the rescaling acts on the current weights (deferred updates are materialised)
+    foreach(expect_weight_changes!, synapses)   # for an object that was not made by the constructor, e.g. read from a file
     fill!(Wt, zero(eltype(Wt)))
     # `c.synapses` has an abstract element type: the loops run in kernels behind a function barrier
     # (`_count_inputs!`, `_sum_inputs!`: see `SynapseNormalization`, same CSC-order sums).

@@ -21,8 +21,9 @@ The files written now carry the entry `FORMAT_KEY` (value `FORMAT_VERSION`); `ch
 =#
 
 # format of the files written by `SNNsave`: 1 = SNNModels <= 2.4.0 (no entry), 2 = heterogeneous parameter forms,
-# 3 = Float64 times and Int64 step counter
-const FORMAT_VERSION = 3
+# 3 = Float64 times and Int64 step counter (2.6.3 to 2.7.3), 4 = spikes in flight stored by their neurons, one presynaptic trace per synapse with one delay per
+# pair: the plasticity rules act at the arrival, and an earlier version would continue such a model with other results
+const FORMAT_VERSION = 4
 const FORMAT_KEY = "snnmodels_format"
 
 # concrete current types for the stored precision `FT` and receptor names `names`

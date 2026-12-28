@@ -161,7 +161,7 @@ function _study(network, dt, plastic::Bool, seconds, streams::Symbol, machine::M
     time_with(kind, choice, p) = _time_partitions(network, trial, p; choice.exchange, D = _period_option(choice), streams = kind)
     time_all(kind, choice) = [time_with(kind, choice, p) for p in _some_of(filter(<=(usable), choice.counts))]
     timings = [_time_serial(network, trial); time_all(streams, choice)]
-    usable > 1 && push!(timings, _time_threaded_loops(network, trial, _CHUNK))
+    usable > 1 && _has_threaded_loops(network) && push!(timings, _time_threaded_loops(network, trial, _CHUNK))
 
     independent, repeated_ms = nothing, 0.0
     if compare_streams && streams === :replay && isempty(choice.refused) && _has_private_noise(network)
@@ -175,6 +175,9 @@ function _study(network, dt, plastic::Bool, seconds, streams::Symbol, machine::M
     end
     return (; network, streams, choice, trial, timings, steps_per_second, independent, repeated_ms)
 end
+
+# Whether `neurons_per_thread` changes anything here: a population of more than one chunk, and a task that may start threaded loops.
+_has_threaded_loops(network) = _may_use_threaded_loops() && any(p -> nchunks(p.N, _bpc_value(_CHUNK)) > 1, network.P)
 
 _repeated_ms_on_one_thread(replay::Timing, independent::Timing) = max(0.0, replay.ms - independent.ms)
 
@@ -249,8 +252,17 @@ end
 
 const _WORTH_MEASURING = 10.0     # s: the partitions of a shorter run cost more, to compile and to measure, than they save
 
-# The advice of a model is kept with its clock, so that a simulation in many calls is measured once.
-const _KEPT_ADVICE = WeakKeyDict{Time,Any}()
+# What is known of a model is kept with its clock, so that a simulation in many calls is measured once: for every question (time step, plasticity, streams, threads) the
+# `parts` of the model for which it was asked, the duration of a step (s), and the advice, `nothing` as long as no run was worth a measurement.
+struct KeptAdvice
+    parts::Vector{Tuple{String,Int}}
+    per_step::Float64
+    advice::Union{Nothing,ModelAdvice}
+end
+const _KEPT_ADVICE = WeakKeyDict{Time,Dict{Any,KeptAdvice}}()
+
+# The populations with their sizes, and the synapses: the clock may go on with another model (`compose(...; time)`).
+_parts_of(network) = [[(p.id, Int(p.N)) for p in network.P]; [(c.id, length(c.fireI)) for c in network.C if c isa SpikingSynapse]]
 
 """
     _automatic_advice(network, dt, plastic, nsteps, streams) -> Union{Nothing,ModelAdvice}
@@ -260,15 +272,18 @@ The advice for a run of `nsteps` steps; `nothing` if the run should be serial wi
 function _automatic_advice(network, dt, plastic::Bool, nsteps::Int, streams::Symbol)
     Threads.nthreads(:default) == 1 && return nothing
     question = (Float64(dt), plastic, streams, Threads.nthreads(:default))
-    kept = get(_KEPT_ADVICE, network.time, nothing)
-    kept !== nothing && first(kept) == question && return last(kept)::ModelAdvice
+    answers, parts = get!(() -> Dict{Any,KeptAdvice}(), _KEPT_ADVICE, network.time), _parts_of(network)
+    kept = get(answers, question, nothing)
+    kept !== nothing && kept.parts != parts && (kept = nothing)
+    kept === nothing || kept.advice === nothing || return kept.advice
 
     first_steps = _round_up(10 / Float64(dt), 1)
     nsteps > 4first_steps || return nothing
-    per_step = _wall_of_loop(network, Trial(dt, plastic, first_steps, first_steps)) / first_steps
+    per_step = kept === nothing ? _wall_of_loop(network, Trial(dt, plastic, first_steps, first_steps)) / first_steps : kept.per_step
+    answers[question] = KeptAdvice(parts, per_step, nothing)
     nsteps * per_step > _WORTH_MEASURING || return nothing
     advice = _advise(network; dt, plastic, streams, compare_streams = false, seconds = clamp(0.02 * nsteps * per_step, 0.2, 2.0))
-    _KEPT_ADVICE[network.time] = (question, advice)
+    answers[question] = KeptAdvice(parts, per_step, advice)
     @info "parallel = :auto uses $(_how(advice)). `advise(model)` gives the reasons." threads_of_Julia = Threads.nthreads(:default) advised_threads = advice.threads
     return advice
 end

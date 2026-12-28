@@ -489,7 +489,7 @@ end
 function _warn_unseen_spikes(model, what)
     model isa NamedTuple || return nothing
     names = [c.name for c in _model_components(model) if _holds_unseen_spikes(c)]
-    isempty(names) || @warn "The $what holds spikes in flight, stored by SNNModels 2.6.3 or earlier, of plastic synapses with a transmission delay " *
+    isempty(names) || @warn "The $what holds spikes in flight, stored by SNNModels 2.7.3 or earlier, of plastic synapses with a transmission delay " *
         "($(join(names, ", "))). These spikes are delivered at their arrival, but the plasticity rules do not see them arrive: the file holds what they " *
         "add to the target, not the neurons that emitted them."
     return nothing
