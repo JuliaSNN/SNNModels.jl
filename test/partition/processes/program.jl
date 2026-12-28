@@ -1,7 +1,7 @@
 #=
 Partitions in several MPI processes against the serial run. The program of every process; `launch.jl` starts it. Only process 1 builds the networks.
 
-Inputs    the number of threads and processes given by the launcher; the argument `exact` (default), `between`, `rules`, `failure` or `refusals`.
+Inputs    the number of threads and processes given by the launcher; the argument `exact` (default), `between`, `rules`, `advice`, `failure` or `refusals`.
 Outputs   the exit code: 0 if every comparison of every process holds. Process 1 prints a line per network.
 =#
 using MPI
@@ -186,6 +186,23 @@ function refusals()
     return nothing
 end
 
+# Every process gets the same advice, the model stays as it was, and a run of all processes is measured with both kinds of random streams.
+function advice()
+    build = () -> ei_network(; delay = 8, ltp = STDPGerstner())
+    net = on_first(() -> (Random.seed!(1); build()))
+    options = (; dt = PDT, plastic = true, seconds = 0.05, transport = TRANSPORT)
+    advice = IS_FIRST ? advise(net.P, net.C, net.S; options...) : advise(nothing; options...)
+    check(holds, what) = holds || push!(failures, "process $(RANK + 1): $what")
+    IS_FIRST && check(full_differences((Random.seed!(1); build()), net) == String[], "the model has changed")
+    texts = MPI.Allgather(hash(sprint(show, MIME("text/plain"), advice)), MPI.COMM_WORLD)
+    check(allequal(texts), "another advice in every process")
+    together = filter(t -> t.processes == NRANKS, advice.timings)
+    check([t.streams for t in together] == [:replay, :independent] && all(t -> t.ms > 0, together), "the processes together were not measured")
+    check(length(advice.machine.places) == NRANKS && advice.machine.exchange_us > 0, "the processes are not described")
+    check(count(m -> occursin("The $NRANKS processes are", m), advice.messages) == 2, "no verdict on the processes")
+    return nothing
+end
+
 # One process fails in the middle of a run: the launcher must return an error, and no process may hang.
 failing_rate(t, variables) = t > 5 && RANK == NRANKS - 1 ? error("fails on purpose") : 1kHz
 function failure()
@@ -198,7 +215,7 @@ function failure()
 end
 
 mode = isempty(ARGS) ? "exact" : ARGS[1]
-mode == "exact" ? exact() : mode == "between" ? between_runs() : mode == "rules" ? rules() : mode == "refusals" ? refusals() : failure()
+mode == "exact" ? exact() : mode == "between" ? between_runs() : mode == "rules" ? rules() : mode == "advice" ? advice() : mode == "refusals" ? refusals() : failure()
 total = MPI.Allreduce(length(failures), +, MPI.COMM_WORLD)
 foreach(println, failures)
 flush(stdout)

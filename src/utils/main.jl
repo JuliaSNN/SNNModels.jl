@@ -50,9 +50,12 @@ plasticity, metaplasticity components).
   again: `partition`, `sim!` or `train!` of the partitions, `gather!`. The state of the model, its clock and records, the random stream and the value returned
   are those of the serial run, up to the rounding of the last bit in small slices (see [`partition`](@ref)). Each call splits the model again: use long runs.
   If the partitions do not support a component, a monitor or the `perturbation!` (which must be a [`LocalPerturbation`](@ref)), one warning names all of
-  them and the run is serial. More partitions than threads or neurons, `neurons_per_thread > 0`, or a wrong option are an `ArgumentError`; so is `:auto`,
-  which is not available. A function declared [`LocalPerturbation`](@ref) that turns out not to be local is an error too.
-- `exchange = :in_step`, `streams = :replay`, `D = :auto`: options of [`partition`](@ref) for `parallel = n`; not used by a serial run. With another value the
+  them and the run is serial. More partitions than threads or neurons, `neurons_per_thread > 0`, or a wrong option are an `ArgumentError`.
+  `parallel = :auto` chooses the number of threads (at most those of Julia) and the exchange, with the results of the serial run: a run of less than about 10 s stays serial,
+  before a longer one the model is measured for some seconds, once for all the runs of its clock. [`advise`](@ref) makes the same measurements and says more, e.g. whether
+  Julia should have more threads; `parallel = advice` follows its result, also its `streams`. A function declared [`LocalPerturbation`](@ref) that turns out not to be local is an error too.
+- `exchange = :auto`, `streams = :replay`, `D = :auto`: options of [`partition`](@ref) for `parallel = n`; not used by a serial run. `exchange = :auto` is `:in_step` for a
+  number `n`; with `parallel = :auto` or an advice it is `:block` where the model and the run allow it. With another value of `streams` the
   results may differ from the serial run, as described there.
 - `pin = :auto`: whether the threads of `parallel = n` are pinned to one core each, see [`run_partitioned!`](@ref); not used by a serial run.
 
@@ -86,7 +89,7 @@ function train!(
     neurons_per_thread = nothing,
     flush_subnormals::Bool = true,
     parallel = :off,
-    exchange::Symbol = :in_step,
+    exchange::Symbol = :auto,
     streams::Symbol = :replay,
     D = :auto,
     pin = :auto,
@@ -374,9 +377,12 @@ or `STPParam`. Use [`train!`](@ref) for plastic networks.
   again: `partition`, `sim!` or `train!` of the partitions, `gather!`. The state of the model, its clock and records, the random stream and the value returned
   are those of the serial run, up to the rounding of the last bit in small slices (see [`partition`](@ref)). Each call splits the model again: use long runs.
   If the partitions do not support a component, a monitor or the `perturbation!` (which must be a [`LocalPerturbation`](@ref)), one warning names all of
-  them and the run is serial. More partitions than threads or neurons, `neurons_per_thread > 0`, or a wrong option are an `ArgumentError`; so is `:auto`,
-  which is not available. A function declared [`LocalPerturbation`](@ref) that turns out not to be local is an error too.
-- `exchange = :in_step`, `streams = :replay`, `D = :auto`: options of [`partition`](@ref) for `parallel = n`; not used by a serial run. With another value the
+  them and the run is serial. More partitions than threads or neurons, `neurons_per_thread > 0`, or a wrong option are an `ArgumentError`.
+  `parallel = :auto` chooses the number of threads (at most those of Julia) and the exchange, with the results of the serial run: a run of less than about 10 s stays serial,
+  before a longer one the model is measured for some seconds, once for all the runs of its clock. [`advise`](@ref) makes the same measurements and says more, e.g. whether
+  Julia should have more threads; `parallel = advice` follows its result, also its `streams`. A function declared [`LocalPerturbation`](@ref) that turns out not to be local is an error too.
+- `exchange = :auto`, `streams = :replay`, `D = :auto`: options of [`partition`](@ref) for `parallel = n`; not used by a serial run. `exchange = :auto` is `:in_step` for a
+  number `n`; with `parallel = :auto` or an advice it is `:block` where the model and the run allow it. With another value of `streams` the
   results may differ from the serial run, as described there.
 - `pin = :auto`: whether the threads of `parallel = n` are pinned to one core each, see [`run_partitioned!`](@ref); not used by a serial run.
 
@@ -413,7 +419,7 @@ function sim!(
     neurons_per_thread = nothing,
     flush_subnormals::Bool = true,
     parallel = :off,
-    exchange::Symbol = :in_step,
+    exchange::Symbol = :auto,
     streams::Symbol = :replay,
     D = :auto,
     pin = :auto,

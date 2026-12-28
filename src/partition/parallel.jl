@@ -13,11 +13,18 @@ of the call.
 
 function _run_parallel!(plastic::Bool, P, C, S, dt::AbstractFloat, duration::Real, time::Time, perturbation!, pbar::Bool, neurons_per_thread, flush::Bool,
                         parallel; exchange::Symbol, streams::Symbol, D, pin)
-    nparts = _number_of_partitions(parallel, neurons_per_thread)
+    exchange === :auto || _check_exchange(exchange)
     _check_pin(pin)
-    _check_exchange(exchange)
     _check_streams(streams)
     nsteps = _number_of_steps(dt, duration)
+    follows_advice = parallel === :auto || parallel isa ModelAdvice
+    if follows_advice
+        only_in_step = pbar || perturbation! !== nothing || D !== :auto
+        (; parallel, exchange, D, streams, neurons_per_thread) =
+            _follow_advice(parallel, (; P, C, S, time), dt, plastic, nsteps; exchange, D, streams, neurons_per_thread, only_in_step)
+    end
+    exchange === :auto && (exchange = :in_step)
+    nparts = follows_advice && parallel == 1 ? 1 : _number_of_partitions(parallel, neurons_per_thread)      # 1: the serial loop, or the threaded loops
     serial() = _run!(plastic ? _train_step! : _sim_step!, P, C, S, dt, duration, time, perturbation!, pbar, neurons_per_thread, flush)
     (nparts == 1 || nsteps == 0) && return serial()
     _check_state_is_whole(time, "sim!/train!")
@@ -41,9 +48,34 @@ end
 
 # ---- arguments ------------------------------------------------------------------------------------------------------------------
 
+# The options of a run for `parallel = :auto` or an advice. The keywords that the user has set are kept, but `streams` is that of a given advice. `only_in_step`: whether the run has something that `:block` refuses.
+function _follow_advice(parallel, network, dt, plastic::Bool, nsteps::Int; exchange::Symbol, D, streams::Symbol, neurons_per_thread, only_in_step::Bool)
+    _bpc_value(neurons_per_thread) > 0 && throw(ArgumentError(
+        "parallel = :auto, or an advice, chooses between partitions and the threaded loops: it cannot be used together with neurons_per_thread > 0"))
+    parallel isa ModelAdvice && (streams = parallel.streams)
+    serial = (; parallel = 1, exchange, D, streams, neurons_per_thread)
+    nsteps == 0 && return serial
+    _check_state_is_whole(network.time, "sim!/train!")
+    advice = parallel isa ModelAdvice ? parallel : _automatic_advice(network, dt, plastic, nsteps, streams)
+    advice === nothing && return serial
+    advice.neurons_per_thread > 0 && return (; serial..., advice.neurons_per_thread)
+    advice.parallel == 1 && return serial
+    exchange === :auto || return (; serial..., advice.parallel)
+
+    period = only_in_step ? 1 : _longest_period(network, dt, nsteps, streams)
+    return period > 1 ? (; parallel = advice.parallel, exchange = :block, D = period, streams, neurons_per_thread) :
+           (; parallel = advice.parallel, exchange = :in_step, D, streams, neurons_per_thread)
+end
+
+# The longest period of `:block` that divides the run in whole periods; 1 if the model, in its present state, refuses `:block`.
+function _longest_period(network, dt, nsteps::Int, streams::Symbol)
+    choice = with_neurons_per_thread(() -> _examine_choice(network, dt, streams, 1), 0)
+    return choice.exchange === :block ? maximum(filter(d -> nsteps % d == 0, 1:choice.D)) : 1
+end
+
 function _number_of_partitions(parallel, neurons_per_thread)
     parallel === :auto && throw(ArgumentError(
-        "parallel = :auto is not available: give the number of partitions, e.g. parallel = 4, or :off for the serial run"))
+        "parallel = :auto is not available here, only in `sim!` and `train!`: give a number, e.g. that of `advise(model)`, or :off for the serial run"))
     parallel isa Integer && !(parallel isa Bool) || throw(ArgumentError(
         "parallel must be :off or a number of partitions, got $(repr(parallel))"))
     parallel >= 1 || throw(ArgumentError("parallel = $parallel: the number of partitions must be at least 1"))
