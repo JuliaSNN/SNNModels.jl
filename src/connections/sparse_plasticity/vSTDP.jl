@@ -422,7 +422,7 @@ function update_traces!(
     T::Time,
 ) where {PT<:AbstractSparseSynapse}
     _ev_check!(c, vars, param, dt)
-    _ev_spikes!(c, vars, param, arrivals_before_delivery!(c))
+    arrivals_before_delivery!(arrivals -> _ev_spikes!(c, vars, param, arrivals), c)
     return nothing
 end
 

@@ -33,24 +33,26 @@ expect_weight_changes!(c) = nothing
 expect_weight_changes!(c::SpikingSynapse) = (c.param isa SpikingSynapseDelayParameter && (c.param.weights_change = true); nothing)
 
 """
-    arrivals_of_step(c)
+    arrivals_of_step(f, c)
 
-What reaches the synapses of `c` in this step: the list of the presynaptic neurons (`arriving_spikes`), or the queues `ArrivalEvents` of a synapse with one delay
-per pair. The passes of `sparse_plasticity/STDP_kernels.jl` accept both. Valid in `plasticity!`, after the delivery.
+Call `f` with what reaches the synapses of `c` in this step: the list of the presynaptic neurons (`arriving_spikes`), or the queues `ArrivalEvents` of a synapse
+with one delay per pair. The passes of `sparse_plasticity/STDP_kernels.jl` accept both. Valid in `plasticity!`, after the delivery.
+
+`f` is called in each branch, with an argument of one type: a value that is either of the two is allocated in every step by Julia 1.13.
 """
-@inline arrivals_of_step(c::AbstractSparseSynapse) = arriving_spikes(c)
-@inline arrivals_of_step(c::SpikingSynapse) = _arrivals_of_step(c, c.param)
-@inline _arrivals_of_step(c, param) = _arriving_spikes(c, param)
-@inline _arrivals_of_step(c, param::SpikingSynapseDelayParameter) = _has_pair_delays(param) ? param.events : _arriving_spikes(c, param)
+@inline arrivals_of_step(f::F, c::AbstractSparseSynapse) where {F} = f(arriving_spikes(c))
+@inline arrivals_of_step(f::F, c::SpikingSynapse) where {F} = _arrivals_of_step(f, c, c.param)
+@inline _arrivals_of_step(f::F, c, param) where {F} = f(_arriving_spikes(c, param))
+@inline _arrivals_of_step(f::F, c, param::SpikingSynapseDelayParameter) where {F} = _has_pair_delays(param) ? f(param.events) : f(_arriving_spikes(c, param))
 
 """
-    arrivals_before_delivery!(c)
+    arrivals_before_delivery!(f, c)
 
-The arrivals of this step for a rule that acts on the weights before `forward!` delivers them (in `update_traces!`): as `arrivals_of_step`. With one delay per pair the
+Call `f` with the arrivals of this step for a rule that acts on the weights before `forward!` delivers them (in `update_traces!`): as `arrivals_of_step`. With one delay per pair the
 spikes of the step are put in the queues now, those with delay 0 are due at once, and `forward!` delivers what it finds. The short-term rule has run before.
 """
-@inline arrivals_before_delivery!(c::AbstractSparseSynapse) = arriving_spikes(c)
-@inline arrivals_before_delivery!(c::SpikingSynapse) = _has_pair_delays(c.param) ? _queue_step!(c, c.param) : _arriving_spikes(c, c.param)
+@inline arrivals_before_delivery!(f::F, c::AbstractSparseSynapse) where {F} = f(arriving_spikes(c))
+@inline arrivals_before_delivery!(f::F, c::SpikingSynapse) where {F} = _has_pair_delays(c.param) ? f(_queue_step!(c, c.param)) : f(_arriving_spikes(c, c.param))
 
 function _queue_step!(c, param)
     events, now = param.events, param.pos[1]

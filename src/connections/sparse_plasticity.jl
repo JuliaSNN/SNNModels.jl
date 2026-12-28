@@ -443,7 +443,7 @@ const _ArrivalRule = Union{STDPGerstner,STDPConfavreux2025,STDPWeightDependent,S
 const _ArrivalRuleVariables = Union{LTPVariables,iSTDPVariables}
 
 plasticity!(c::AbstractSparseSynapse, param::_ArrivalRule, variables::_ArrivalRuleVariables, dt::AbstractFloat, T::Time) =
-    plasticity!(c, param, variables, arrivals_of_step(c), dt, T)
+    arrivals_of_step(arrivals -> plasticity!(c, param, variables, arrivals, dt, T), c)
 
 """
     change_plasticity!(syn; LTP = nothing, STP = nothing)
