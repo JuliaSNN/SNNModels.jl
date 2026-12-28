@@ -288,6 +288,7 @@ end
     _ts("partition_perturbation", "partition/perturbation.jl")
     _ts("partition_local_perturbation", "partition/local_perturbation.jl")
     _ts("partition_parallel",     "partition/parallel.jl")
+    _ts("partition_advice",       "partition/advice.jl")
     _ts("perturbation_conditions", "partition/perturbation_conditions.jl")
     _ts("partition_save_load",    "partition/save_load.jl")
     _ts("partition_clock",        "partition/clock.jl")

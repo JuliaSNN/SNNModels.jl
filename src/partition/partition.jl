@@ -83,9 +83,13 @@ include("gather_parameters.jl")     # ... of what only a `perturbation!` changes
 include("gather.jl")                # state of the partitions written back: `merged_weights`, `gather!`
 include("arrival_state.jl")         # synapses with one delay per pair and a rule, with an exchange period
 include("gather_block.jl")          # spikes in flight of an exchange period, put in the delay buffers of the synapses
+include("advice/machine.jl")        # threads, cores, SLURM job and MPI processes of the program
+include("advice/timings.jl")        # duration of a model with several numbers of threads, measured or predicted
+include("advice/advice.jl")         # `advise`: which threads, processes and exchange mode for a model
+include("advice/report.jl")         # ... and its text
 include("parallel.jl")              # keyword `parallel` of `sim!` and `train!`
 include("perturbation/conditions.jl")          # `perturbation_tests`: several perturbations, one after the other or at the same time
 
-export gather!, merged_weights, mpi_transport, partition_layout, PartitionedModel, PartitionLayout, run_partitioned!, merge_records!, min_delay_steps
+export advise, ModelAdvice, gather!, merged_weights, mpi_transport, partition_layout, PartitionedModel, PartitionLayout, run_partitioned!, merge_records!, min_delay_steps
 # Not exported: packages that are used together with this one export the same name (`MLJ.partition`). Call `SNNModels.partition`.
 public partition

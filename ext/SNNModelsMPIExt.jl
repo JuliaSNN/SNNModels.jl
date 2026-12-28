@@ -25,6 +25,12 @@ function SNNModels.mpi_transport(comm::MPI.Comm = MPI.COMM_WORLD)
     return MPITransport(comm, MPI.Comm_rank(comm), MPI.Comm_size(comm))
 end
 
+# Name and version of the MPI library.
+function SNNModels._mpi_library()
+    name, version = MPI.identify_implementation()
+    return "$name $version"
+end
+
 SNNModels._nprocesses(t::MPITransport) = t.size
 SNNModels._process(t::MPITransport) = t.rank + 1
 SNNModels._synchronise(t::MPITransport) = MPI.Barrier(t.comm)

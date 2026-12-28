@@ -291,7 +291,7 @@ end
     v, stream = copy(net.P[1].v), copy(Random.default_rng())
     refused(; kwargs...) = parallel_refusal(() -> sim!(net.P, net.C, net.S; dt = PDT, duration = Float32(80PDT), time, kwargs...))
 
-    @test occursin("not available", refused(; parallel = :auto))
+    @test occursin("neurons_per_thread", refused(; parallel = :auto, neurons_per_thread = 128))
     @test occursin("parallel", refused(; parallel = :on)) && occursin("parallel", refused(; parallel = 1.5)) && occursin("parallel", refused(; parallel = true))
     @test occursin("at least 1", refused(; parallel = 0))
     @test occursin("threads", refused(; parallel = Threads.nthreads() + 1))
