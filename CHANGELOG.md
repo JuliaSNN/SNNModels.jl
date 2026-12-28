@@ -1,6 +1,6 @@
 # SNNModels changelog
 
-## Unreleased
+## 2.7.2 - 2026-12-28
 
 ### Fixed
 
