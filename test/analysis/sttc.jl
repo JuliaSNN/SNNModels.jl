@@ -113,6 +113,24 @@ end
     @test all(-1f0 .≤ M .≤ 1f0)
 end
 
+@testset "STTC matrix without an interval" begin
+    # the interval runs from the first spike minus Δt to the last spike plus Δt: here [-0.5, 1.5], length 2
+    # A fires at 0, B at 1, Δt = 0.5: no coincidence (P = 0), each train tiles half of the interval (T = 1/2),
+    # each term is (0 - 1/2) / (1 - 0) = -1/2
+    M = STTC([Float32[0], Float32[1]], 0.5f0)
+    @test M isa Matrix{Float32} && M == Float32[1 -0.5; -0.5 1]
+
+    # A = {0, 4}, B = {0.25, 8}, interval [-0.5, 8.5] (length 9): P_A = P_B = 1/2 (one coincidence each),
+    # windows of A: [-0.5, 0.5] and [3.5, 4.5] -> T_A = 2/9; windows of B: [-0.25, 0.75] and [7.5, 8.5] -> T_B = 2/9;
+    # STTC = (1/2 - 2/9) / (1 - 1/2 * 2/9) = 5/16
+    M = STTC([Float32[0, 4], Float32[0.25, 8]], 0.5f0)
+    @test M[1, 2] ≈ 5 / 16 rtol = 3e-5
+    @test M[1, 2] == M[2, 1] && M[1, 1] == M[2, 2] == 1
+
+    # no spike at all: no interval, all zero (also on the diagonal)
+    @test STTC([Float32[], Float32[]], 0.5f0) == zeros(Float32, 2, 2)
+end
+
 _poisson(r_Hz, T_ms, rng) = (t = Float32[]; x = 0.0; while true; x += randexp(rng) * 1000 / r_Hz; x > T_ms && break; push!(t, Float32(x)); end; t)
 
 @testset "STTC limits and independent trains (issue #86)" begin
