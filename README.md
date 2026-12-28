@@ -83,6 +83,7 @@ Every presynaptic population must be in the run with its connections, and every 
 ### Several threads and processes
 
 One network runs on several threads with `parallel`: it is split into partitions, one per thread, and the results are those of the serial run.
+Use Julia 1.13 or later: the partitions are tested and timed on it.
 
 ```julia
 advice = advise(model)                                  # measures copies of the model and prints what suits it
