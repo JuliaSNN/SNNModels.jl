@@ -3,7 +3,7 @@
 ## 2.8.0 - 2026-12-28
 
 One network can now run on several threads, and on several nodes with MPI, with the results of the serial run: `sim!(model, duration; parallel = 8)`, `SNNModels.partition`,
-and `advise(model)`, which says how many threads and which options suit a model. Partitions are for Julia 1.13 or later. **The results of plastic models with delays change**: the plasticity rules follow the
+and `advise(model)`, which says how many threads and which options suit a model. **SNNModels now needs Julia 1.13 or later**; 2.7.3 is the last version for Julia 1.12. **The results of plastic models with delays change**: the plasticity rules follow the
 arrival of the presynaptic spike at the synapse. Models without delays, and runs of `sim!` with delays, are as before, except for the entries marked below.
 
 ### Added: partitions (one network on several threads and MPI processes)
