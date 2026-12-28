@@ -587,7 +587,7 @@ end
     bin_spiketimes(spiketimes::Spiketimes; interval, do_sparse = true)
     bin_spiketimes(p::Union{AbstractPopulation,AbstractStimulus}; kwargs...)
     bin_spiketimes(P, interval::AbstractRange; kwargs...)
-    bin_spiketimes(populations::NamedTuple; interval = nothing, do_sparse = true)
+    bin_spiketimes(populations::NamedTuple; interval::AbstractRange, do_sparse = true)
 
 Count spikes in the bins of `interval` (bin width `step(interval)`, one bin per element of
 `interval`; bin `k` covers `[first(interval) + (k-1)Δ, first(interval) + kΔ)`). Spikes at or
@@ -598,7 +598,7 @@ before `first(interval)` are ignored. A population gives the result of its `spik
 - One train: `(counts, interval)` with `counts` a `SparseVector` (`do_sparse = true`) or a dense
   `Vector{Float64}` of length `length(interval)`.
 - `Spiketimes` or a population: `(counts::Matrix{Float64}, interval)` of size
-  `(N_neurons, length(interval))`.
+  `(N_neurons, length(interval))`, with no rows for an empty list of trains.
 - `NamedTuple` of populations: `(counts_per_population, interval, names)`, for the populations with a `:fire` record.
 
 # Example
@@ -644,13 +644,12 @@ function _complete_bins(interval::AbstractRange)
     return interval[1:(end-1)]
 end
 
-function bin_spiketimes(spike_times::SpikeTrains; kwargs...)
-    sample, r = bin_spiketimes(spike_times[1]; kwargs..., do_sparse = false)
-    bin_array = zeros(length(spike_times), length(sample))
+function bin_spiketimes(spike_times::SpikeTrains; interval::AbstractRange, do_sparse = true)
+    bin_array = zeros(length(spike_times), length(interval))
     tmap(eachindex(spike_times)) do n
-        bin_array[n, :] = bin_spiketimes(spike_times[n]; kwargs...)[1]
+        bin_array[n, :] = bin_spiketimes(spike_times[n]; interval, do_sparse)[1]
     end
-    return bin_array, r
+    return bin_array, interval
 end
 
 bin_spiketimes(P::AbstractPopulation; kwargs...) = bin_spiketimes(spiketimes(P); kwargs...)
@@ -658,7 +657,7 @@ bin_spiketimes(P::AbstractStimulus; kwargs...) = bin_spiketimes(spiketimes(P); k
 bin_spiketimes(P, interval::T; kwargs...) where {T<:AbstractRange} =
     bin_spiketimes(P; interval, kwargs...)
 
-function bin_spiketimes(populations::NamedTuple; interval=nothing, do_sparse = true)
+function bin_spiketimes(populations::NamedTuple; interval::AbstractRange, do_sparse = true)
     recorded = _with_fire_record(populations)
     ss = map(p -> bin_spiketimes(spiketimes(p); interval, do_sparse)[1], recorded)
     return ss, interval, String[p.name for p in recorded]
@@ -750,7 +749,7 @@ end
     find_interval_indices(intervals::AbstractVector, interval::Vector)
 
 Index range `x1:x2` of the vector of times `intervals`, with `x1` (`x2`) the first index with
-value `>= interval[1]` (`>= interval[2]`).
+value `>= interval[1]` (`>= interval[2]`). An `ArgumentError` is thrown if a bound is above all values.
 """
 function find_interval_indices(
     intervals::AbstractVector{T},
@@ -758,6 +757,7 @@ function find_interval_indices(
 ) where {T<:Real}
     x1 = findfirst(intervals .>= interval[1])
     x2 = findfirst(intervals .>= interval[2])
+    (isnothing(x1) || isnothing(x2)) && throw(ArgumentError("no time in the vector reaches the bounds $interval"))
     return x1:x2
 end
 

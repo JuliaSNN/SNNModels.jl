@@ -1,5 +1,18 @@
 # SNNModels changelog
 
+## 2.7.2 - 2026-12-28
+
+### Fixed
+
+- `bin_spiketimes` of an empty list of spike trains returns a matrix without rows (it threw a `BoundsError`).
+- `bin_spiketimes` of a `NamedTuple` of populations requires `interval`: its default, `nothing`, always threw.
+- `find_interval_indices` throws an `ArgumentError` with the reason when a bound is above all times.
+
+### Documentation
+
+- References of `IF`, `ExtendedIF`, `SigmoidRate`, `STDPConfavreux2025` and `Confavreux2025Synapse`; integration of the stimuli; spike threshold of the dendritic models.
+  README: the kernel of `STDPMexicanHat` does not have a zero integral.
+
 ## 2.7.1 - 2026-12-25
 
 ### Fixed: analysis (changes results)
