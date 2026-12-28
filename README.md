@@ -87,12 +87,13 @@ One network runs on several threads with `parallel`: it is split into partitions
 ```julia
 advice = advise(model)                                  # measures copies of the model and prints what suits it
 sim!(model, 10s; parallel = advice)
-sim!(model, 10s; parallel = 4, exchange = :block)       # or by hand; Julia needs 4 threads: `julia -t 4`
+sim!(model, 10s; parallel = Threads.nthreads())         # or by hand: at most the threads of Julia (`julia -t 8`)
 ```
 
 - `advise` says whether Julia has too few threads or more than the model needs, and whether several MPI processes are worth it. `parallel = :auto` does this inside
   the run, if the run is long enough.
-- `exchange = :block` exchanges the spikes once per smallest delay instead of in every step. It needs synapses with a delay.
+- `exchange = :block` exchanges the spikes once per smallest delay instead of in every step. All synapses must have a delay
+  (`delay_dist`).
 - `streams = :independent`: with random input to every neuron (`PoissonStimulus`, `CurrentNoise`), the default `:replay` repeats all the random numbers in every
   partition, to give the spikes of the serial run. With `:independent` each partition draws its own: faster, other spikes, the same statistics.
 
