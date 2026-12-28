@@ -22,8 +22,12 @@ I_i \leftarrow (1 - \alpha_i)\,(I^{base}_i + \xi_i) + \alpha_i\, I_i
 ```
 With ``\alpha_i = 0`` the current is redrawn independently every step (white noise around
 `I_base`); with ``0 < \alpha_i < 1`` it is an AR(1) (exponentially filtered) process with
-correlation time ``\Delta t / (1 - \alpha_i)``. The noise amplitude is not scaled with
+correlation time ``-\Delta t / \ln \alpha_i``, about ``\Delta t / (1 - \alpha_i)`` for ``\alpha_i`` close to 1. The noise amplitude is not scaled with
 `dt`: the standard deviation of `I_dist` is the per-step standard deviation.
+
+# Integration
+The equation is applied once per step, as a recursion that does not contain `dt`: with the same `α` the correlation time is
+proportional to `dt`. The current is constant during the step.
 
 # Fields
 - `I_base::Vector{Float32}`: baseline current per neuron (pA), indexed by neuron id.

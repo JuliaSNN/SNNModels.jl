@@ -11,7 +11,7 @@ parameter is per neuron and `AdEx` uses the heterogeneous method of `update_neur
 
 # Membrane parameters
 `C`, `gl`, `R` and `τm` satisfy `τm = C / gl` and `R = 1nS / gl`. `AdEx` integrates with `τm`
-and `R`; `Tripod` and `BallAndStick`, which hold an `AdExParameter` in their `adex` field,
+and `R`; `Tripod`, `BallAndStick` and `Multipod`, which hold an `AdExParameter` in their `adex` field,
 integrate with `C` and `gl`. Give them as a pair of independent values, any of (C, gl), (C, R),
 (C, τm), (gl, τm), (R, τm), and the other two are derived; give none and the default pair
 `C = 281pF`, `gl = 40nS` is used. A single value is an error: a given value is never combined with
@@ -24,15 +24,16 @@ keeps `C` (changes `τm`). See [`resolve_membrane`](@ref) and [`membrane_update`
 - `C::FT`: membrane capacitance (pF); default 281 pF.
 - `gl::FT`: leak conductance (nS); default 40 nS.
 - `Vt::FT = -50mV`: threshold of the exponential term (rheobase threshold), also the resting
-  value of the adaptive threshold ``θ`` (mV). It is not the spike-detection threshold (0 mV).
+  value of the adaptive threshold ``θ`` (mV). It is not the spike-detection threshold (0 mV in `AdEx`, the field `Vspike` of `Tripod`,
+  `BallAndStick` and `Multipod`).
 - `Vr::FT = -70.6mV`: reset potential (mV).
 - `El::FT = -70.6mV`: leak reversal potential (mV).
 - `τm::FT`: membrane time constant (ms), `C / gl`, 7.025 ms with the defaults.
 - `R::FT`: membrane resistance (GΩ), `1nS / gl`, 0.025 GΩ with the defaults.
 - `ΔT::FT = 2mV`: slope factor of the exponential term (mV), in `AdEx`, `Tripod`, `BallAndStick` and `Multipod`. `ΔT = 0` is the
   integrate-and-fire limit: no exponential current below the threshold ``θ`` and a spike as soon as ``v`` exceeds it (it is computed
-  as a slope factor of 1 μV). A negative value removes the exponential term, so that the neuron fires only when ``v`` reaches the
-  spike-detection threshold (0 mV).
+  as a slope factor of 1 μV). A negative value removes the exponential term in all these models, so that the neuron fires only when
+  the potential reaches the spike-detection threshold (0 mV in `AdEx`, `Vspike` in the others).
 - `τw::FT = 144ms`: adaptation time constant (ms).
 - `a::FT = 4nS`: subthreshold adaptation conductance (nS).
 - `b::FT = 80.5pA`: spike-triggered adaptation increment (pA).

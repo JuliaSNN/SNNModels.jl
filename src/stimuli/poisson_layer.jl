@@ -110,7 +110,10 @@ each spike, all its targets ``i`` are incremented:
 g_i \leftarrow g_i + W_{ij}
 ```
 
-The spikes are sampled sparsely, at one random draw per spike (see [`stimulate!`](@ref)).
+# Integration
+Per step: the rates are read, the spikes of the layer are drawn, and the weights of the neurons that fired are added to ``g`` in the
+same step. The spikes are sampled sparsely, at one random draw per spike (see [`stimulate!`](@ref)); from a
+probability of 0.2 per step on, every layer neuron is tested with one uniform draw.
 
 # Fields
 - `N::Int`: number of layer neurons; `id`, `name = "Poisson"`

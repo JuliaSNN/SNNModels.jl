@@ -115,6 +115,11 @@ Then, only if `τw > 0`, for every neuron `w += b` if it fired and
   symbols `:ge`/`:glu`/`:he` (excitatory) and `:gi`/`:gaba`/`:hi` (inhibitory).
 - `records::Dict`: recordings.
 
+# References
+Gerstner W., Kistler W. M., Naud R., Paninski L. (2014). Neuronal Dynamics: From Single Neurons to Networks and Models of
+Cognition. Cambridge University Press, doi:10.1017/CBO9781107447615. Section 6.1, Eqs. 6.7 and 6.8: leaky integrate-and-fire
+model with adaptation (here one adaptation variable); without adaptation it is the leaky integrate-and-fire model.
+
 # Example
 ```julia
 using SpikingNeuralNetworks

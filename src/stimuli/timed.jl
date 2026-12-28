@@ -115,6 +115,10 @@ Since the clock is advanced before stimuli are called, a spike at ``t_k`` is del
 the first step whose end time is ``\ge t_k``; the timing resolution is `dt`. A `Float32` time that differs from the end time of a
 step only by its rounding is delivered in that step.
 
+# Integration
+No equation is integrated and no random number is drawn. Per step, all pending spikes up to the present time are delivered at once, in
+the order of the list; an input neuron with several spikes in one step adds its weights once per spike.
+
 # Fields
 - `N::Int`: number of input neurons; `name = "SpikeTime"`; `id`
 - `param::SpikeTimeStimulusParameter`

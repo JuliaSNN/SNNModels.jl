@@ -35,7 +35,7 @@ For several perturbations of one model, also on several threads, see [`perturbat
 
 # Storage schema (when `add_records` is set)
 
-From SNNModels 1.9.2 / 2.0.2 the windows of one `(variable, condition)` are stored in one ragged
+The windows of one `(variable, condition)` are stored in one ragged
 store (append, delete by id):
 
 ```
@@ -45,14 +45,12 @@ obj.records[:perturbation][variable::Symbol][condition::String]
 ```
 
 See [`PerturbationStore`](@ref) and [`PerturbationSpikeStore`](@ref) for the layout, and
-[`perturbation_windows`](@ref) to read the windows one by one. Records written by earlier versions
+[`perturbation_windows`](@ref) to read the windows one by one. Records in the legacy layout of files written before SNNModels 1.9.2 / 2.0.2
 (one `Dict("interval" => ..., "data" => ...)` per window, under
 `records[:perturbation][variable][condition][n]`) are NOT read, appended to or edited window by
-window: the old and the new layout never coexist in a working model, and every flush or reader that
-meets a legacy store throws an `ArgumentError` naming object, variable and condition. Any other value (e.g. a `NamedTuple`) in place of a store is refused the same way, with its type. Convert such files
-once with [`compact_perturbation_records!`](@ref) and save them again. The old layout stored 17,160
-small dictionaries per variable for 1,320 presentations x 13 conditions; the new one stores a handful of
-arrays. Only 2-D (N x T) dense windows can be stored; a flush of an N-dimensional window throws an
+window: every flush or reader that meets a legacy store throws an `ArgumentError` naming object, variable and condition. Any other value (e.g. a `NamedTuple`) in place of a store is refused the same way, with its type. Convert such files
+once with [`compact_perturbation_records!`](@ref) and save them again.
+Only 2-D (N x T) dense windows can be stored; a flush of an N-dimensional window throws an
 `ArgumentError`. Files with compact records need SNNModels >= 1.9.2 / >= 2.0.2 in every process that
 reads them.
 

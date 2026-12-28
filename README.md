@@ -80,6 +80,34 @@ sim!([E], [EE], [noise]; duration = 100ms, dt = 0.125ms)
 
 Every presynaptic population must be in the run with its connections, and every component is given once.
 
+### Several threads and processes
+
+One network runs on several threads with `parallel`: it is split into partitions, one per thread, and the results are those of the serial run.
+
+```julia
+advice = advise(model)                                  # measures copies of the model and prints what suits it
+sim!(model, 10s; parallel = advice)
+sim!(model, 10s; parallel = 4, exchange = :block)       # or by hand; Julia needs 4 threads: `julia -t 4`
+```
+
+- `advise` says whether Julia has too few threads or more than the model needs, and whether several MPI processes are worth it. `parallel = :auto` does this inside
+  the run, if the run is long enough.
+- `exchange = :block` exchanges the spikes once per smallest delay instead of in every step. It needs synapses with a delay.
+- `streams = :independent`: with random input to every neuron (`PoissonStimulus`, `CurrentNoise`), the default `:replay` repeats all the random numbers in every
+  partition, to give the spikes of the serial run. With `:independent` each partition draws its own: faster, other spikes, the same statistics.
+
+On several nodes, every MPI process builds its part of one model. Only the first process holds the model:
+
+```julia
+using SNNModels, MPI                                    # mpirun -n 2 julia -t 40 script.jl
+transport = mpi_transport()
+first_process = MPI.Comm_rank(MPI.COMM_WORLD) == 0
+model = first_process ? build_model() : nothing         # `build_model`: a function of yours that returns a model
+pm = SNNModels.partition(model, 80; dt = 0.125ms, exchange = :block, streams = :independent, transport)
+sim!(pm, 10s)
+gather!(pm)                                             # the state and the records are back in `model`
+```
+
 ### New models
 
 A component is a struct with the fields `id`, `name`, `param`, `records` and, for connections and stimuli, `targets`; populations also have `N` and, if
@@ -164,7 +192,7 @@ Long-term plasticity rules are passed to `SpikingSynapse` with the `LTPParam` ke
 | `STDPTriplet` | minimal triplet rule of Pfister & Gerstner (2006), all-to-all (Auryn `MinimalTriplet`) |
 | `STDPWeightDependent` | soft-bound pair STDP of Gütig et al. (2003) (Auryn `STDPwd`) |
 | `STDPConfavreux2025` | pair STDP with rate terms |
-| `STDPMexicanHat`, `STDPSymmetric`, `STDPAntiSymmetric` | kernels with zero integral / structured inhibition (Euler traces) |
+| `STDPMexicanHat`, `STDPSymmetric`, `STDPAntiSymmetric` | Mexican-hat kernel (net potentiation) / structured inhibition, kernels with zero integral at the defaults (Euler traces) |
 | `iSTDPRate`, `iSTDPPotential` | inhibitory STDP of Vogels et al. (2011) |
 | `vSTDPParameter`, `vSTDPDenseParameter` | voltage-based STDP of Clopath et al. (2010), event-driven (default, lazy weights: `plasticity_value(syn, :W)`) and clock-driven reference |
 
