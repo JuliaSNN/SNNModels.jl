@@ -242,9 +242,9 @@ end
     end
 end
 
-@testset "(iii) single-receptor paths equal SNNModels 2.4.0" begin
+@testset "(iii) single-receptor paths equal their reference (see the network file and SNNModels 2.4.0)" begin
     h, nsp = reference_network_hash()
-    @test h == REFERENCE_NETWORK_HASH_V240 && nsp == REFERENCE_NETWORK_SPIKES_V240
+    @test h == REFERENCE_NETWORK_HASH && nsp == REFERENCE_NETWORK_SPIKES
     # homogeneous GLIF with AlphaCurrentSynapse: the lines of the scenario against the output of 2.4.0
     lines = glif_scenario_lines()
     @test lines == readlines(joinpath(@__DIR__, "..", "data", "glif", "hetero_v240_reference.txt"))

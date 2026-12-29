@@ -23,6 +23,8 @@
 
 # SNNModels
 
+SNNModels needs Julia 1.13.4 or later (since version 2.8; version 2.7 runs on Julia 1.12). A fault of Julia 1.13.0 to 1.13.3 can corrupt the memory of a program.
+
 The package is the Base package of [SpikingNeuralNetworks.jl](https://github.com/JuliaSNN/SpikingNeuralNetworks.jl). It contains model types and core functionalities for the SpikingNeuralNetworks.jl ecosystem.
 
 ## Documentation
@@ -79,6 +81,35 @@ sim!([E], [EE], [noise]; duration = 100ms, dt = 0.125ms)
 ```
 
 Every presynaptic population must be in the run with its connections, and every component is given once.
+
+### Several threads and processes
+
+One network runs on several threads with `parallel`: it is split into partitions, one per thread, and the results are those of the serial run.
+
+```julia
+advice = advise(model)                                  # measures copies of the model and prints what suits it
+sim!(model, 10s; parallel = advice)
+sim!(model, 10s; parallel = Threads.nthreads())         # or by hand: at most the threads of Julia (`julia -t 8`)
+```
+
+- `advise` says whether Julia has too few threads or more than the model needs, and whether several MPI processes are worth it. `parallel = :auto` does this inside
+  the run, if the run is long enough.
+- `exchange = :block` exchanges the spikes once per smallest delay instead of in every step. All synapses must have a delay
+  (`delay_dist`). The period is chosen to divide the run; for `SNNModels.partition` every run must be a multiple of it, and `D = 8` sets it to 8 steps.
+- `streams = :independent`: with random input to every neuron (`PoissonStimulus`, `CurrentNoise`), the default `:replay` repeats all the random numbers in every
+  partition, to give the spikes of the serial run. With `:independent` each partition draws its own: faster, other spikes, the same statistics.
+
+On several nodes, every MPI process builds its part of one model. Only the first process holds the model:
+
+```julia
+using SNNModels, MPI                                    # mpirun -n 2 julia -t 40 script.jl
+transport = mpi_transport()
+first_process = MPI.Comm_rank(MPI.COMM_WORLD) == 0
+model = first_process ? build_model() : nothing         # `build_model`: a function of yours that returns a model
+pm = SNNModels.partition(model, 80; dt = 0.125ms, exchange = :block, streams = :independent, transport)
+sim!(pm, 10s)
+gather!(pm)                                             # the state and the records are back in `model`
+```
 
 ### New models
 

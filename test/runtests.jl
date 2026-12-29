@@ -172,6 +172,8 @@ end
     _ts("turnover",          "syn/turnover.jl")
     _ts("normalization_csc", "syn/normalization_csc.jl")
     _ts("synapse_footprint", "syn/synapse_footprint.jl")
+    _ts("turnover_reference", "syn/turnover_reference.jl")
+    _ts("shuffle_targets",   "syn/shuffle_targets.jl")
     _ts("plasticity_switch", "syn/plasticity_switch.jl")
     _ts("change_plasticity", "syn/change_plasticity.jl")
     _ts("rate_connections",  "syn/rate_connections.jl")
@@ -184,6 +186,26 @@ end
     _ts("normalization_sign", "syn/normalization_sign.jl")
     _ts("aggregate_scaling_bounds", "syn/aggregate_scaling_bounds.jl")
     _ts("sim_after_train", "syn/sim_after_train.jl")
+end
+
+# ── Transmission delays and plasticity ────────────────────────────────────────
+# the rules see a presynaptic spike when it arrives at the synapse
+@testset "Arrival" verbose = true begin
+    _ts("hand_computed",      "arrival/hand_computed.jl")
+    _ts("common_delay",       "arrival/common_delay.jl")
+    _ts("short_term",         "arrival/short_term.jl")
+    _ts("pair_delays",        "arrival/pair_delays.jl")
+    _ts("pair_services",      "arrival/pair_services.jl")
+    _ts("arrival_vstdp",      "arrival/vstdp.jl")
+    _ts("rewired_delays",     "arrival/rewired_delays.jl")
+    _ts("random_changes",     "arrival/random_changes.jl")
+    _ts("arrival_refusals",   "arrival/refusals.jl")
+    _ts("arrival_allocations", "arrival/allocations.jl")
+    _ts("arrival_old_files",  "arrival/old_files.jl")
+    _ts("arrival_failed_step", "arrival/failed_step.jl")
+    _ts("arrival_delay_limit", "arrival/delay_limit.jl")
+    _ts("no_delay_unchanged", "arrival/no_delay_unchanged.jl")
+    _ts("pause_and_intervals", "arrival/pause_and_intervals.jl")
 end
 
 # ── Analysis ──────────────────────────────────────────────────────────────────
@@ -224,6 +246,57 @@ end
     _ts("threading_synapses",  "threading_synapses.jl")
     _ts("threading_gate",      "threading_gate.jl")
     _ts("concurrent_runs",     "sim/concurrent_runs.jl")
+end
+
+# ── Partitioned runs (the checks that need several workers run with `julia -t N`, N > 1) ────
+@testset "Partition" verbose = true begin
+    _ts("partition_full_differences", "partition/full_differences_test.jl")
+    _ts("partition_requests",     "partition/requests.jl")
+    _ts("partition_correspondence", "partition/correspondence.jl")
+    _ts("partition_threads",      "partition/threads.jl")
+    _ts("partition_layout",       "partition/layout.jl")
+    _ts("partition_identifiers",  "partition/checks/identifiers.jl")
+    _ts("partition_shared",       "partition/checks/shared_objects.jl")
+    _ts("partition_targets",      "partition/checks/targets.jl")
+    _ts("partition_slices",       "partition/checks/slices.jl")
+    _ts("partition_neurons",      "partition/neurons.jl")
+    _ts("partition_exactness",    "partition/exactness.jl")
+    _ts("partition_scattered",    "partition/scattered.jl")
+    _ts("partition_heterogeneous", "partition/heterogeneous.jl")
+    _ts("vstdp_dense_slices",     "partition/vstdp_dense_slices.jl")
+    _ts("partition_populations",  "partition/every_population.jl")
+    _ts("random_populations",     "partition/random_populations.jl")
+    _ts("independent_populations", "partition/independent_populations.jl")
+    _ts("partition_relay",        "partition/relay.jl")
+    _ts("partition_rates",        "partition/rate_connections.jl")
+    _ts("partition_sent_values",  "partition/sent_values.jl")
+    _ts("partition_receptors",    "partition/multi_receptor.jl")
+    _ts("partition_precision",    "partition/mixed_precision.jl")
+    _ts("partition_monitors",     "partition/monitors.jl")
+    _ts("partition_progress",     "partition/progress.jl")
+    _ts("partition_component_monitors", "partition/component_monitors.jl")
+    _ts("replayed_stimuli",       "partition/replayed_stimuli.jl")
+    _ts("balanced_stimulus",      "partition/balanced_stimulus.jl")
+    _ts("independent_streams",    "partition/independent_streams.jl")
+    _ts("partition_turnover",     "partition/turnover.jl")
+    _ts("activity_turnover",      "partition/activity_turnover.jl")
+    _ts("partition_shuffle_targets", "partition/shuffle_targets.jl")
+    _ts("partition_continuation", "partition/continuation.jl")
+    _ts("partition_gather_block", "partition/gather_block.jl")
+    _ts("partition_gather_block_receptors", "partition/gather_block_receptors.jl")
+    _ts("partition_arrival_plasticity", "partition/arrival_plasticity.jl")
+    _ts("partition_perturbation", "partition/perturbation.jl")
+    _ts("partition_local_perturbation", "partition/local_perturbation.jl")
+    _ts("partition_parallel",     "partition/parallel.jl")
+    _ts("partition_advice",       "partition/advice.jl")
+    _ts("perturbation_conditions", "partition/perturbation_conditions.jl")
+    _ts("partition_save_load",    "partition/save_load.jl")
+    _ts("partition_clock",        "partition/clock.jl")
+    _ts("partition_single",       "partition/single_partition.jl")
+    _ts("partition_records",      "partition/records.jl")
+    _ts("partition_random_models", "partition/random_models.jl")
+    _ts("partition_allocations",  "partition/allocations.jl")
+    _ts("partition_processes",    "partition/processes/launch.jl")
 end
 
 # ── Timing report ─────────────────────────────────────────────────────────────

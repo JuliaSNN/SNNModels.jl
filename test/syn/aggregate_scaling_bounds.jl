@@ -4,6 +4,7 @@
 using SNNModels
 using Test
 using Random
+using SNNModels.Distributions: Uniform
 @load_units
 
 const _AS_Y = 10Hz
@@ -149,4 +150,31 @@ end
     syn = SpikingSynapse(pre, post, :g; conn = ones(2, 2))
     @test_throws ArgumentError AggregateScaling(2, [syn]; param = AggregateScalingParameter(1, 5Hz))
     @test_logs (:warn, r"input cannot grow") min_level = SNNModels.Logging.Warn AggregateScaling(2, [syn]; param = AggregateScalingParameter(2, 5Hz; Wmin = 1.0, Wmax = 2.0))
+end
+
+@testset "AggregateScaling announces the changes of the weights, also if its constructor did not" begin
+    pre, post = Identity(N = 2), Identity(N = 1)
+    syn = SpikingSynapse(pre, post, :g; conn = ones(1, 2), delay_dist = SNNModels.Uniform(1.0, 5.0))
+    scaling = AggregateScaling(1, [syn]; param = AggregateScalingParameter(1, _AS_Y; τe = 100ms, Wmax = 250.0, Wmin = 0.5))
+    syn.param.weights_change = false                             # as in a file of an earlier version
+    SNNModels.plasticity!(scaling, scaling.param)
+    @test syn.param.weights_change
+end
+
+# Files of 2.7.3 and earlier do not hold `weights_change`: a synapse that is rescaled or rewired gets it when the file is read, not at the first rescaling.
+@testset "a loaded synapse knows that its weights change: $name" for (name, rule) in (
+    "AggregateScaling" => (E, EE) -> AggregateScaling(E, [EE]; param = AggregateScalingParameter(E.N, _AS_Y)),
+    "SynapseNormalization" => (E, EE) -> SynapseNormalization([EE]; param = MultiplicativeNorm(τ = 10ms)),
+    "Turnover" => (E, EE) -> MetaPlasticity(RandomTurnover(τ = 10ms), EE),
+)
+    E = IF(; N = 20)
+    EE = SpikingSynapse(E, E, :ge; conn = (p = 0.5, μ = 1.0), delay_dist = Uniform(1ms, 3ms))
+    model = compose(; E, EE, rule = rule(E, EE), silent = true)
+    @test EE.param.weights_change
+    EE.param.weights_change = false
+    loaded = mktempdir() do path
+        SNNsave(model; path, name = "model", info = (n = 1,), type = :model)
+        SNNload(; path, name = "model", info = (n = 1,), type = :model).model
+    end
+    @test loaded.syn.EE.param.weights_change
 end

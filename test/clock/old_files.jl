@@ -96,7 +96,7 @@ _load_old(tag) = SNNload(path = joinpath(_CLOCK_DATA, "data_$tag.jld2")).model
         mktempdir() do dir
             SNNsave(model; path = dir, name = "again", info = (n = 1,))
             file = joinpath(SNNModels.SNNfolder(dir, "again", (n = 1,)), SNNModels.SNNfile(:data, 0))
-            @test JLD2.load(file; typemap = SNNModels.upgrade_typemap)[SNNModels.FORMAT_KEY] == 3
+            @test JLD2.load(file; typemap = SNNModels.upgrade_typemap)[SNNModels.FORMAT_KEY] == SNNModels.FORMAT_VERSION == 4
             again = load_data(dir, "again", (n = 1,)).model
             @test spiketimes(Float64, again.pop.post) == spiketimes(Float64, post)
             # the base of the time grid is stored too: both clocks go on together, bit by bit

@@ -12,6 +12,12 @@ The state is created by `plasticityvariables(param, Npre, Npost)`. A rule is exe
 if `any(vars.active)`. Both rules are called only from `train!` (never from `sim!`):
 per step and per connection, `update_traces!` before `forward!`, `plasticity!` after it.
 
+The transmission delay is axonal. A rule sees a presynaptic spike when it ARRIVES at the synapse (`arriving_spikes`,
+src/connections/arrival/), and the postsynaptic spike at once: with a delay of d steps it does what the undelayed rule
+does with the presynaptic spike train shifted by d steps. In the docstrings of the rules "presynaptic spike" is the
+arrival; without delay this is the step of the spike. With one delay per pair d belongs to the synapse, and so does the
+presynaptic trace (`arrival/presynaptic_traces.jl`).
+
 A rule that is switched off (`set_LTP!`, `set_STP!`) learns nothing, but time passes for its state: in every step of `train!`
 `bring_weights_up_to_date!` runs before `forward!` and `idle_step!` after it, instead of the two functions above.
 =#
@@ -160,6 +166,7 @@ function plasticity!(
     T::Time,
 ) where {PT<:AbstractSparseSynapse, ST<:AbstractSpikingSynapseParameter}
     _has_rules(c) || return nothing
+    _check_delays(c)
     _ensure_rule_arrays!(c)   # serial, before the rule kernels fork
     any(c.STPVars.active) ? plasticity!(c, c.STPParam, c.STPVars, dt, T) : idle_step!(c, c.STPParam, c.STPVars, dt)
     any(c.LTPVars.active) ? plasticity!(c, c.LTPParam, c.LTPVars, dt, T) : idle_step!(c, c.LTPParam, c.LTPVars, dt)
@@ -195,8 +202,8 @@ Pre-propagation part of the plasticity rules of `c`, called by `train!` at every
 *before* `forward!` (never by `sim!`): `update_traces!(c, c.STPParam, c.STPVars, dt, T)` if
 the STP rule is active, then the same for the LTP rule. The fallback method for a generic
 rule does nothing; `MarkramSTPParameter` (event-driven) and `MarkramSTPParameterHet` use it to
-compute the efficacy `ρ` of the synapses of the neurons that spike in this step, so that the
-spike is transmitted with the updated efficacy.
+compute the efficacy `ρ` of the synapses that a presynaptic spike reaches in this step, so that the
+spike is delivered with the updated efficacy.
 """
 function update_traces!(
     c::PT,
@@ -205,7 +212,9 @@ function update_traces!(
     T::Time,
 ) where {PT<:AbstractSparseSynapse, ST<:AbstractSpikingSynapseParameter}
     _has_rules(c) || return nothing
+    _check_delays(c)
     _ensure_rule_arrays!(c)
+    _store_emitted_spikes!(c, dt)   # the rules read the spikes that arrive in this step
     any(c.STPVars.active) && update_traces!(c, c.STPParam, c.STPVars, dt, T)
     any(c.LTPVars.active) ? update_traces!(c, c.LTPParam, c.LTPVars, dt, T) : bring_weights_up_to_date!(c, c.LTPVars)
     return nothing
@@ -242,7 +251,8 @@ end
 Activate (`true`) or deactivate (`false`) the short-term plasticity rule of a sparse synapse
 by setting `c.STPVars.active`. A no-op for connections that are not `AbstractSparseSynapse`.
 Deactivation freezes `ρ` at its current value. `u` and `x` relax while the rule is off, and the spikes of that time neither facilitate
-nor depress. Has an effect only under `train!`.
+nor depress. Has an effect only under `train!`. With one delay per pair the efficacy travels with the spike: `ρ` still changes when the spikes that were emitted before the
+call arrive.
 
 # Example
 ```julia
@@ -320,8 +330,16 @@ converted through [`current_value`](@ref); any other field is returned as it is.
 updates (`vSTDPParameter`), a scratch vector with the pending updates applied, overwritten by the next call. Read
 weights through it, or call [`sync_traces!`](@ref) first, whenever such a rule may be active.
 """
-plasticity_value(obj, group::Symbol, key::Symbol, T) =
-    current_value(getfield(obj, group), _group_rule(obj, group), key, _reading_time(getfield(obj, group), T))
+plasticity_value(obj, group::Symbol, key::Symbol, T) = _value_in_group(obj, group, key, T)
+
+# One branch per field that holds a struct, so that the call is compiled for its type: a struct read with a `group` known only at run time would be copied to
+# the heap at every sample of the recorder.
+@generated function _value_in_group(obj, group::Symbol, key::Symbol, T)
+    value(f) = :(current_value(getfield(obj, $f), _group_rule(obj, $f), key, _reading_time(getfield(obj, $f), T)))
+    groups = [f for f in fieldnames(obj) if !(fieldtype(obj, f) <: Union{AbstractArray,AbstractDict,Number,AbstractString,Symbol})]
+    branches = [:(group === $(QuoteNode(f)) && return $(value(QuoteNode(f)))) for f in groups]
+    return Expr(:block, branches..., value(:group))
+end
 
 function plasticity_value(c::AbstractSparseSynapse, key::Symbol, T = 0)
     key === :W || throw(ArgumentError("plasticity_value(syn, key, T): only :W is read here; for a field of the rule use plasticity_value(syn, :LTPVars | :STPVars, key, T)"))
@@ -338,9 +356,9 @@ of the rule `param`. The default returns the field, and throws an `ArgumentError
 function current_value(vars::PlasticityVariables, param, key::Symbol, t::Real)
     key in lazy_variables(vars) && throw(ArgumentError(
         "plasticity variable :$key of $(nameof(typeof(vars))) is stored lazily and has no current_value method"))
-    return getfield(vars, key)
+    return _getfield_by_name(vars, key)
 end
-current_value(vars, param, key::Symbol, t::Real) = getfield(vars, key)   # not a plasticity rule: as it is
+current_value(vars, param, key::Symbol, t::Real) = _getfield_by_name(vars, key)   # not a plasticity rule: as it is
 
 """
     current_weights(c::AbstractSparseSynapse)
@@ -370,6 +388,9 @@ function sync_weights!(c, vars::PlasticityVariables)
         "the weights W of this synapse are updated lazily by $(nameof(typeof(vars))) and it has no sync_weights! method"))
     return nothing
 end
+
+# State per synapse of a rule that defers weight updates, after a rewiring to `nnz` synapses (`sync_weights!` has run before it). A no-op for the other rules.
+_fit_deferred_state!(vars, nnz::Int) = nothing
 
 _group_rule(c::AbstractSparseSynapse, group::Symbol) =
     group === :LTPVars ? c.LTPParam : group === :STPVars ? c.STPParam : nothing
@@ -415,6 +436,15 @@ include("sparse_plasticity/STDP_traces.jl")
 include("sparse_plasticity/STDP_weight_dependent.jl")
 include("sparse_plasticity/STDP_triplet.jl")
 include("sparse_plasticity/STDP_structured.jl")
+
+# Rules whose kernels take what arrives in the step as an argument (`arrivals_of_step`: a list of neurons, or the queues of a synapse with one delay per pair).
+# This call is the function barrier between the two.
+const _ArrivalRule = Union{STDPGerstner,STDPConfavreux2025,STDPWeightDependent,STDPMexicanHat,STDPTriplet,STDPAntiSymmetric,STDPSymmetric,iSTDPRate,
+                           iSTDPPotential,vSTDPParameter,vSTDPDenseParameter}
+const _ArrivalRuleVariables = Union{LTPVariables,iSTDPVariables}
+
+plasticity!(c::AbstractSparseSynapse, param::_ArrivalRule, variables::_ArrivalRuleVariables, dt::AbstractFloat, T::Time) =
+    arrivals_of_step(arrivals -> plasticity!(c, param, variables, arrivals, dt, T), c)
 
 """
     change_plasticity!(syn; LTP = nothing, STP = nothing)

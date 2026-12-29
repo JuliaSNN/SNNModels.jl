@@ -104,7 +104,7 @@ function _pl_arrays!(out, x, seen::IdDict, depth::Int)
         end
     elseif isstructtype(typeof(x)) && !(x isa _PL.AbstractPopulation && depth > 0)
         for f in fieldnames(typeof(x))
-            f in (:Δv_temp, :ic, :randcache, :chunkptr, :Wcur) && continue   # scratch (written before read)
+            f in (:Δv_temp, :ic, :randcache, :chunkptr, :Wcur, :events) && continue   # scratch (written before read), queues made from the spike lists
             isdefined(x, f) || continue
             _pl_arrays!(out, getfield(x, f), seen, depth + 1)
         end
