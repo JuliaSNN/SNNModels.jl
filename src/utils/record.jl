@@ -118,26 +118,30 @@ end
 # `snapshot` is the live field value (scalar / Vector / Matrix / Array{3}). The
 # write column is derived from the `allocated` countdown. Phase is driven off the
 # global step `get_step(T)` to be bit-identical to the legacy `record_step` gate.
-function record_sym_dense!(snapshot, records, meta, key::Symbol, T::Time)
-    period = meta[:period][key]
+function record_sym_dense!(snapshot, records, meta, key::Symbol, T::Time, ind::Union{Nothing,Vector{Int}} = nothing)
+    period = (meta[:period]::Dict{Symbol,Int})[key]
     (get_step(T) % period) == 0 || return
-    if get(meta[:allocated], key, 0) == 0
+    allocated = meta[:allocated]::Dict{Symbol,Int}
+    if get(allocated, key, 0) == 0
         _grow_dense!(records, meta, key)
     end
-    buffer = records[key]
-    nd = ndims(buffer)
-    wp = size(buffer, nd) - meta[:allocated][key] + 1
-    _write_sample!(selectdim(buffer, nd, wp), snapshot, key)
-    meta[:allocated][key] -= 1
+    _write_sample!(records[key], snapshot, ind, allocated, key)
     return
 end
 
-# function barrier; a snapshot of another size (a single value would be copied to all the rows) is an error
-function _write_sample!(slot, snapshot, key::Symbol)
-    length(slot) == length(snapshot) || _size_changed_error("the component", key, size(slot), size(snapshot))
-    @inbounds slot .= snapshot
+# Write `snapshot`, or its elements `ind`, in the first free column of `buffer`; values of another size (a single one would be copied to all the rows) are an
+# error. Function barrier: the types of both are known here only.
+function _write_sample!(buffer::AbstractArray{<:Any,nd}, snapshot, ind, allocated::Dict{Symbol,Int}, key::Symbol) where {nd}
+    column = size(buffer, nd) - allocated[key] + 1
+    slot, sample = view(buffer, ntuple(_ -> Colon(), Val(nd - 1))..., column), _listed(snapshot, ind)
+    length(slot) == length(sample) || _size_changed_error("the component", key, size(slot), size(sample))
+    slot .= sample
+    allocated[key] -= 1
     return nothing
 end
+
+_listed(snapshot, ::Nothing) = snapshot
+_listed(snapshot, ind::Vector{Int}) = view(snapshot, ind)
 
 # Overflow: double the time capacity, copy written slices, keep remaining count.
 function _grow_dense!(records, meta, key::Symbol)
@@ -488,6 +492,14 @@ function _check_record_size!(@nospecialize(obj), records, meta, key::Symbol)
     return nothing
 end
 
+# The check of the sizes alone, for a partitioned run that can still be refused.
+function _check_record_sizes!(@nospecialize(obj))
+    records = getfield(obj, :records)
+    haskey(records, :data) && haskey(records, :meta) && haskey(records[:meta], :mode) || return nothing
+    foreach(key -> key === :fire || _check_record_size!(obj, records, records[:meta], key), records[:data])
+    return nothing
+end
+
 # The samples are taken every `period` steps: with another time step they are not evenly spaced any more. The record starts again.
 function _check_record_dt!(@nospecialize(obj), records, dts::Dict{Symbol,Float32}, key::Symbol, dt::Float32)
     get(dts, key, NaN32) == dt && return nothing
@@ -695,13 +707,15 @@ function _record_keys!(obj, records, meta, T::Time, first_sample::Bool)
             # not a sampling step: nothing is read (a lazily stored variable would be materialised for nothing)
             continue
         elseif get(mode, key, :legacy) === :dense
-            snapshot = get_model_field(obj, key, meta[:var_map], T)
-            ind = get(records[:indices], key, Int[])
-            if !isempty(ind)
+            # typed dictionaries: `obj` may be immutable, and a dynamic call would copy it at every sample
+            snapshot = get_model_field(obj, key, meta[:var_map]::Dict{Symbol,Tuple{Symbol,Symbol}}, T)
+            ind = get(records[:indices]::Dict{Symbol,Vector{Int}}, key, nothing)
+            if ind !== nothing && isempty(ind)
+                ind = nothing                            # an empty list records all the neurons
+            elseif ind !== nothing
                 snapshot isa AbstractArray || throw(ArgumentError("Indexed recording for $key requires an array-like field, got $(typeof(snapshot))"))
-                snapshot = view(snapshot, ind)
             end
-            record_sym_dense!(snapshot, records, meta, key, T)
+            record_sym_dense!(snapshot, records, meta, key, T, ind)
         else
             record_sym!(
                 get_model_field(obj, key, meta[:var_map], T),
@@ -893,6 +907,7 @@ function monitor!(
     monitor_rate = nothing,
     verbose = false
 ) where {Item<:Union{AbstractPopulation,AbstractStimulus,AbstractConnection}}
+    _is_plastic(obj) && _ensure_pair_traces!(obj)          # delays may have been written after the construction: the traces take the size that is recorded
     _init_records!(obj.records)
     meta = obj.records[:meta]
     monitor_time === nothing || isfinite(monitor_time) || throw(ArgumentError("monitor_time = $monitor_time ms is not finite"))

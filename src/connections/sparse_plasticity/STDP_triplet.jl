@@ -77,7 +77,7 @@ end
                          initialized = [false], active = [true], scale = ones(4),
                          decay = fill(NaN, 9), last_call = [-Inf])
 
-Traces of `STDPTriplet`: `r1`, `r2` (presynaptic, length Npre), `o1`, `o2` (postsynaptic, length
+Traces of `STDPTriplet`: `r1`, `r2` (presynaptic, length Npre; with one transmission delay per pair one entry per synapse, `r2` empty if `A3_minus = 0`), `o1`, `o2` (postsynaptic, length
 Npost); last spike times `last_pre`, `last_post` (`Vector{Float64}`, informational, shifted when the clock goes back) and time `last_call`
 of the clock at the last step; `initialized` (one-off clamp done);
 `active` (the rule runs only if `any(active)`).
@@ -127,6 +127,8 @@ function trace_values(v::STDPTripletVariables, key::Symbol)
 end
 
 lazy_variables(::STDPTripletVariables) = (:r1, :r2, :o1, :o2)
+_presynaptic_traces(::STDPTripletVariables) = (:r1, :r2)
+_uses_trace(rule::STDPTriplet, name::Symbol) = name !== :r2 || rule.A3_minus != 0
 
 current_value(v::STDPTripletVariables, param, key::Symbol, t::Real) = trace_values(v, key)
 
@@ -135,6 +137,7 @@ function plasticity!(
     c::PT,
     param::STDPTriplet,
     variables::STDPTripletVariables,
+    arrivals,
     dt::AbstractFloat,
     T::Time,
 ) where {PT<:AbstractSparseSynapse}
@@ -145,23 +148,25 @@ function plasticity!(
     # a new dt or τ: bring the stored traces to their values before the factors change
     _decay_stale(decay, dt, τ_plus, τ_x, τ_minus, τ_y) && sync_traces!(variables)
     f_r1, f_r2, f_o1, f_o2 = _decay_factors!(decay, dt, τ_plus, τ_x, τ_minus, τ_y)
-    spikes_pre, spikes_post = presynaptic_spikes(c), postsynaptic_spikes(c)
+    spikes_post = postsynaptic_spikes(c)
     _initial_clamp!(W, initialized, Wmin, Wmax)
     # value = stored * scale; these are the values at the start of this step
     s_r1, s_r2, s_o1, s_o2 = _read_scale(scale, 1, r1), _read_scale(scale, 2, r2), _read_scale(scale, 3, o1), _read_scale(scale, 4, o2)
 
     # 1. pre spike of j onto i: LTD, o1[i] * (A2- + A3- * r2[j]) (r2 before increment)
-    f_pre = (w, i, j) -> -(o1[i] * s_o1) * (A2_minus + A3_minus * (r2[j] * s_r2))
+    #    With A3- = 0 the trace r2 is not read: it is not stored with one delay per pair.
+    storage = trace_storage(arrivals)
+    f_pre = (w, i, j, s) -> -(o1[i] * s_o1) * (A3_minus == 0 ? A2_minus : A2_minus + A3_minus * seen_trace(storage, r2, s_r2, j, s))
     # 2. post spike of i from j: LTP, r1[j] * (A2+ + A3+ * o2[i]) (o2 before increment)
-    f_post = (w, i, j) -> (r1[j] * s_r1) * (A2_plus + A3_plus * (o2[i] * s_o2))
-    _stdp_passes!(c, f_pre, f_post, spikes_pre, spikes_post, Wmin, Wmax)
+    f_post = (w, i, j, s) -> seen_trace(storage, r1, s_r1, j, s) * (A2_plus + A3_plus * (o2[i] * s_o2))
+    _stdp_passes!(c, f_pre, f_post, arrivals, spikes_post, Wmin, Wmax)
 
     # 3. trace increments (last spike time stored once per neuron): all-to-all adds 1 to the value,
     #    nearest-spike sets the value to 1 (stored value 1/scale in both cases)
     spike! = nearest ? _spike_set! : _spike_increment!
-    if !isempty(spikes_pre)
-        spike!(r1, last_pre, spikes_pre, t, _write_inc(scale, 1, r1))
-        spike!(r2, last_pre, spikes_pre, t, _write_inc(scale, 2, r2))
+    if !isempty(arrivals)
+        spike!(r1, last_pre, arrivals, t, _write_inc(scale, 1, r1))
+        spike!(r2, last_pre, arrivals, t, _write_inc(scale, 2, r2))
     end
     if !isempty(spikes_post)
         spike!(o1, last_post, spikes_post, t, _write_inc(scale, 3, o1))

@@ -21,8 +21,9 @@ The files written now carry the entry `FORMAT_KEY` (value `FORMAT_VERSION`); `ch
 =#
 
 # format of the files written by `SNNsave`: 1 = SNNModels <= 2.4.0 (no entry), 2 = heterogeneous parameter forms,
-# 3 = Float64 times and Int64 step counter
-const FORMAT_VERSION = 3
+# 3 = Float64 times and Int64 step counter (2.6.3 to 2.7.3), 4 = spikes in flight stored by their neurons, one presynaptic trace per synapse with one delay per
+# pair: the plasticity rules act at the arrival, and an earlier version would continue such a model with other results
+const FORMAT_VERSION = 4
 const FORMAT_KEY = "snnmodels_format"
 
 # concrete current types for the stored precision `FT` and receptor names `names`
@@ -61,8 +62,13 @@ const _EXTENDED_VARIABLES = Dict("SNNModels.MarkramSTPVariables" => MarkramSTPVa
 function _upgrade_target(path::String, params::Vector)
     if path == "SNNModels.ChunkPtr" && isempty(params)
         return ChunkPtr       # the cache of the threaded kernels and the gate of the step: written by every version, always read empty
+    elseif path == "SNNModels.ArrivalEvents" && length(params) == 1
+        return ArrivalEvents{params[1]}                  # read empty
     elseif path == "SNNModels.Time" && length(params) == 1
         return Time{params[1]}
+    elseif path == "SNNModels.SpikingSynapseDelayParameter" && length(params) == 4
+        # files of 2.6.3 and earlier lack the last fields and store the delays in steps as Int32
+        return SpikingSynapseDelayParameter{params[1],Vector{UInt16},params[3],params[4]}
     elseif path in keys(_EXTENDED_VARIABLES)
         return _EXTENDED_VARIABLES[path]{params...}
     elseif path == "SNNModels.GLIFParameter" && length(params) == 2 && params[2] isa Type
@@ -102,10 +108,11 @@ end
 # the sub-row pointers refer to the arrays of the saved session and the gate restarts: an empty `ChunkPtr` is rebuilt on first use
 JLD2.rconvert(::Type{ChunkPtr}, ::NamedTuple) = ChunkPtr()
 
-# the clock: the stored time, step counter and dt; files of format 3 also hold the base of the time grid
+# the clock: the stored time, step counter and dt; files of format 3 also hold the base of the time grid, and the count of the runs
 function JLD2.rconvert(::Type{Time{FT}}, nt::NamedTuple) where {FT}
     clock = Time{FT}(nt.t, nt.tt, nt.dt)
     haskey(nt, :t0) && ((clock.t0, clock.tt0) = (nt.t0, nt.tt0))
+    haskey(nt, :nruns) && ((clock.nruns, clock.is_in_partitions) = (nt.nruns, nt.is_in_partitions))
     return clock
 end
 
@@ -119,6 +126,15 @@ JLD2.rconvert(::Type{T}, nt::NamedTuple) where {T<:Union{SpikingSynapse,PoissonS
 # components that keep the time of their last step: not in files of 2.6.2 and earlier, `SNNload` sets it to the time of the clock in the file
 JLD2.rconvert(::Type{T}, nt::NamedTuple) where {T<:Union{SpikeTimeStimulus,MarkramSTPVariables,STDPVariables,STDPTripletVariables}} =
     haskey(nt, :last_call) ? T(values(nt)...) : T(values(nt)..., [-Inf])
+# delays: fields added after 2.6.3 take their defaults, and the delays in steps, 4 bytes until then, are converted if they fit in 2 bytes
+function JLD2.rconvert(::Type{T}, nt::NamedTuple) where {VFT,VST,MFT,VPT,T<:SpikingSynapseDelayParameter{VFT,VST,MFT,VPT}}
+    Stored = eltype(VST)
+    too_long = findfirst(>(typemax(Stored)), nt.delaysteps)
+    too_long === nothing || _refuse_long_delay(Stored, nt.delaytime[too_long], nt.dt[1], nt.delaysteps[too_long])
+    return SpikingSynapseDelayParameter(; VFT, VST, MFT, VPT, nt..., delaysteps = VST(nt.delaysteps))
+end
+# the queues follow from the spike lists and the chunks of the session: made again at the first step
+JLD2.rconvert(::Type{T}, ::NamedTuple) where {T<:ArrivalEvents} = T()
 # the lower bound of `WT`: not in files of 2.6.4 and earlier, computed again at every rescaling
 JLD2.rconvert(::Type{T}, nt::NamedTuple) where {T<:AggregateScaling} = haskey(nt, :WTmin) ? T(values(nt)...) : T(values(nt)..., zeros(nt.N))
 function JLD2.rconvert(::Type{T}, nt::NamedTuple) where {T<:GLIF}

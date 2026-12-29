@@ -360,6 +360,9 @@ end
 
 
 
+# A model whose partitions have run since its last `gather!` is not saved: the file would hold the state before the run, and nothing would tell.
+_check_gathered(model) = model isa NamedTuple && get(model, :time, nothing) isa Time ? _check_state_is_whole(model.time, "save_model") : nothing
+
 """
     SNNsave(model; path, name, info, suffix = "", config = nothing, type = :all, count = 0, kwargs...)
 
@@ -384,6 +387,8 @@ When `count < 2`, the folder also receives a human-readable `config.jl` written 
 
 # Returns
 - The path of the `:model` file.
+
+A model whose partitions (more than one) have run since the last `gather!` is an `ArgumentError`: its objects hold the state before the run. Call `gather!(pm)` first.
 """
 function SNNsave(
     model;
@@ -403,6 +408,8 @@ function SNNsave(
         Logging.LogLevel(0) == Logging.Info
         @info "$type stored. It occupies $(filesize(filename) |> Base.format_bytes)"
     end
+
+    _check_gathered(model)
 
     @info "Storing $(type)-$count of `$(_folder_name(name, info))`
     at $(path) \n"
@@ -454,6 +461,8 @@ function _checked(data, what)
     check_format_version(data; what)
     check_loaded_model(data; what)
     haskey(data, "model") && _adopt_clock!(data["model"])
+    haskey(data, "model") && _expect_weight_changes!(data["model"])
+    haskey(data, "model") && _warn_unseen_spikes(data["model"], what)
     foreach(key -> delete!(data, key), (FORMAT_KEY, INFO_KEY, CONFIG_KEY))
     return data
 end
@@ -475,6 +484,26 @@ function _adopt_clock!(model)
     model isa NamedTuple && haskey(model, :time) && model.time isa Time || return model
     _follow_all!(_model_components(model), ClockReading(model.time))
     return model
+end
+
+# Files of 2.7.3 and earlier do not say which synapses are rescaled or rewired during a run (`weights_change`): set as the constructors of these rules do.
+function _expect_weight_changes!(model)
+    model isa NamedTuple || return model
+    for c in _model_components(model)
+        c isa Union{SynapseNormalization,AggregateScaling} && foreach(expect_weight_changes!, c.synapses)
+        c isa Turnover && expect_weight_changes!(c.synapse)
+    end
+    return model
+end
+
+# One warning for a file whose plastic synapses hold spikes in flight that their rules will not see (see `_holds_unseen_spikes`).
+function _warn_unseen_spikes(model, what)
+    model isa NamedTuple || return nothing
+    names = [c.name for c in _model_components(model) if _holds_unseen_spikes(c)]
+    isempty(names) || @warn "The $what holds spikes in flight, stored by SNNModels 2.7.3 or earlier, of plastic synapses with a transmission delay " *
+        "($(join(names, ", "))). These spikes are delivered at their arrival, but the plasticity rules do not see them arrive: the file holds what they " *
+        "add to the target, not the neurons that emitted them."
+    return nothing
 end
 
 # materialise the deferred weights of every sparse synapse of a model (see `sync_traces!`)

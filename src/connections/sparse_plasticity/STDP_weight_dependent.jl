@@ -63,6 +63,7 @@ function plasticity!(
     c::PT,
     param::STDPWeightDependent,
     variables::STDPVariables,
+    arrivals,
     dt::AbstractFloat,
     T::Time,
 ) where {PT<:AbstractSparseSynapse}
@@ -74,7 +75,7 @@ function plasticity!(
     f_pre = (w, xpost) -> -fudge_dep * max(w - Wmin, zero(w))^μ_minus * xpost
     # post spike: LTP ∝ (Wmax - w)^μ_plus * x_pre[j]
     f_post = (w, xpre) -> fudge_pot * max(Wmax - w, zero(w))^μ_plus * xpre
-    _pair_stdp!(c, variables, f_pre, f_post, τpre, τpost, Wmin, Wmax, dt, T)
+    _pair_stdp!(c, variables, arrivals, f_pre, f_post, τpre, τpost, Wmin, Wmax, dt, T)
 end
 
 export STDPWeightDependent

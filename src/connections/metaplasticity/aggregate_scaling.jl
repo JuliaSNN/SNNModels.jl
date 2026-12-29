@@ -156,6 +156,7 @@ function AggregateScaling(N, synapses; param::AggregateScalingParameter, kwargs.
     @assert length(unique(posts)) == 1
     targets[:post] = unique(posts)[1]
     targets[:synapses] = [syn.id for syn in synapses]
+    foreach(expect_weight_changes!, synapses)
 
     # retrierbr 
     if !isa(N, Int)
@@ -251,31 +252,34 @@ function plasticity!(c::AggregateScaling, param::AggregateScalingParameter)
     @unpack Wt, WT, WTmin, μ, synapses = c
     @unpack Wmin = param
     foreach(sync_weights!, synapses)   # the rescaling acts on the current weights (deferred updates are materialised)
+    foreach(expect_weight_changes!, synapses)   # for an object that was not made by the constructor, e.g. read from a file
     fill!(Wt, zero(eltype(Wt)))
     # `c.synapses` has an abstract element type: the loops run in kernels behind a function barrier
     # (`_count_inputs!`, `_sum_inputs!`: see `SynapseNormalization`, same CSC-order sums).
-    nsyn = zeros(Int, length(Wt))
+    fill!(μ, zero(eltype(μ)))              # holds the number of inputs of every neuron until the factors are computed
     for syn in synapses
-        _count_inputs!(nsyn, syn.rowptr)
+        _count_inputs!(μ, syn.rowptr)
     end
-    WTmin .= nsyn .* Wmin          # the number of inputs changes with a turnover
+    WTmin .= μ .* Wmin             # the number of inputs changes with a turnover
     for syn in synapses
         _sum_inputs!(Wt, syn.W, syn.I, nothing)
     end
     # normalize
     @inbounds for i in eachindex(μ)
         # neurons without input weight cannot be rescaled
-        μ[i] = Wt[i] > 0 ? max(eltype(Wt)(WT[i]) - nsyn[i] * Wmin, zero(eltype(Wt))) / Wt[i] : one(eltype(μ))
+        μ[i] = Wt[i] > 0 ? max(eltype(Wt)(WT[i]) - μ[i] * Wmin, zero(eltype(Wt))) / Wt[i] : one(eltype(μ))
     end
-    # apply
+    # apply. The dynamic call copies `param` to the heap; the object stored in `c`, which is the same parameter in `train!`, is already there.
+    is_stored = c.param === param
     for syn in synapses
-        _apply_scaling!(syn.W, syn.I, μ, Wt, Wmin)
+        is_stored ? _apply_scaling!(syn.W, syn.I, μ, Wt, c.param) : _apply_scaling!(syn.W, syn.I, μ, Wt, param)
     end
 end
 
 # Per-synapse rescaling in CSC order. Product and sum are rounded separately (no `@fastmath`, which would let the
 # compiler fuse them into one fma and change the last bit).
-function _apply_scaling!(W, I, μ, Wt, Wmin)
+function _apply_scaling!(W, I, μ, Wt, param)
+    Wmin = param.Wmin
     @inbounds for s in eachindex(W)
         i = I[s]
         Wt[i] > 0 || continue

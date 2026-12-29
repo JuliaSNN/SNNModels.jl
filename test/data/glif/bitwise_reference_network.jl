@@ -1,15 +1,15 @@
-# Reference network for the bit-identity of the single-receptor paths with SNNModels 2.4.0.
+# Reference network for the bit-identity of the single-receptor paths.
 #
 # `reference_network_hash(; steps)` builds IF, GLIF and Poisson populations with single-receptor SpikingSynapse objects (no delay, constant delay,
-# per-synapse delays, STDP, iSTDP, STP; connections onto the receptors of an AlphaCurrentSynapse; Poisson stimuli) with fixed seeds, runs `steps`
+# per-synapse delays; STDP, iSTDP, STP without delay; connections onto the receptors of an AlphaCurrentSynapse; Poisson stimuli) with fixed seeds, runs `steps`
 # steps of 0.25 ms and returns the SHA-256 (hexadecimal) of the spike trains of every step and of the final state, and the number of spikes.
-# The value for `steps = 6000` run with SNNModels 2.4.0 is `REFERENCE_NETWORK_HASH_V240`.
-# The same network is the one of papers/JuliaSNN_publication/validation/multi_receptor/bitwise_single_receptor.jl.
+# The value for `steps = 6000` run with SNNModels at commit 4736921 is `REFERENCE_NETWORK_HASH`. That commit gives the results of SNNModels 2.4.0 bit for bit for
+# the same network with delays on the plastic synapses EE and IE, whose rules used the emitted spikes; here these two have no delay.
 using SNNModels, Random, SHA
 @load_units
 
-const REFERENCE_NETWORK_HASH_V240 = "027db74f4e21c5ddb367ee2452f0fb0cedf1e6bcfa90f02816db09599cc21584"
-const REFERENCE_NETWORK_SPIKES_V240 = 78075
+const REFERENCE_NETWORK_HASH = "bae9f5e85ae9b55e008ab1915e1812f374e31d4377a19496c001fdee17e6ee83"
+const REFERENCE_NETWORK_SPIKES = 73111
 
 function reference_network_hash(; steps = 6000)
     M = SNNModels
@@ -19,9 +19,9 @@ function reference_network_hash(; steps = 6000)
     I = IF(N = 75, name = "I")
     G = GLIF(N = 100, param = GLIFParameter(3), synapse = AlphaCurrentSynapse(τ = [2.0, 5.0, 8.0, 3.0]), name = "G")
     P = SNNModels.PoissonPopulation(N = 80, param = PoissonParameter(20Hz), name = "P")
-    EE = SpikingSynapse(E, E, :ge; conn = (p = 0.1, μ = 3.0), delay_dist = D.Uniform(0.5, 3.0), LTPParam = STDPGerstner())
+    EE = SpikingSynapse(E, E, :ge; conn = (p = 0.1, μ = 3.0), LTPParam = STDPGerstner())
     EI = SpikingSynapse(E, I, :ge; conn = (p = 0.2, μ = 4.0))
-    IE = SpikingSynapse(I, E, :gi; conn = (p = 0.2, μ = 5.0), delay_dist = D.Dirac(0.8), LTPParam = iSTDPRate(r = 5Hz))
+    IE = SpikingSynapse(I, E, :gi; conn = (p = 0.2, μ = 5.0), LTPParam = iSTDPRate(r = 5Hz))
     PE = SpikingSynapse(P, E, :ge; conn = (p = 0.3, μ = 2.0), STPParam = MarkramSTPParameter())
     PG1 = SpikingSynapse(P, G, :r1; conn = (p = 0.3, μ = 60.0))
     EG2 = SpikingSynapse(E, G, :r2; conn = (p = 0.1, μ = 40.0), delay_dist = D.Uniform(0.5, 3.0))

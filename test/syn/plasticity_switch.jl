@@ -80,6 +80,8 @@ _ps_has_stp(kw) = !(get(kw, :STP, NoSTP()) isa NoSTP)
 function _ps_roundtrip(i, r1, r2; FT = Float32, delay = nothing, alt = false)
     # 1. switch on: same run as a synapse built plastic, the source is not modified
     a = _ps_net(; FT, delay); b = _ps_net(; FT, delay, _ps_netkw(i, r1)...)
+    # one delay per pair: the synapse without rule must keep its spikes in flight, so that the rule sees them arrive as in `b`
+    delay isa Uniform && _PS.expect_weight_changes!(a.C[i])
     _ps_sim!(a, 20ms); _ps_sim!(b, 20ms)
     src = a.C[i]
     @test _ps_lazy(src) && isempty(src.ρ)
@@ -88,7 +90,9 @@ function _ps_roundtrip(i, r1, r2; FT = Float32, delay = nothing, alt = false)
     on = a.C[i]
     @test _ps_expect(on)
     @test _ps_lazy(src) && isempty(src.ρ) && _ps_bps(src) == n0
-    @test on.W === src.W && on.param === src.param && on.g === src.g && on.records === src.records
+    @test on.W === src.W && on.g === src.g && on.records === src.records
+    # one delay per pair: another object, since the traces of the new rule belong to the synapses; the delays are the same vector
+    @test delay isa Uniform ? on.param.delaytime === src.param.delaytime : on.param === src.param
     @test eltype(on.W) == FT && eltype(on.ρ) == FT && eltype(on.J) == Int32
     _ps_has_ltp(r1) && @test _PS.float_type(on.LTPParam) == FT
     _ps_has_stp(r1) && @test _PS.float_type(on.STPParam) == FT

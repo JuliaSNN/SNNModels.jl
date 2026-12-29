@@ -141,3 +141,71 @@ end
     @test measure() == 0
     @test with_neurons_per_thread(measure, 128) == 0
 end
+
+@testset "A partitioned run keeps its loops serial when the setting of the session changes, $nparts partition(s)" for nparts in (1, 2)
+    network() = [IF(N = 1024, v = Float32.(range(-60, -50; length = 1024)))]
+    alone = network()
+    sim!(alone; duration = 1.25, dt = 0.125)
+    P = network()
+    pm = _CR.partition(P, _CR.AbstractConnection[], _CR.AbstractStimulus[], nparts; dt = 0.125)
+    started, changed, seen = Base.Event(), Base.Event(), Int[]
+    look = LocalPerturbation((; t, kw...) -> begin
+        t == 0.5 && (notify(started); wait(changed))
+        t == 0.75 && set_neurons_per_thread!(256)                # by the run itself: no effect
+        push!(seen, neurons_per_thread())
+        nothing
+    end)
+    try
+        run = Threads.@spawn sim!(pm, 1.25; workers = 1, perturbation! = look)
+        wait(started)
+        set_neurons_per_thread!(128)
+        notify(changed)
+        wait(run)
+        @test length(seen) >= 10 && all(iszero, seen)
+        @test neurons_per_thread() == 128                        # that of the session
+    finally
+        set_neurons_per_thread!(0)
+    end
+    gather!(pm)
+    @test P[1].v == alone[1].v
+end
+
+@testset "Threaded loops inside Threads.@threads :static: serial, with the same results" begin
+    model() = (m = _cr_network(1); sim!(m, 8ms; neurons_per_thread = 128); _cr_result(m))
+    alone = model()
+    results = Vector{Any}(nothing, Threads.nthreads())
+    loop = Threads.@spawn begin
+        Threads.@threads :static for k in eachindex(results)
+            results[k] = model()
+        end
+    end
+    @test timedwait(() -> istaskdone(loop), 120.0) === :ok
+    @test all(==(alone), results)
+end
+
+# In a process of its own: whether the loops wait for ever depends on the threaded loops that have run before.
+@testset "Threaded loops in a task that is bound to a thread: serial, with the same results" begin
+    script = """
+    using SNNModels, Random
+    @load_units
+    function run()
+        Random.seed!(1)
+        E = IF(N = 6000)
+        layer = Stimulus(PoissonLayer(10Hz; N = 1000), E, :ge; conn = (p = 0.1, μ = 2.0))
+        sim!([E], [EmptySynapse()], [layer]; duration = 200ms, dt = 0.125f0, neurons_per_thread = 512)
+        return copy(E.v)
+    end
+    alone = run()
+    for tid in Threads.threadpooltids(:default)
+        task = Task(run)
+        task.sticky = true
+        ccall(:jl_set_task_tid, Cint, (Any, Cint), task, tid - 1)
+        schedule(task)
+        ended = timedwait(() -> istaskdone(task), 60.0) === :ok
+        print(ended && fetch(task) == alone ? "equal " : ended ? "different " : "waits ")
+        ended || (flush(stdout); ccall(:_exit, Cvoid, (Cint,), 0))
+    end
+    """
+    command = `$(Base.julia_cmd()) --startup-file=no -t 3 --project=$(Base.active_project()) -e $script`
+    @test read(pipeline(ignorestatus(command); stderr = devnull), String) == "equal equal equal "
+end

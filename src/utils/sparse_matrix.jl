@@ -657,16 +657,21 @@ change). The second form rebuilds it from the current `c.I`, presynaptic indices
 The per-synapse arrays are resized and reordered with the synapses: the short-term efficacy
 `ρ` and, for delayed synapses, the delays `param.delaytime`. In the first form a synapse
 `(i, j)` that already existed keeps its values and a new synapse gets `ρ = 1` and the mean
-delay; in the second form every stored synapse keeps its values (its CSC position may change).
-The plasticity variables are per neuron and are not affected. For a `SpikingSynapse`, an efficacy
-`ρ` that is not stored stays not stored, `J`/`index` are rebuilt only if they were present or a
-rule needs them, and equal delays are stored once.
+delay (0 if there was no synapse; the common delay of a synapse that has one is kept, even without connections);
+in the second form every stored synapse keeps its values (its CSC position may change).
+The plasticity variables are per neuron and are not affected, except the presynaptic traces of a synapse with a long-term rule and one delay per pair, which
+are per synapse and move with it (0 for a new synapse). Spikes in flight arrive through the new connectivity, except those of a synapse with one delay per pair,
+no rule and constant weights (see `SpikingSynapseDelayParameter`), which arrive where and as they were sent.
+If the time step changes while spikes are in flight, before or after the rewiring, they
+follow the rule for a new `dt` of the same docstring. For a `SpikingSynapse`, an efficacy `ρ` that is not stored stays not stored, `J`/`index` are rebuilt only if they were present or a
+rule needs them. A synapse with one delay per pair keeps one per pair, even if all of them are now equal.
 
 An `ArgumentError` is thrown for a connection whose synapses are fixed at construction (the rate connections, the FORCE-type connections
 and the multi-receptor `SpikingSynapse`) and if a weight is `NaN`.
 """
 function update_sparse_matrix!(c::S, W::SparseMatrixCSC) where {S<:AbstractConnection}
     _check_rewirable(c)
+    _check_traces_can_move(c)
     _check_weights(W)
     sync_weights!(c)   # per-synapse deferred state (vSTDPParameter snapshots) is not reordered: materialise it first
     old_I, old_J = copy(c.I), (has_transpose(c) ? copy(c.J) : _presyn_index(c))
@@ -690,7 +695,9 @@ end
 
 function update_sparse_matrix!(c::S) where {S<:AbstractConnection}
     _check_rewirable(c)
+    _check_traces_can_move(c)
     sync_weights!(c)
+    _columns_unchanged(c) && return _sort_columns!(c)
     Npost, Npre = length(c.rowptr) - 1, length(c.colptr) - 1
     # CSC order: by presynaptic neuron, then postsynaptic neuron
     old_J = _presyn_index(c)
@@ -700,6 +707,89 @@ function update_sparse_matrix!(c::S) where {S<:AbstractConnection}
     colptr, I, V = _csc_int32(A)
     _set_sparse_storage!(c, _rowptr_int32(I, Npost), colptr, I, _column_index(colptr), V)
     _remap_synapse_state!(c, perm)
+    return nothing
+end
+
+# Whether every synapse is still in the column of its presynaptic neuron. Without stored `J` the columns define the presynaptic neuron.
+_columns_unchanged(c) = !has_transpose(c) || _is_column_index(c.J, c.colptr)
+function _is_column_index(J, colptr)
+    @inbounds for j in 1:(length(colptr)-1), s in colptr[j]:(colptr[j+1]-1)
+        J[s] == j || return false
+    end
+    return true
+end
+
+"""
+    _sort_columns!(c)
+
+`update_sparse_matrix!(c)` for synapses that have changed postsynaptic neuron only: the columns keep their bounds and are sorted one by one,
+in place. The temporary memory is that of the longest column.
+"""
+function _sort_columns!(c)
+    colptr, I = c.colptr, c.I
+    longest = maximum(j -> Int(colptr[j+1] - colptr[j]), 1:(length(colptr)-1); init = 0)
+    order, entries = Vector{Int}(undef, longest), similar(I, longest)
+    values = similar(c.W, longest)
+
+    # per-synapse arrays that move with the synapses (see `_remap_synapse_state!`)
+    delays = hasfield(typeof(c), :param) && hasfield(typeof(c.param), :delaytime) ? c.param.delaytime : nothing
+    ρ = hasfield(typeof(c), :ρ) ? c.ρ : nothing
+    traces = _traces_per_synapse(c)
+    trace_values = map(x -> similar(x, longest), traces)       # in the precision of each trace, which may be higher than that of `W`
+    for j in 1:(length(colptr)-1)
+        rows = Int(colptr[j]):(Int(colptr[j+1])-1)
+        _is_sorted_column(I, rows) && continue
+        perm = _column_order!(order, I, rows)
+        _permute_column!(I, rows, perm, entries)
+        _permute_column!(c.W, rows, perm, values)
+        _permute_column!(ρ, rows, perm, values)
+        _permute_column!(delays, rows, perm, values)
+        foreach((x, scratch) -> _permute_column!(x, rows, perm, scratch), traces, trace_values)
+        @assert _is_sorted_column(I, rows) "duplicate synapses after rewiring"
+    end
+
+    _rebuild_row_tables!(c)
+    if delays !== nothing
+        _forget_delay_steps!(c.param)         # they and the ring buffer are rebuilt at the next forward!
+        invalidate_arrivals!(c)
+    end
+    return nothing
+end
+
+# Tables that follow from `c.colptr` and `c.I`, in place: `rowptr`, `J` and `index` (if `c` has them or a rule needs them), and the chunks.
+function _rebuild_row_tables!(c)
+    (; colptr, I) = c
+    _count_rows!(c.rowptr, I)
+    if has_transpose(c) || needs_transpose(c)
+        n = length(I)
+        _column_index!(resize!(c.J, n), colptr)
+        _transpose_index!(resize!(c.index, n), colptr, I, c.rowptr)
+    end
+    hasfield(typeof(c), :chunkptr) && invalidate_chunk_ptr!(c.chunkptr)
+    return nothing
+end
+
+# strictly increasing: sorted and without a repeated synapse
+_is_sorted_column(I, rows) = @inbounds all(s -> I[s-1] < I[s], (first(rows)+1):last(rows))
+
+# Offsets of the entries of the column `rows` in ascending order of `I`.
+function _column_order!(order::Vector{Int}, I, rows)
+    perm = view(order, 1:length(rows))
+    perm .= 1:length(rows)
+    offset = first(rows) - 1
+    return sort!(perm; by = k -> @inbounds(I[offset+k]), alg = QuickSort)
+end
+
+_permute_column!(::Nothing, rows, perm, scratch) = nothing
+function _permute_column!(x::AbstractVector, rows, perm, scratch)
+    length(x) >= last(rows) && length(x) > 1 || return nothing      # not stored, or one value for all synapses
+    offset = first(rows) - 1
+    @inbounds for k in eachindex(perm)
+        scratch[k] = x[offset+perm[k]]
+    end
+    @inbounds for k in eachindex(perm)
+        x[offset+k] = scratch[k]
+    end
     return nothing
 end
 
@@ -745,19 +835,40 @@ function _remap_synapse_state!(c, perm::AbstractVector{<:Integer}, nold::Integer
         end
     end
     if hasfield(typeof(c), :param) && hasfield(typeof(c.param), :delaytime)
-        # a common delay stored once is expanded first, so that the mean delay of a new synapse is the same value as with
-        # per-synapse storage; the result is stored once again if all delays are equal
-        old = length(c.param.delaytime) == 1 ? fill(c.param.delaytime[1], nold) : copy(c.param.delaytime)
-        d0 = isempty(old) ? 0.0f0 : Float32(sum(old) / length(old))
-        resize!(c.param.delaytime, length(perm))
-        for s in eachindex(perm)
-            c.param.delaytime[s] = perm[s] > 0 ? old[perm[s]] : d0
-        end
-        length(c.param.delaytime) > 1 && allequal(c.param.delaytime) && (c.param.delaytime = c.param.delaytime[1:1])
-        c.param.dt[1] = NaN32   # the delays in steps and the ring buffer are rebuilt at the next forward!
+        _remap_delays!(c.param, perm, nold)
+        _forget_delay_steps!(c.param)   # they and the ring buffer are rebuilt at the next forward!
+        invalidate_arrivals!(c)
     end
+    for x in _used_traces_per_synapse(c)
+        old = copy(x)
+        resize!(x, length(perm))
+        for s in eachindex(perm)
+            x[s] = perm[s] > 0 ? old[perm[s]] : zero(eltype(x))
+        end
+    end
+    hasfield(typeof(c), :LTPVars) && _fit_deferred_state!(c.LTPVars, length(perm))
     return c
 end
+
+# Delays after a rewiring; a new synapse gets the common delay or, with one delay per pair, the mean of the `nold` old ones (0 if there were none).
+# One value for all synapses stays one value, also when no synapse is left, and one per pair stays one per pair, also when all are equal: the state of the synapse
+# (traces, short-term state, spikes in flight) is not the same in the two cases, see `_has_pair_delays`.
+function _remap_delays!(param, perm, nold)
+    _has_pair_delays(param) || return nothing
+    delays, old = param.delaytime, param.delaytime[1:nold]
+    # their increments in flight still arrive
+    any(!iszero, param.buffer) && _remember_removed_delays!(param, old[setdiff(1:nold, perm)])
+    new_delay = isempty(old) ? 0.0f0 : allequal(old) ? old[1] : Float32(sum(old) / length(old))
+    resize!(delays, length(perm))
+    for s in eachindex(perm)
+        delays[s] = perm[s] > 0 ? old[perm[s]] : new_delay
+    end
+    _mark_pair_delays!(delays)
+    return nothing
+end
+
+# A single value would be read as common to all synapses: the delay of a single synapse is stored twice, the second entry belongs to no synapse.
+_mark_pair_delays!(delays) = (length(delays) == 1 && push!(delays, delays[1]); delays)
 
 
 """
@@ -809,11 +920,14 @@ end
 
 # row pointers (`rowptr` of `dsparse`) of an `Npost x Npre` matrix with row indices `I`: one counting pass
 function _rowptr_int32(I::AbstractVector{<:Integer}, Npost::Integer)
-    rowptr = zeros(Int32, Npost + 1)
+    return _count_rows!(Vector{Int32}(undef, Npost + 1), I)
+end
+function _count_rows!(rowptr::AbstractVector{T}, I) where {T<:Integer}
+    fill!(rowptr, zero(T))
     @inbounds for i in I
-        rowptr[i+1] += Int32(1)
+        rowptr[i+1] += one(T)
     end
-    rowptr[1] = 1
+    rowptr[1] = one(T)
     return cumsum!(rowptr, rowptr)
 end
 
