@@ -114,7 +114,7 @@ end
 @testset "a worker that ran a long task of the user pauses later" begin
     wait_until_next(run_others) = (pause = PSM.Pause(false); PSM._pause!(pause, run_others); (pause.next - time_ns()) / 1e9)
     wait_until_next(() -> nothing)                       # the first call compiles
-    @test 0.05 < wait_until_next(() -> nothing) <= 0.1
+    @test 0.05 < minimum(wait_until_next(() -> nothing) for _ in 1:20) <= 0.1      # another program may hold the core during one of them
     @test 2.5 < wait_until_next(() -> sleep(0.3))
 end
 
