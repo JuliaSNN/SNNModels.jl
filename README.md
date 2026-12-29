@@ -23,7 +23,7 @@
 
 # SNNModels
 
-SNNModels needs Julia 1.13 or later (since version 2.8; version 2.7 runs on Julia 1.12).
+SNNModels needs Julia 1.13.4 or later (since version 2.8; version 2.7 runs on Julia 1.12). A fault of Julia 1.13.0 to 1.13.3 can corrupt the memory of a program.
 
 The package is the Base package of [SpikingNeuralNetworks.jl](https://github.com/JuliaSNN/SpikingNeuralNetworks.jl). It contains model types and core functionalities for the SpikingNeuralNetworks.jl ecosystem.
 
