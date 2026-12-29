@@ -111,6 +111,29 @@ end
     @test !any(fetch.([Threads.@spawn(get_zero_subnormals()) for _ in 1:8n]))
 end
 
+@testset "a worker that ran a long task of the user pauses later" begin
+    wait_until_next(run_others) = (pause = PSM.Pause(false); PSM._pause!(pause, run_others); (pause.next - time_ns()) / 1e9)
+    wait_until_next(() -> nothing)                       # the first call compiles
+    @test 0.05 < wait_until_next(() -> nothing) <= 0.1
+    @test 2.5 < wait_until_next(() -> sleep(0.3))
+end
+
+@testset "a run of the main task goes on after the pauses of its workers, julia -t $threads" for threads in ("2,1", "2,0")
+    script = """
+    using SNNModels
+    E = IF(; N = 500)
+    pm = SNNModels.partition([E], [], [Stimulus(PoissonFixed(rate = 3.0f0), E, :ge)], 2; dt = 0.1f0)
+    started = time()
+    while time() - started < 1; sim!(pm, 1000.0); end
+    exit(3)
+    """
+    command = `$(Base.julia_cmd()) --startup-file=no -t $threads --project=$(Base.active_project()) -e $script`
+    process = run(pipeline(ignorestatus(command); stderr = devnull, stdout = devnull); wait = false)
+    ended = timedwait(() -> process_exited(process), 240.0) === :ok
+    ended || kill(process, Base.SIGKILL)
+    @test ended && process.exitcode == 3
+end
+
 @testset "a process ends during a run that occupies all threads" begin
     script = """
     using SNNModels

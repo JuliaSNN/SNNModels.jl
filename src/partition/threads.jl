@@ -38,15 +38,26 @@ Pause(subnormals::Bool) = Pause(time_ns() + round(UInt64, 1e9 * _WAKE_UP_PERIOD)
     pause.next == typemax(UInt64) || time_ns() < pause.next || _pause!(pause)
     return nothing
 end
-@noinline function _pause!(pause::Pause)
-    _in_subnormal_mode(_run_a_waiting_task, pause.subnormals)          # the mode belongs to the thread, not to the task
-    pause.next = time_ns() + round(UInt64, 1e9 * _WAKE_UP_PERIOD)
+# The other workers wait for this one meanwhile. After a task that took long the next pause comes later, so that the pauses of a worker take a tenth of the run at most.
+@noinline function _pause!(pause::Pause, run_others = _run_waiting_tasks)
+    start = time_ns()
+    _in_subnormal_mode(run_others, pause.subnormals)                   # the mode belongs to the thread, not to the task
+    now = time_ns()
+    pause.next = now + max(round(UInt64, 1e9 * _WAKE_UP_PERIOD), 10 * (now - start))
     return nothing
 end
 
 # Not `yield()`: a task that is bound to its thread goes to the queue of this thread, which is read before that of the tasks that may run anywhere, and would go on at once.
-# Here the thread takes tasks from the common queue until one that was put there last has run.
-_run_a_waiting_task() = wait(Threads.@spawn :default nothing)
+# Here the thread takes tasks from the common queue until one that was put there last has run. If there is an interactive thread (Julia has one by default), it ends the
+# pause after about 1 ms: the worker is then the next task of its thread, and goes on when the task that the thread has just taken ends or waits.
+# The worker must not wait for a `Timer` itself: this needs the event loop, which may belong to the thread of a worker that waits for this one.
+function _run_waiting_tasks()
+    done = Base.Event()
+    Threads.@spawn :default notify(done)
+    Threads.nthreads(:interactive) > 0 && Threads.@spawn :interactive (done.set || sleep(0.001); notify(done))
+    wait(done)
+    return nothing
+end
 
 # `f()` in this task, which does not leave its thread if `f` waits: what is set for the thread is then put back on the same one.
 function _on_this_thread(f)

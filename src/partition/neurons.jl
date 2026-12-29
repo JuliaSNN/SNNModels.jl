@@ -172,8 +172,9 @@ _is_exact_slice(r, N::Integer) = length(r) >= _EXACT_LENGTH && all(_VECTOR_WIDTH
 end
 
 function _warn_inexact_slices(pops, slices)
-    names = [p.name for (p, lists) in zip(pops, slices) if length(lists) > 1 && !all(r -> _is_exact_slice(r, p.N), lists)]
+    inexact = [p for (p, lists) in zip(pops, slices) if length(lists) > 1 && !all(r -> _is_exact_slice(r, p.N), lists)]
+    names = [p.name for p in inexact]
     isempty(names) || @warn "partition: slices of fewer than $_EXACT_LENGTH neurons, or not made of blocks of 16 as the whole population: the " *
-                            "results may differ from the serial run by rounding errors" populations = names maxlog = 1 _id = Symbol("inexact slices of ", join(names, ", "))
+                            "results may differ from the serial run by rounding errors" populations = names maxlog = 1 _id = Symbol("inexact slices of ", join(("$(p.name) ($(p.N))" for p in inexact), ", "))
     return nothing
 end

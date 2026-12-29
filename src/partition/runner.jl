@@ -308,13 +308,15 @@ marked as failed, and every further use of them is an `ArgumentError`. Discard t
 partitions), so that it can be partitioned again if `gather!` had been called; with one partition the run modifies it, discard it too.
 
 Ctrl-C reaches the task that Julia runs on its first thread. A run in a task of its own (`task = Threads.@spawn sim!(pm, 10s)`) does not see it: stop it with
-`schedule(task, InterruptException(); error = true)`. The workers let other tasks run on their threads about every 0.1 s, so that this works also if they occupy all threads.
+`schedule(task, InterruptException(); error = true)`. Several workers let other tasks run on their threads about every 0.1 s, so that this works also if they occupy all
+threads. A run with one worker does not, as a serial `sim!`: it cannot be stopped in this way.
 
 # Several runs at the same time
 Runs of different models may be started from several tasks, also from a threaded loop: each takes the threads that it needs, or waits until they are free. A worker starts
 when its thread has nothing else to do: a task of yours that computes on it without a pause delays the start, and so the end, of the run. A run started by
 a function that a worker calls (a rate function, a `perturbation!`) is an `ArgumentError`, unless it needs one thread. The workers wait for one another without giving their
-core away, except to other tasks about every 0.1 s: with more workers than cores that the process may use (e.g. a SLURM job with too few of them) the results are right, but a step takes milliseconds; a
+core away, except to other tasks about every 0.1 s (a task of yours that a worker takes then holds up the whole run until it ends or waits; the worker takes the next
+one after ten times as long): with more workers than cores that the process may use (e.g. a SLURM job with too few of them) the results are right, but a step takes milliseconds; a
 warning says so once.
 
 # Keywords

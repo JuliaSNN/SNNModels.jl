@@ -4,6 +4,7 @@
 using SNNModels
 using Test
 using Random
+using SNNModels.Distributions: Uniform
 @load_units
 
 const _AS_Y = 10Hz
@@ -158,4 +159,22 @@ end
     syn.param.weights_change = false                             # as in a file of an earlier version
     SNNModels.plasticity!(scaling, scaling.param)
     @test syn.param.weights_change
+end
+
+# Files of 2.7.3 and earlier do not hold `weights_change`: a synapse that is rescaled or rewired gets it when the file is read, not at the first rescaling.
+@testset "a loaded synapse knows that its weights change: $name" for (name, rule) in (
+    "AggregateScaling" => (E, EE) -> AggregateScaling(E, [EE]; param = AggregateScalingParameter(E.N, _AS_Y)),
+    "SynapseNormalization" => (E, EE) -> SynapseNormalization([EE]; param = MultiplicativeNorm(τ = 10ms)),
+    "Turnover" => (E, EE) -> MetaPlasticity(RandomTurnover(τ = 10ms), EE),
+)
+    E = IF(; N = 20)
+    EE = SpikingSynapse(E, E, :ge; conn = (p = 0.5, μ = 1.0), delay_dist = Uniform(1ms, 3ms))
+    model = compose(; E, EE, rule = rule(E, EE), silent = true)
+    @test EE.param.weights_change
+    EE.param.weights_change = false
+    loaded = mktempdir() do path
+        SNNsave(model; path, name = "model", info = (n = 1,), type = :model)
+        SNNload(; path, name = "model", info = (n = 1,), type = :model).model
+    end
+    @test loaded.syn.EE.param.weights_change
 end

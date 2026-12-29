@@ -461,6 +461,7 @@ function _checked(data, what)
     check_format_version(data; what)
     check_loaded_model(data; what)
     haskey(data, "model") && _adopt_clock!(data["model"])
+    haskey(data, "model") && _expect_weight_changes!(data["model"])
     haskey(data, "model") && _warn_unseen_spikes(data["model"], what)
     foreach(key -> delete!(data, key), (FORMAT_KEY, INFO_KEY, CONFIG_KEY))
     return data
@@ -482,6 +483,16 @@ end
 function _adopt_clock!(model)
     model isa NamedTuple && haskey(model, :time) && model.time isa Time || return model
     _follow_all!(_model_components(model), ClockReading(model.time))
+    return model
+end
+
+# Files of 2.7.3 and earlier do not say which synapses are rescaled or rewired during a run (`weights_change`): set as the constructors of these rules do.
+function _expect_weight_changes!(model)
+    model isa NamedTuple || return model
+    for c in _model_components(model)
+        c isa Union{SynapseNormalization,AggregateScaling} && foreach(expect_weight_changes!, c.synapses)
+        c isa Turnover && expect_weight_changes!(c.synapse)
+    end
     return model
 end
 
